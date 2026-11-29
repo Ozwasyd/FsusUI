@@ -177,14 +177,18 @@
 
 [data-fsus-theme="dark"] {
   --fsus-color-action-primary: #4B79CC;
+  --fsus-scholarly-blue: var(--fsus-color-action-primary);
   --fsus-color-action-primary-hover: #6F93D7;
   --fsus-color-text-primary: #F0F0F4;
   --fsus-color-text-quiet: #A1A1AA;
   --fsus-color-text-decorative: #71717A;
+  --fsus-dot-gray: var(--fsus-color-text-decorative);
   --fsus-color-surface-base: #121214;
   --fsus-color-surface-raised: #1A1A1E;
   --fsus-color-surface-page: #09090B;
+  --fsus-page: var(--fsus-color-surface-page);
   --fsus-color-surface-overlay: #121214FA;
+  --fsus-surface-overlay: var(--fsus-color-surface-overlay);
   --fsus-color-fill-base: #1A1A1E;
   --fsus-color-fill-light: #27272A;
   --fsus-color-fill-lighter: #3F3F46;
@@ -193,8 +197,11 @@
   --fsus-color-fill-darker: #09090B;
   --fsus-color-border-subtle: #27272A;
   --fsus-color-border-light: #3F3F46;
+  --fsus-border-light: var(--fsus-color-border-light);
   --fsus-color-border-lighter: #303036;
+  --fsus-border-lighter: var(--fsus-color-border-lighter);
   --fsus-color-border-extra-light: #1D1D20;
+  --fsus-border-extra-light: var(--fsus-color-border-extra-light);
   --fsus-color-focus-ring: #4B79CC;
   --fsus-component-link-success-color: #22C55E;
   --fsus-component-link-warning-color: #F59E0B;
@@ -205,31 +212,45 @@
   --fsus-shadow-panel-dark: 0 16px 40px rgba(0, 0, 0, 0.36);
   --fsus-shadow-floating: 0 12px 32px rgba(0, 0, 0, 0.36);
   --fsus-component-state-surface-hover-background: #4B79CC1F;
+  --fsus-state-hover-bg: var(--fsus-component-state-surface-hover-background);
   --fsus-component-state-surface-selected-background: #4B79CC1A;
+  --fsus-state-selected-bg: var(--fsus-component-state-surface-selected-background);
   --fsus-component-state-surface-emphasis-background: #4B79CC29;
+  --fsus-state-emphasis-bg: var(--fsus-component-state-surface-emphasis-background);
   --fsus-component-state-surface-focus-border: #4B79CC5C;
+  --fsus-state-focus-border: var(--fsus-component-state-surface-focus-border);
   --fsus-component-state-button-primary-background-default: #F0F0F4;
   --fsus-component-state-button-primary-background-hover: #4B79CC;
 }
 
 [data-fsus-density="compact"] {
   --fsus-density-control-default-y: 40px;
+  --fsus-control-height: var(--fsus-density-control-default-y);
 }
 
 [data-fsus-density="spacious"] {
   --fsus-density-control-default-y: 48px;
+  --fsus-control-height: var(--fsus-density-control-default-y);
 }
 
 [data-fsus-motion="reduced"] {
   --fsus-motion-duration-control-fast: 1ms;
+  --fsus-motion-control-fast: var(--fsus-motion-duration-control-fast);
   --fsus-motion-duration-control: 1ms;
+  --fsus-motion-control: var(--fsus-motion-duration-control);
   --fsus-motion-duration-panel: 1ms;
+  --fsus-motion-panel: var(--fsus-motion-duration-panel);
   --fsus-motion-duration-overlay: 1ms;
+  --fsus-motion-overlay: var(--fsus-motion-duration-overlay);
 }
 
 [data-fsus-motion="disabled"] {
   --fsus-motion-duration-control-fast: 1ms;
+  --fsus-motion-control-fast: var(--fsus-motion-duration-control-fast);
   --fsus-motion-duration-control: 1ms;
+  --fsus-motion-control: var(--fsus-motion-duration-control);
   --fsus-motion-duration-panel: 1ms;
+  --fsus-motion-panel: var(--fsus-motion-duration-panel);
   --fsus-motion-duration-overlay: 1ms;
+  --fsus-motion-overlay: var(--fsus-motion-duration-overlay);
 }

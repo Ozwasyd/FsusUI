@@ -560,6 +560,9 @@ const renderCss = (source, tokenMap) => {
       lines.push(
         `  ${cssName(token.name)}: ${cssEscape(resolveValue(token, tokenMap, new Set(), modeName))};`,
       )
+      for (const alias of token.aliases ?? []) {
+        lines.push(`  ${alias}: var(${cssName(token.name)});`)
+      }
     }
     lines.push('}', '')
   }

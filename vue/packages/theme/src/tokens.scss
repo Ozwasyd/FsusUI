@@ -50,6 +50,20 @@
   html.dark,
   html[data-theme-resolved='dark'],
   [data-fsus-theme='dark'] {
+    --fsus-ink: var(--fsus-color-text-primary);
+    --fsus-paper: var(--fsus-color-surface-base);
+    --fsus-page: var(--fsus-color-surface-page);
+    --fsus-surface-raised: var(--fsus-color-surface-raised);
+    --fsus-surface-overlay: var(--fsus-color-surface-overlay);
+    --fsus-border: var(--fsus-color-border-subtle);
+    --fsus-accent: var(--fsus-color-action-primary);
+    --fsus-accent-hover: var(--fsus-color-action-primary-hover);
+    --fsus-button-primary-bg: var(--fsus-ink);
+    --fsus-button-primary-text: var(--fsus-paper);
+    --fsus-button-primary-hover-bg: color-mix(in srgb, var(--fsus-ink) 88%, var(--fsus-paper));
+    --fsus-status-info: var(--fsus-color-action-primary);
+    --fsus-state-emphasis-bg: var(--fsus-component-state-surface-emphasis-background);
+    --fsus-state-focus-border: var(--fsus-color-focus-ring);
     --fsus-status-success: #22c55e;
     --fsus-status-warning: #f59e0b;
     --fsus-form-readable-text: #a1a1aa;
