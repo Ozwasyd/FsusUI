@@ -437,6 +437,8 @@
     display: inline-flex;
     align-items: center;
     gap: var(--fsus-space-1);
+    inline-size: fit-content;
+    max-inline-size: 100%;
     height: var(--fsus-tag-height-default);
     padding: 0 var(--fsus-space-2);
     border-radius: var(--fsus-radius-control-small);
