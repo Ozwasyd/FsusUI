@@ -93,6 +93,7 @@ const activeRoute = computed(() => {
   if (pathname.startsWith('/isolation')) return 'isolation'
   if (pathname.startsWith('/preview3')) return 'preview3'
   if (pathname.startsWith('/preview4')) return 'preview4'
+  if (pathname.startsWith('/preview5')) return 'preview5'
   return 'home'
 })
 
@@ -288,6 +289,8 @@ const p4LastAction = ref('idle')
 const toggleP4Locale = () => {
   localeOverride.value = localeOverride.value === 'zh-cn' ? 'en' : 'zh-cn'
 }
+const p5CheckTag = ref(true)
+const p5Markdown = ref('# 预览第五版\n\n测试窄屏工具栏溢出测量与命令可达性。')
 
 const markdownContent = [
   '# Draft milestone',
@@ -684,6 +687,56 @@ onMounted(async () => {
               </FsusInlineActions>
             </template>
           </FsusTable>
+        </div>
+      </section>
+
+      <section v-else-if="activeRoute === 'preview5'" data-testid="preview5-contract">
+        <FsusSettingsSection title="Active Sessions (#1162)" description="Tags inside flex-column and grid containers keep intrinsic width">
+          <FsusResourceList data-testid="p5-resource-list">
+            <FsusResourceListItem title="Signed in · 2026/11/29 13:48:36">
+              <FsusTag size="sm" tone="success" data-testid="p5-tag-in-resource">Current</FsusTag>
+            </FsusResourceListItem>
+          </FsusResourceList>
+
+          <div
+            data-testid="p5-grid-container"
+            style="display: grid; gap: 8px; width: 100%;"
+          >
+            <FsusTag tone="info" data-testid="p5-tag-in-grid">Active</FsusTag>
+            <FsusCheckTag v-model:checked="p5CheckTag" data-testid="p5-check-tag-in-grid">Filter</FsusCheckTag>
+          </div>
+
+          <div
+            data-testid="p5-row-container"
+            style="display: flex; align-items: center; gap: 8px; height: 48px;"
+          >
+            <FsusTag size="sm" tone="neutral" data-testid="p5-tag-in-row">Aligned</FsusTag>
+            <span>Row label</span>
+          </div>
+        </FsusSettingsSection>
+
+        <FsusInboxLayout data-testid="p5-inbox">
+          <FsusThreadPanel>
+            <FsusConversationContextBar data-testid="p5-ctx-untitled">
+              <FsusTag size="sm" tone="success" data-testid="p5-ctx-tag">Open</FsusTag>
+              <span data-testid="p5-ctx-meta-1">Account ticket</span>
+              <span data-testid="p5-ctx-meta-2">Account 6e4249fe-0001</span>
+            </FsusConversationContextBar>
+
+            <FsusConversationContextBar title="Incident #42" data-testid="p5-ctx-titled">
+              <FsusTag size="sm" tone="warning" data-testid="p5-ctx-titled-tag">Escalated</FsusTag>
+              <span>Updated 2m ago</span>
+            </FsusConversationContextBar>
+          </FsusThreadPanel>
+        </FsusInboxLayout>
+
+        <div data-testid="p5-editor-wrap" style="margin-top: 16px;">
+          <FsusMarkdownEditor
+            v-model="p5Markdown"
+            chrome="embedded"
+            editor-profile="prose"
+            data-testid="p5-markdown-editor"
+          />
         </div>
       </section>
 

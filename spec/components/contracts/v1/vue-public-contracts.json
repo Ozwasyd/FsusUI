@@ -5,8 +5,8 @@
   "owner": "FsusUI Core",
   "baseline": {
     "path": "spec/baselines/vue-current.json",
-    "hash": "b63ff107973d12a230f3834d76e356d2478e1b3087b7db710c113622fd9e0b02",
-    "packageVersion": "2.0.0-preview.4",
+    "hash": "343c37307bdae2d2002add09bd44d23fef4c3cfde3ce05b3af6a4930eeccf556",
+    "packageVersion": "2.0.0-preview.5",
     "tokenHash": "ac92c30fb037cb9fd6e84b6c507ea60be5c8b199d5b539d301e1a061408b14f6",
     "iconHash": "bec3e857ccc2a9bea03119d1d841f251dd21befd858577acb36715eb8d0ebf10"
   },

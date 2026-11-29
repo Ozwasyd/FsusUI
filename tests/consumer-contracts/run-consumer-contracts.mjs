@@ -30,6 +30,7 @@ const SUITE_SPECS = {
   isolation: '05-app-isolation-and-message.spec.ts',
   preview3: '06-preview3-regressions.spec.ts',
   preview4: '07-preview4-regressions.spec.ts',
+  preview5: '08-preview5-regressions.spec.ts',
 }
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url))
