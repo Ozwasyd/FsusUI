@@ -1,6 +1,7 @@
 import {
   computed,
   defineComponent,
+  Fragment,
   h,
   inject,
   onBeforeUnmount,
@@ -9,6 +10,7 @@ import {
   Teleport,
   type InjectionKey,
   type PropType,
+  type VNode,
 } from 'vue'
 import {
   formatLocaleText,
@@ -42,6 +44,65 @@ interface SelectSlotContext {
 
 const SELECT_KEY: InjectionKey<SelectSlotContext> = Symbol('fsus-select')
 
+const extractVNodeText = (children: unknown): string => {
+  if (typeof children === 'string' || typeof children === 'number') return String(children)
+  if (Array.isArray(children)) return children.map(extractVNodeText).join('')
+  if (children && typeof children === 'object') {
+    const vnode = children as VNode
+    if (typeof vnode.children === 'string') return vnode.children
+    if (Array.isArray(vnode.children)) return vnode.children.map(extractVNodeText).join('')
+    if (vnode.children && typeof vnode.children === 'object' && 'default' in vnode.children) {
+      const def = (vnode.children as { default?: () => unknown }).default
+      if (typeof def === 'function') return extractVNodeText(def())
+    }
+  }
+  return ''
+}
+
+const extractSlotOptions = (nodes: VNode[] | undefined, groupLabel?: string): FsusSelectOption[] => {
+  if (!nodes) return []
+  const out: FsusSelectOption[] = []
+  for (const vnode of nodes) {
+    if (!vnode) continue
+    if (vnode.type === Fragment && Array.isArray(vnode.children)) {
+      out.push(...extractSlotOptions(vnode.children as VNode[], groupLabel))
+      continue
+    }
+    const vType = vnode.type as { name?: string } | undefined
+    if (vType?.name === 'FsusOption' && vnode.props && vnode.props.value !== undefined) {
+      const value = vnode.props.value as FsusSelectPrimitive
+      const explicitLabel = vnode.props.label as string | undefined
+      let slotText = ''
+      if (
+        explicitLabel === undefined &&
+        vnode.children &&
+        typeof vnode.children === 'object' &&
+        'default' in vnode.children
+      ) {
+        const def = (vnode.children as { default?: () => unknown }).default
+        if (typeof def === 'function') slotText = extractVNodeText(def()).trim()
+      }
+      out.push({
+        value,
+        label: explicitLabel ?? (slotText || String(value)),
+        disabled: vnode.props.disabled === '' || Boolean(vnode.props.disabled),
+        ...(groupLabel ? { group: groupLabel } : {}),
+      })
+      continue
+    }
+    if (vType?.name === 'FsusOptionGroup') {
+      const nextGroup = (vnode.props?.label as string | undefined) ?? groupLabel
+      if (vnode.children && typeof vnode.children === 'object' && 'default' in vnode.children) {
+        const def = (vnode.children as { default?: () => unknown }).default
+        if (typeof def === 'function') {
+          out.push(...extractSlotOptions(def() as VNode[], nextGroup))
+        }
+      }
+    }
+  }
+  return out
+}
+
 export const FsusOption = defineComponent({
   name: 'FsusOption',
   props: {
@@ -51,14 +112,16 @@ export const FsusOption = defineComponent({
   },
   setup(props, { slots }) {
     const ctx = inject(SELECT_KEY, undefined)
-    const opt = computed<FsusSelectOption>(() => ({
-      value: props.value,
-      label: props.label ?? String(props.value),
-      disabled: props.disabled,
-    }))
-    ctx?.registerOption(opt.value)
-    return () =>
-      h(
+    return () => {
+      const slotNodes = slots.default?.()
+      const slotText = props.label === undefined ? extractVNodeText(slotNodes).trim() : ''
+      const opt: FsusSelectOption = {
+        value: props.value,
+        label: props.label ?? (slotText || String(props.value)),
+        disabled: props.disabled,
+      }
+      ctx?.registerOption(opt)
+      return h(
         'button',
         {
           type: 'button',
@@ -67,17 +130,18 @@ export const FsusOption = defineComponent({
           'aria-selected': ctx?.isSelected(props.value) ? 'true' : 'false',
           'data-selected': ctx?.isSelected(props.value) ? '' : undefined,
           disabled: props.disabled,
-          onClick: () => !props.disabled && ctx?.selectOption(opt.value),
+          onClick: () => !props.disabled && ctx?.selectOption(opt),
         },
         [
           h(
             'span',
             { class: 'fsus-select__option-label' },
-            slots.default ? slots.default() : opt.value.label,
+            slotNodes ?? opt.label,
           ),
           ctx?.isSelected(props.value) ? h(FsusIcon, { name: 'check', size: 14 }) : null,
         ],
       )
+    }
   },
 })
 
@@ -208,9 +272,6 @@ export const FsusSelect = defineComponent({
     })
 
     const isSelected = (val: FsusSelectPrimitive) => selectedValues.value.includes(val)
-
-    const labelFor = (val: FsusSelectPrimitive) =>
-      allOptions.value.find((o) => o.value === val)?.label ?? String(val)
 
     const triggerRemoteQuery = (val: string) => {
       if (!props.remote || !props.remoteMethod) return
@@ -365,6 +426,12 @@ export const FsusSelect = defineComponent({
     return () => {
       const hasValue = selectedValues.value.length > 0
       const useDataDrivenList = props.options.length > 0 || props.allowCreate || props.remote
+      const defaultSlotVNodes = props.options.length === 0 ? slots.default?.() : undefined
+      const initialSlotOptions = extractSlotOptions(defaultSlotVNodes)
+      const resolveLabel = (val: FsusSelectPrimitive) =>
+        allOptions.value.find((o) => o.value === val)?.label ??
+        initialSlotOptions.find((o) => o.value === val)?.label ??
+        String(val)
 
       const renderedOptions = useDataDrivenList
         ? filteredOptions.value.length === 0
@@ -395,7 +462,7 @@ export const FsusSelect = defineComponent({
                 ),
               ]
             : filteredOptions.value.map((opt, idx) => renderOptionButton(opt, idx))
-        : slots.default?.()
+        : defaultSlotVNodes
 
       const visibleChips =
         props.multiple && props.collapseTags
@@ -431,126 +498,130 @@ export const FsusSelect = defineComponent({
       }
       const ariaDescribedBy = describedByParts.length > 0 ? describedByParts.join(' ') : undefined
 
-      return [
-        h(
-          'div',
-          {
-            ...attrs,
-            id: comboboxId,
-            ref: triggerRef,
-            class: ['fsus-select', attrs.class],
-            role: 'combobox',
-            tabindex: isDisabled.value ? -1 : 0,
-            'aria-expanded': open.value ? 'true' : 'false',
-            'aria-disabled': isDisabled.value ? 'true' : undefined,
-            'aria-labelledby': ariaLabelledBy,
-            'aria-invalid': ariaInvalid,
-            'aria-describedby': ariaDescribedBy,
-            'data-size': resolvedSize.value,
-            'data-open': open.value ? '' : undefined,
-            'data-disabled': isDisabled.value ? '' : undefined,
-            'data-invalid': formItem?.value.invalid ? '' : undefined,
-            onClick: () => setOpen(!open.value),
-            onKeydown,
+      return h(
+        'div',
+        {
+          ...attrs,
+          id: comboboxId,
+          ref: triggerRef,
+          class: ['fsus-select', attrs.class],
+          role: 'combobox',
+          tabindex: isDisabled.value ? -1 : 0,
+          'aria-expanded': open.value ? 'true' : 'false',
+          'aria-disabled': isDisabled.value ? 'true' : undefined,
+          'aria-labelledby': ariaLabelledBy,
+          'aria-invalid': ariaInvalid,
+          'aria-describedby': ariaDescribedBy,
+          'data-size': resolvedSize.value,
+          'data-open': open.value ? '' : undefined,
+          'data-disabled': isDisabled.value ? '' : undefined,
+          'data-invalid': formItem?.value.invalid ? '' : undefined,
+          onClick: (e: MouseEvent) => {
+            if (dropdownRef.value?.contains(e.target as Node)) return
+            setOpen(!open.value)
           },
-          [
-            h('div', { class: 'fsus-select__selection' }, [
-              props.multiple && hasValue
-                ? [
-                    ...visibleChips.map((val) =>
-                      h('span', { key: String(val), class: 'fsus-select__chip' }, [
-                        h('span', labelFor(val)),
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            class: 'fsus-select__chip-close',
-                            'aria-label': `Remove ${labelFor(val)}`,
-                            onClick: (e: MouseEvent) => {
-                              e.stopPropagation()
-                              selectOption({ value: val, label: labelFor(val) })
-                            },
-                          },
-                          [h(FsusIcon, { name: 'close', size: 10 })],
-                        ),
-                      ]),
-                    ),
-                    hiddenChipCount > 0
-                      ? h('span', { class: 'fsus-select__chip fsus-select__chip--collapse' }, `+${hiddenChipCount}`)
-                      : null,
-                  ]
-                : hasValue
-                  ? h('span', { class: 'fsus-select__value' }, labelFor(selectedValues.value[0]!))
-                  : h(
-                      'span',
-                      { class: 'fsus-select__placeholder' },
-                      props.placeholder ?? t('common.selectPlaceholder'),
-                    ),
-            ]),
-            h('span', { class: 'fsus-select__suffix' }, [
-              props.clearable && hasValue && !isDisabled.value
-                ? h(
-                    'button',
-                    {
-                      type: 'button',
-                      class: 'fsus-select__clear',
-                      'aria-label': t('common.clear'),
-                      onClick: clear,
-                    },
-                    [h(FsusIcon, { name: 'circle-close', size: 14 })],
-                  )
-                : null,
-              h(FsusIcon, { name: open.value ? 'arrow-up' : 'arrow-down', size: 14 }),
-            ]),
-          ],
-        ),
-        open.value && !isDisabled.value
-          ? h(Teleport as any, { to: 'body', disabled: !props.teleported }, [
-              h(
-                'div',
-                {
-                  ref: dropdownRef,
-                  class: 'fsus-select__dropdown',
-                  role: 'listbox',
-                  'aria-multiselectable': props.multiple ? 'true' : undefined,
-                  style: { ...floatingStyle.value, zIndex: currentZIndex.value },
-                },
-                [
-                  showSearch.value
-                    ? h('div', { class: 'fsus-select__search' }, [
-                        h('input', {
-                          type: 'search',
-                          class: 'fsus-select__search-input',
-                          value: query.value,
-                          placeholder: t('common.search'),
-                          onInput: (e: Event) => {
-                            const val = (e.target as HTMLInputElement).value
-                            query.value = val
-                            activeIndex.value = 0
-                            triggerRemoteQuery(val)
-                          },
-                          onKeydown,
-                        }),
-                      ])
-                    : null,
-                  isLoading.value
-                    ? h('div', { class: 'fsus-select__empty' }, t('common.loading'))
-                    : h(
-                        'div',
+          onKeydown: (e: KeyboardEvent) => {
+            if (dropdownRef.value?.contains(e.target as Node)) return
+            onKeydown(e)
+          },
+        },
+        [
+          h('div', { class: 'fsus-select__selection' }, [
+            props.multiple && hasValue
+              ? [
+                  ...visibleChips.map((val) =>
+                    h('span', { key: String(val), class: 'fsus-select__chip' }, [
+                      h('span', resolveLabel(val)),
+                      h(
+                        'button',
                         {
-                          class: 'fsus-select__list',
-                          style: { maxHeight: `${props.maxDropdownHeight}px` },
-                          onScroll: (e: Event) => {
-                            scrollTop.value = (e.target as HTMLElement).scrollTop
+                          type: 'button',
+                          class: 'fsus-select__chip-close',
+                          'aria-label': `Remove ${resolveLabel(val)}`,
+                          onClick: (e: MouseEvent) => {
+                            e.stopPropagation()
+                            selectOption({ value: val, label: resolveLabel(val) })
                           },
                         },
-                        renderedOptions,
+                        [h(FsusIcon, { name: 'close', size: 10 })],
                       ),
-                ],
-              ),
-            ])
-          : null,
-      ]
+                    ]),
+                  ),
+                  hiddenChipCount > 0
+                    ? h('span', { class: 'fsus-select__chip fsus-select__chip--collapse' }, `+${hiddenChipCount}`)
+                    : null,
+                ]
+              : hasValue
+                ? h('span', { class: 'fsus-select__value' }, resolveLabel(selectedValues.value[0]!))
+                : h(
+                    'span',
+                    { class: 'fsus-select__placeholder' },
+                    props.placeholder ?? t('common.selectPlaceholder'),
+                  ),
+          ]),
+          h('span', { class: 'fsus-select__suffix' }, [
+            props.clearable && hasValue && !isDisabled.value
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'fsus-select__clear',
+                    'aria-label': t('common.clear'),
+                    onClick: clear,
+                  },
+                  [h(FsusIcon, { name: 'circle-close', size: 14 })],
+                )
+              : null,
+            h(FsusIcon, { name: open.value ? 'arrow-up' : 'arrow-down', size: 14 }),
+          ]),
+          open.value && !isDisabled.value
+            ? h(Teleport as any, { to: 'body', disabled: !props.teleported }, [
+                h(
+                  'div',
+                  {
+                    ref: dropdownRef,
+                    class: 'fsus-select__dropdown',
+                    role: 'listbox',
+                    'aria-multiselectable': props.multiple ? 'true' : undefined,
+                    style: { ...floatingStyle.value, zIndex: currentZIndex.value },
+                  },
+                  [
+                    showSearch.value
+                      ? h('div', { class: 'fsus-select__search' }, [
+                          h('input', {
+                            type: 'search',
+                            class: 'fsus-select__search-input',
+                            value: query.value,
+                            placeholder: t('common.search'),
+                            onInput: (e: Event) => {
+                              const val = (e.target as HTMLInputElement).value
+                              query.value = val
+                              activeIndex.value = 0
+                              triggerRemoteQuery(val)
+                            },
+                            onKeydown,
+                          }),
+                        ])
+                      : null,
+                    isLoading.value
+                      ? h('div', { class: 'fsus-select__empty' }, t('common.loading'))
+                      : h(
+                          'div',
+                          {
+                            class: 'fsus-select__list',
+                            style: { maxHeight: `${props.maxDropdownHeight}px` },
+                            onScroll: (e: Event) => {
+                              scrollTop.value = (e.target as HTMLElement).scrollTop
+                            },
+                          },
+                          renderedOptions,
+                        ),
+                  ],
+                ),
+              ])
+            : null,
+        ],
+      )
     }
   },
 })

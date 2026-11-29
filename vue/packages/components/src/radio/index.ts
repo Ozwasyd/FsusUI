@@ -128,11 +128,19 @@ export const FsusRadioButton = defineComponent({
     value: { type: [String, Number, Boolean] as PropType<FsusRadioValue>, required: true },
     label: { type: String, default: undefined },
     disabled: { type: Boolean, default: false },
+    size: { type: String as PropType<FsusSize>, default: undefined },
   },
   setup(props, { slots }) {
     const group = inject(RADIO_GROUP_KEY, undefined)
+    const formItem = inject(FSUS_FORM_ITEM_KEY, undefined)
+    const resolvedSize = useFsusSize(
+      computed(() => props.size),
+      computed(() => group?.value.size ?? formItem?.value.size),
+    )
     const isChecked = computed(() => group?.value.modelValue === props.value)
-    const isDisabled = computed(() => props.disabled || Boolean(group?.value.disabled))
+    const isDisabled = computed(
+      () => props.disabled || Boolean(group?.value.disabled) || Boolean(formItem?.value.disabled),
+    )
     return () =>
       h(
         'button',
@@ -142,6 +150,8 @@ export const FsusRadioButton = defineComponent({
           class: 'fsus-radio-button',
           'aria-checked': isChecked.value ? 'true' : 'false',
           'data-checked': isChecked.value ? '' : undefined,
+          'data-disabled': isDisabled.value ? '' : undefined,
+          'data-size': resolvedSize.value,
           disabled: isDisabled.value,
           onClick: () => !isDisabled.value && group?.value.select(props.value),
         },

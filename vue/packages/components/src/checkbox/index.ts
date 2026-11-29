@@ -153,11 +153,19 @@ export const FsusCheckboxButton = defineComponent({
     value: { type: [String, Number, Boolean] as PropType<FsusCheckboxValue>, required: true },
     label: { type: String, default: undefined },
     disabled: { type: Boolean, default: false },
+    size: { type: String as PropType<FsusSize>, default: undefined },
   },
   setup(props, { slots }) {
     const group = inject(CHECKBOX_GROUP_KEY, undefined)
+    const formItem = inject(FSUS_FORM_ITEM_KEY, undefined)
+    const resolvedSize = useFsusSize(
+      computed(() => props.size),
+      computed(() => group?.value.size ?? formItem?.value.size),
+    )
     const isChecked = computed(() => Boolean(group?.value.modelValue.includes(props.value)))
-    const isDisabled = computed(() => props.disabled || Boolean(group?.value.disabled))
+    const isDisabled = computed(
+      () => props.disabled || Boolean(group?.value.disabled) || Boolean(formItem?.value.disabled),
+    )
     return () =>
       h(
         'button',
@@ -166,6 +174,8 @@ export const FsusCheckboxButton = defineComponent({
           class: 'fsus-checkbox-button',
           'aria-pressed': isChecked.value ? 'true' : 'false',
           'data-checked': isChecked.value ? '' : undefined,
+          'data-disabled': isDisabled.value ? '' : undefined,
+          'data-size': resolvedSize.value,
           disabled: isDisabled.value,
           onClick: () => !isDisabled.value && group?.value.toggle(props.value),
         },
