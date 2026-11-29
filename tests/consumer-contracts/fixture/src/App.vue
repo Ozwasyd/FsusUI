@@ -14,13 +14,16 @@ import {
 import {
   createFsusUI,
   FsusAlert,
+  FsusAutocomplete,
   FsusButton,
   FsusButtonGroup,
   FsusCard,
+  FsusCascader,
   FsusCheckboxButton,
   FsusCheckboxGroup,
   FsusCheckTag,
   FsusCollectionToolbar,
+  FsusColorPicker,
   FsusConfigProvider,
   FsusConversationContextBar,
   FsusConversationList,
@@ -28,6 +31,7 @@ import {
   FsusCopyableDetail,
   FsusDangerZone,
   FsusDataList,
+  FsusDatePicker,
   FsusDestructiveActionPanel,
   FsusDiagnosticsItem,
   FsusDiagnosticsList,
@@ -74,7 +78,10 @@ import {
   FsusTabs,
   FsusTag,
   FsusThreadPanel,
+  FsusTimePicker,
+  FsusTimeSelect,
   FsusTooltip,
+  FsusTreeSelect,
   useFsusConfig,
   useFsusLocale,
   useFsusMessage,
@@ -112,6 +119,7 @@ const activeRoute = computed(() => {
   if (pathname.startsWith('/preview4')) return 'preview4'
   if (pathname.startsWith('/preview5')) return 'preview5'
   if (pathname.startsWith('/preview6')) return 'preview6'
+  if (pathname.startsWith('/preview7')) return 'preview7'
   return 'home'
 })
 
@@ -323,6 +331,47 @@ const p6DialogOpen = ref(false)
 const p6PopoverOpen = ref(false)
 const p6TooltipOpen = ref(false)
 const p6DropdownChoice = ref('none')
+
+// #1172 preview.7 consumer contract state
+const p7SelectValue = ref<string>('open')
+const p7InlineSelectValue = ref<string>('alpha')
+const p7AutoValue = ref('')
+const p7CascaderValue = ref<Array<string | number>>([])
+const p7ColorValue = ref('#2A599C')
+const p7DateValue = ref<string | null>('2026-11-29')
+const p7TimeValue = ref('09:30:00')
+const p7TimeSelectValue = ref<string | null>('10:00')
+const p7TreeValue = ref<string | number | null>('1-1')
+const p7CascaderOptions = [
+  {
+    value: 'design',
+    label: 'Design',
+    children: [
+      { value: 'tokens', label: 'Tokens' },
+      { value: 'motion', label: 'Motion' },
+    ],
+  },
+  {
+    value: 'runtime',
+    label: 'Runtime',
+    children: [{ value: 'wasm', label: 'WASM' }],
+  },
+]
+const p7TreeData = [
+  {
+    id: '1',
+    label: 'Workspace',
+    children: [
+      { id: '1-1', label: 'Components' },
+      { id: '1-2', label: 'Themes' },
+    ],
+  },
+]
+const p7FetchSuggestions = (query: string) => {
+  const pool = ['Alpha', 'Beta', 'Gamma', 'Delta']
+  const q = query.trim().toLowerCase()
+  return pool.filter((item) => !q || item.toLowerCase().includes(q)).map((value) => ({ value }))
+}
 
 const markdownContent = [
   '# Draft milestone',
@@ -961,6 +1010,92 @@ onMounted(async () => {
         </div>
       </section>
 
+      <section v-else-if="activeRoute === 'preview7'" data-testid="preview7-contract" class="p7-page">
+        <header class="p7-header">
+          <h1 class="p7-title">FsusUI Preview 7 — Selector &amp; Form Picker Motion (#1172)</h1>
+          <p class="p7-subtitle" data-testid="p7-outside-target">
+            Unified fsus-floating enter/leave transitions and smooth single-chevron rotation across all 8 form popups.
+          </p>
+        </header>
+
+        <div class="p7-grid">
+          <div class="p7-field">
+            <span class="p7-label">FsusSelect (teleported)</span>
+            <FsusSelect v-model="p7SelectValue" data-testid="p7-select">
+              <FsusOption value="open" label="Open issues" />
+              <FsusOption value="in-progress" label="In progress" />
+              <FsusOption value="closed" label="Closed issues" />
+            </FsusSelect>
+          </div>
+
+          <div class="p7-field">
+            <span class="p7-label">FsusSelect (teleported: false)</span>
+            <FsusSelect v-model="p7InlineSelectValue" :teleported="false" data-testid="p7-select-inline">
+              <FsusOption value="alpha" label="Alpha channel" />
+              <FsusOption value="beta" label="Beta channel" />
+              <FsusOption value="gamma" label="Gamma channel" />
+            </FsusSelect>
+          </div>
+
+          <div class="p7-field">
+            <span class="p7-label">FsusAutocomplete</span>
+            <FsusAutocomplete
+              v-model="p7AutoValue"
+              :fetch-suggestions="p7FetchSuggestions"
+              :debounce-ms="0"
+              placeholder="Search Greek letter"
+              data-testid="p7-autocomplete"
+            />
+          </div>
+
+          <div class="p7-field">
+            <span class="p7-label">FsusCascader</span>
+            <FsusCascader
+              v-model="p7CascaderValue"
+              :options="p7CascaderOptions"
+              placeholder="Choose category"
+              data-testid="p7-cascader"
+            />
+          </div>
+
+          <div class="p7-field">
+            <span class="p7-label">FsusTreeSelect</span>
+            <FsusTreeSelect
+              v-model="p7TreeValue"
+              :data="p7TreeData"
+              placeholder="Choose node"
+              data-testid="p7-tree-select"
+            />
+          </div>
+
+          <div class="p7-field">
+            <span class="p7-label">FsusTimeSelect</span>
+            <FsusTimeSelect
+              v-model="p7TimeSelectValue"
+              start="09:00"
+              end="12:00"
+              step="00:30"
+              data-testid="p7-time-select"
+            />
+          </div>
+
+          <div class="p7-field">
+            <span class="p7-label">FsusDatePicker</span>
+            <FsusDatePicker v-model="p7DateValue" data-testid="p7-date-picker" />
+          </div>
+
+          <div class="p7-field">
+            <span class="p7-label">FsusTimePicker</span>
+            <FsusTimePicker v-model="p7TimeValue" data-testid="p7-time-picker" />
+          </div>
+
+          <div class="p7-field">
+            <span class="p7-label">FsusColorPicker</span>
+            <FsusColorPicker v-model="p7ColorValue" data-testid="p7-color-picker" />
+          </div>
+        </div>
+      </section>
+
       <section v-else>
         <h1>FsusUI 2.0 Public API Consumer Contract Fixture</h1>
         <nav aria-label="Contract routes">
@@ -1037,5 +1172,51 @@ onMounted(async () => {
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
+}
+
+.p7-page {
+  width: min(64rem, 100%);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.p7-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.p7-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.p7-subtitle {
+  margin: 0;
+  font-size: 14px;
+  color: var(--fsus-color-text-quiet);
+}
+
+.p7-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.p7-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.p7-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fsus-color-text-quiet);
 }
 </style>

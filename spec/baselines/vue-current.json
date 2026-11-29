@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
   "source": {
-    "commitSha": "1e4c24b444b132047faf2c54fc63f1d6f319fb8e",
+    "commitSha": "dfbecc31626b204d7f5dff52f94afe75c7180a34",
     "packageName": "@ozwasyd/fsusui",
-    "packageVersion": "2.0.0-preview.6",
+    "packageVersion": "2.0.0-preview.7",
     "tokenHash": "cf8616635feef2f6e2f7c28bc97284daa49b6e501bdd1d42f2233da3561dd87c",
     "iconHash": "bec3e857ccc2a9bea03119d1d841f251dd21befd858577acb36715eb8d0ebf10",
     "toolVersion": "avalonia-vue-public-api-baseline@1.4.0+vue-semantic-baseline@1.4.0",
-    "inputTreeHash": "72d0c2558422d3216116804dddddea222377fd06f6d9306adb3323701078e59a",
+    "inputTreeHash": "d3978c9f84e35771f0cedc2c8e6f63a8634de2c61a0004f58b52727cfafb9e3d",
     "compilerOptionsHash": "393ec83d1c8008acc01219c012f8fc4ae5334bc747ce3d33ca85efbe25323328",
     "dependencyVersionHash": "79ca1004d5204ee4ddc2de6b1d63f0946d36a42283d113ce8ad01ac4adaa7d27",
     "structuredOutputSelectionHash": "e05c18ef90e2aef167e0ecfbd021f172f1ba6e9851bc11981badd77b21df41bc",
     "contractSchemaVersion": "2.0.0",
-    "outputHash": "175d8b806137a4c5deb22baba8ce308c90c7d8be060ea1b165e0932fa60d48f2"
+    "outputHash": "80f2fa2a3ecb7dc3313126bb5f6dfc877fac6c3a735161f384ab259ccd6d70a7"
   },
   "summary": {
     "componentModules": 59,
@@ -4072,7 +4072,8 @@
         "modelValue",
         "predefine",
         "showAlpha",
-        "size"
+        "size",
+        "teleported"
       ],
       "emits": ["activeChange", "change", "update:modelValue"],
       "slots": [],
@@ -4169,6 +4170,22 @@
             "default": {
               "kind": "literal",
               "value": "md"
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          {
+            "name": "teleported",
+            "runtimeType": "Boolean",
+            "semanticType": "boolean",
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "literal",
+              "value": true
             },
             "required": false,
             "readonly": false,
@@ -5184,6 +5201,7 @@
         "rangeSeparator",
         "shortcuts",
         "size",
+        "teleported",
         "weekStart"
       ],
       "emits": ["change", "update:modelValue"],
@@ -5367,6 +5385,22 @@
             "default": {
               "kind": "literal",
               "value": "md"
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          {
+            "name": "teleported",
+            "runtimeType": "Boolean",
+            "semanticType": "boolean",
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "literal",
+              "value": true
             },
             "required": false,
             "readonly": false,
@@ -20595,7 +20629,8 @@
         "modelValue",
         "placeholder",
         "showSeconds",
-        "size"
+        "size",
+        "teleported"
       ],
       "emits": ["change", "update:modelValue"],
       "slots": [],
@@ -20696,6 +20731,22 @@
             "readonly": false,
             "deprecated": false,
             "deprecationMessage": null
+          },
+          {
+            "name": "teleported",
+            "runtimeType": "Boolean",
+            "semanticType": "boolean",
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "literal",
+              "value": true
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
           }
         ],
         "emits": [
@@ -20751,7 +20802,8 @@
         "placeholder",
         "size",
         "start",
-        "step"
+        "step",
+        "teleported"
       ],
       "emits": ["update:modelValue"],
       "slots": [],
@@ -20879,6 +20931,22 @@
             "default": {
               "kind": "literal",
               "value": "00:30"
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          {
+            "name": "teleported",
+            "runtimeType": "Boolean",
+            "semanticType": "boolean",
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "literal",
+              "value": true
             },
             "required": false,
             "readonly": false,
@@ -21284,6 +21352,7 @@
         "modelValue",
         "placeholder",
         "selectedKey",
+        "teleported",
         "virtualThreshold"
       ],
       "emits": [
@@ -21652,6 +21721,7 @@
         "modelValue",
         "placeholder",
         "selectedKey",
+        "teleported",
         "virtualThreshold"
       ],
       "emits": ["change", "update:modelValue"],
@@ -21716,6 +21786,22 @@
             "valuesKnown": false,
             "default": {
               "kind": "undefined"
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          {
+            "name": "teleported",
+            "runtimeType": "Boolean",
+            "semanticType": null,
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "literal",
+              "value": true
             },
             "required": false,
             "readonly": false,

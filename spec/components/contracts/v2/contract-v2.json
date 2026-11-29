@@ -10,8 +10,8 @@
   "baselines": {
     "web": {
       "path": "spec/baselines/vue-current.json",
-      "hash": "22256015fe5e435c9dfa9aba3d0c1b478100a7a5ddcf953ea36f4fbb69f0d268",
-      "packageVersion": "2.0.0-preview.6"
+      "hash": "9953f311d58fd71fca2ed19017f36bd4d2d01fe09c5a056d9f9064f648115876",
+      "packageVersion": "2.0.0-preview.7"
     },
     "avalonia": {
       "path": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
@@ -18801,6 +18801,53 @@
             "testPolicy": "contract",
             "reviewPolicy": "pr-review"
           }
+        },
+        {
+          "name": "teleported",
+          "kind": "input",
+          "web": {
+            "member": "teleported",
+            "baseline": "spec/baselines/vue-current.json",
+            "categories": [
+              "boolean"
+            ],
+            "runtimeType": "Boolean",
+            "semanticType": "boolean",
+            "nullable": false,
+            "default": {
+              "kind": "literal",
+              "value": true
+            },
+            "values": null,
+            "valuesKnown": false,
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          "avalonia": null,
+          "status": "missing",
+          "drift": {
+            "type": null,
+            "default": null,
+            "required": null,
+            "readWrite": null,
+            "nullability": null,
+            "eventPayload": null,
+            "operationSignature": null,
+            "contentRegion": null,
+            "enumValues": null,
+            "deprecated": null
+          },
+          "scenarioIds": [
+            "scenario.v2.fsus-color-picker.input.teleported"
+          ],
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
         }
       ],
       "outputs": [
@@ -19023,6 +19070,17 @@
           }
         },
         {
+          "member": "teleported",
+          "kind": "input",
+          "status": "missing",
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "member": "activeChange",
           "kind": "output",
           "status": "missing",
@@ -19230,6 +19288,7 @@
         "scenario.v2.fsus-color-picker.input.predefine",
         "scenario.v2.fsus-color-picker.input.show-alpha",
         "scenario.v2.fsus-color-picker.input.size",
+        "scenario.v2.fsus-color-picker.input.teleported",
         "scenario.v2.fsus-color-picker.output.active-change",
         "scenario.v2.fsus-color-picker.output.change",
         "scenario.v2.fsus-color-picker.output.update-model-value",
@@ -19244,12 +19303,12 @@
         "scenario.v2.fsus-color-picker.perf"
       ],
       "coverage": {
-        "total": 9,
+        "total": 10,
         "alignedCandidate": 0,
         "partial": 3,
-        "missing": 6,
+        "missing": 7,
         "webOnly": 0,
-        "mappedPercent": 33.3
+        "mappedPercent": 30
       }
     },
     {
@@ -22872,6 +22931,53 @@
           }
         },
         {
+          "name": "teleported",
+          "kind": "input",
+          "web": {
+            "member": "teleported",
+            "baseline": "spec/baselines/vue-current.json",
+            "categories": [
+              "boolean"
+            ],
+            "runtimeType": "Boolean",
+            "semanticType": "boolean",
+            "nullable": false,
+            "default": {
+              "kind": "literal",
+              "value": true
+            },
+            "values": null,
+            "valuesKnown": false,
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          "avalonia": null,
+          "status": "missing",
+          "drift": {
+            "type": null,
+            "default": null,
+            "required": null,
+            "readWrite": null,
+            "nullability": null,
+            "eventPayload": null,
+            "operationSignature": null,
+            "contentRegion": null,
+            "enumValues": null,
+            "deprecated": null
+          },
+          "scenarioIds": [
+            "scenario.v2.fsus-date-picker.input.teleported"
+          ],
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "name": "weekStart",
           "kind": "input",
           "web": {
@@ -23164,6 +23270,17 @@
           }
         },
         {
+          "member": "teleported",
+          "kind": "input",
+          "status": "missing",
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "member": "weekStart",
           "kind": "input",
           "status": "missing",
@@ -23406,6 +23523,7 @@
         "scenario.v2.fsus-date-picker.input.range-separator",
         "scenario.v2.fsus-date-picker.input.shortcuts",
         "scenario.v2.fsus-date-picker.input.size",
+        "scenario.v2.fsus-date-picker.input.teleported",
         "scenario.v2.fsus-date-picker.input.week-start",
         "scenario.v2.fsus-date-picker.output.change",
         "scenario.v2.fsus-date-picker.output.update-model-value",
@@ -23420,12 +23538,12 @@
         "scenario.v2.fsus-date-picker.perf"
       ],
       "coverage": {
-        "total": 14,
+        "total": 15,
         "alignedCandidate": 0,
         "partial": 5,
-        "missing": 9,
+        "missing": 10,
         "webOnly": 0,
-        "mappedPercent": 35.7
+        "mappedPercent": 33.3
       }
     },
     {
@@ -84062,6 +84180,53 @@
             "testPolicy": "contract",
             "reviewPolicy": "pr-review"
           }
+        },
+        {
+          "name": "teleported",
+          "kind": "input",
+          "web": {
+            "member": "teleported",
+            "baseline": "spec/baselines/vue-current.json",
+            "categories": [
+              "boolean"
+            ],
+            "runtimeType": "Boolean",
+            "semanticType": "boolean",
+            "nullable": false,
+            "default": {
+              "kind": "literal",
+              "value": true
+            },
+            "values": null,
+            "valuesKnown": false,
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          "avalonia": null,
+          "status": "missing",
+          "drift": {
+            "type": null,
+            "default": null,
+            "required": null,
+            "readWrite": null,
+            "nullability": null,
+            "eventPayload": null,
+            "operationSignature": null,
+            "contentRegion": null,
+            "enumValues": null,
+            "deprecated": null
+          },
+          "scenarioIds": [
+            "scenario.v2.fsus-time-picker.input.teleported"
+          ],
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
         }
       ],
       "outputs": [
@@ -84244,6 +84409,17 @@
           "status": "partial",
           "governance": {
             "reason": "Real member exists on both sides but semantic drift was detected.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
+          "member": "teleported",
+          "kind": "input",
+          "status": "missing",
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
             "owner": "FsusUI Core",
             "testPolicy": "contract",
             "reviewPolicy": "pr-review"
@@ -84506,6 +84682,7 @@
         "scenario.v2.fsus-time-picker.input.placeholder",
         "scenario.v2.fsus-time-picker.input.show-seconds",
         "scenario.v2.fsus-time-picker.input.size",
+        "scenario.v2.fsus-time-picker.input.teleported",
         "scenario.v2.fsus-time-picker.output.change",
         "scenario.v2.fsus-time-picker.output.update-model-value",
         "scenario.v2.fsus-time-picker.state.default",
@@ -84519,12 +84696,12 @@
         "scenario.v2.fsus-time-picker.perf"
       ],
       "coverage": {
-        "total": 8,
+        "total": 9,
         "alignedCandidate": 0,
         "partial": 2,
-        "missing": 6,
+        "missing": 7,
         "webOnly": 0,
-        "mappedPercent": 25
+        "mappedPercent": 22.2
       }
     },
     {
@@ -85051,6 +85228,53 @@
             "testPolicy": "contract",
             "reviewPolicy": "pr-review"
           }
+        },
+        {
+          "name": "teleported",
+          "kind": "input",
+          "web": {
+            "member": "teleported",
+            "baseline": "spec/baselines/vue-current.json",
+            "categories": [
+              "boolean"
+            ],
+            "runtimeType": "Boolean",
+            "semanticType": "boolean",
+            "nullable": false,
+            "default": {
+              "kind": "literal",
+              "value": true
+            },
+            "values": null,
+            "valuesKnown": false,
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          "avalonia": null,
+          "status": "missing",
+          "drift": {
+            "type": null,
+            "default": null,
+            "required": null,
+            "readWrite": null,
+            "nullability": null,
+            "eventPayload": null,
+            "operationSignature": null,
+            "contentRegion": null,
+            "enumValues": null,
+            "deprecated": null
+          },
+          "scenarioIds": [
+            "scenario.v2.fsus-time-select.input.teleported"
+          ],
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
         }
       ],
       "outputs": [
@@ -85221,6 +85445,17 @@
           "status": "partial",
           "governance": {
             "reason": "Real member exists on both sides but semantic drift was detected.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
+          "member": "teleported",
+          "kind": "input",
+          "status": "missing",
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
             "owner": "FsusUI Core",
             "testPolicy": "contract",
             "reviewPolicy": "pr-review"
@@ -85444,6 +85679,7 @@
         "scenario.v2.fsus-time-select.input.size",
         "scenario.v2.fsus-time-select.input.start",
         "scenario.v2.fsus-time-select.input.step",
+        "scenario.v2.fsus-time-select.input.teleported",
         "scenario.v2.fsus-time-select.output.update-model-value",
         "scenario.v2.fsus-time-select.state.default",
         "scenario.v2.fsus-time-select.state.disabled",
@@ -85456,12 +85692,12 @@
         "scenario.v2.fsus-time-select.perf"
       ],
       "coverage": {
-        "total": 9,
+        "total": 10,
         "alignedCandidate": 0,
         "partial": 5,
-        "missing": 4,
+        "missing": 5,
         "webOnly": 0,
-        "mappedPercent": 55.6
+        "mappedPercent": 50
       }
     },
     {
@@ -90203,6 +90439,53 @@
             "testPolicy": "contract",
             "reviewPolicy": "pr-review"
           }
+        },
+        {
+          "name": "teleported",
+          "kind": "input",
+          "web": {
+            "member": "teleported",
+            "baseline": "spec/baselines/vue-current.json",
+            "categories": [
+              "boolean"
+            ],
+            "runtimeType": "Boolean",
+            "semanticType": null,
+            "nullable": false,
+            "default": {
+              "kind": "literal",
+              "value": true
+            },
+            "values": null,
+            "valuesKnown": false,
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          "avalonia": null,
+          "status": "missing",
+          "drift": {
+            "type": null,
+            "default": null,
+            "required": null,
+            "readWrite": null,
+            "nullability": null,
+            "eventPayload": null,
+            "operationSignature": null,
+            "contentRegion": null,
+            "enumValues": null,
+            "deprecated": null
+          },
+          "scenarioIds": [
+            "scenario.v2.fsus-tree-select.input.teleported"
+          ],
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
         }
       ],
       "outputs": [
@@ -90359,6 +90642,17 @@
         },
         {
           "member": "placeholder",
+          "kind": "input",
+          "status": "missing",
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
+          "member": "teleported",
           "kind": "input",
           "status": "missing",
           "governance": {
@@ -90563,6 +90857,7 @@
         "scenario.v2.fsus-tree-select.input.disabled",
         "scenario.v2.fsus-tree-select.input.model-value",
         "scenario.v2.fsus-tree-select.input.placeholder",
+        "scenario.v2.fsus-tree-select.input.teleported",
         "scenario.v2.fsus-tree-select.output.change",
         "scenario.v2.fsus-tree-select.output.update-model-value",
         "scenario.v2.fsus-tree-select.state.default",
@@ -90576,10 +90871,10 @@
         "scenario.v2.fsus-tree-select.perf"
       ],
       "coverage": {
-        "total": 6,
+        "total": 7,
         "alignedCandidate": 0,
         "partial": 0,
-        "missing": 6,
+        "missing": 7,
         "webOnly": 0,
         "mappedPercent": 0
       }
@@ -101781,9 +102076,9 @@
   "coverage": {
     "aligned-candidate": 27,
     "partial": 123,
-    "missing": 913,
+    "missing": 918,
     "web-only": 16,
-    "total": 1079,
-    "mappedPercent": 13.9
+    "total": 1084,
+    "mappedPercent": 13.8
   }
 }

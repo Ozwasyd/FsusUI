@@ -151,6 +151,13 @@ describe('preview.6 issue regressions (#1165–#1171)', () => {
     await nextTick()
     expect(selected.value).toBe('pending')
     expect(wrapper.find('.fsus-select__value').text()).toBe('Pending review')
+    expect(wrapper.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.attributes('data-open')).toBeUndefined()
+    // Wait for fsus-floating leave transition frame in jsdom
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    )
+    await nextTick()
     expect(wrapper.find('.fsus-select__dropdown').exists()).toBe(false)
 
     // SSR also resolves slot option label with zero leaked teleports
