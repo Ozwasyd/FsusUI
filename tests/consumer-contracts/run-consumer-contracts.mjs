@@ -29,6 +29,7 @@ const SUITE_SPECS = {
   markdown: '04-wasm-and-markdown-worker.spec.ts',
   isolation: '05-app-isolation-and-message.spec.ts',
   preview3: '06-preview3-regressions.spec.ts',
+  preview4: '07-preview4-regressions.spec.ts',
 }
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url))

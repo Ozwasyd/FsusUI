@@ -161,12 +161,24 @@ export default defineConfig({
   writeFileSync(
     path.join(tempRoot, 'src/StrictInput.vue'),
     `<script setup lang="ts">
-import { FsusInput } from '@ozwasyd/fsusui'
+import {
+  FsusButton,
+  FsusInput,
+  FsusTable,
+  type FsusTableColumnDef,
+  type FsusTableResponsiveMode,
+} from '@ozwasyd/fsusui'
+
+const responsiveMode: FsusTableResponsiveMode = 'auto'
+const columns: FsusTableColumnDef[] = [{ key: 'title', prop: 'title', label: 'Title' }]
+const rows = [{ id: 1, title: 'Preview 4' }]
 </script>
 
 <template>
   <label for="email">Contact email</label>
   <FsusInput id="email" type="email" />
+  <FsusButton variant="ghost" tone="danger" size="sm">Delete</FsusButton>
+  <FsusTable :data="rows" :columns="columns" :responsive="responsiveMode" row-key="id" />
 </template>
 `,
   )

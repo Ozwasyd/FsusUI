@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
   "source": {
-    "commitSha": "69a9951037e4e7783435f613f35f749f0ee6a28e",
+    "commitSha": "635c5fab4b8a4b5c843b2a89876c66b31d93d210",
     "packageName": "@ozwasyd/fsusui",
-    "packageVersion": "2.0.0-preview.3",
+    "packageVersion": "2.0.0-preview.4",
     "tokenHash": "ac92c30fb037cb9fd6e84b6c507ea60be5c8b199d5b539d301e1a061408b14f6",
     "iconHash": "bec3e857ccc2a9bea03119d1d841f251dd21befd858577acb36715eb8d0ebf10",
     "toolVersion": "avalonia-vue-public-api-baseline@1.4.0+vue-semantic-baseline@1.4.0",
-    "inputTreeHash": "32ed86f3b63b7bcc63fe501c7dae0c01f69156187601eb7ee16862f6e9f08290",
+    "inputTreeHash": "3599c16b286dc6c30f1de293bdbee57a021e51d9e9393f2d9e3de6d021c9dbcf",
     "compilerOptionsHash": "393ec83d1c8008acc01219c012f8fc4ae5334bc747ce3d33ca85efbe25323328",
     "dependencyVersionHash": "79ca1004d5204ee4ddc2de6b1d63f0946d36a42283d113ce8ad01ac4adaa7d27",
     "structuredOutputSelectionHash": "e05c18ef90e2aef167e0ecfbd021f172f1ba6e9851bc11981badd77b21df41bc",
     "contractSchemaVersion": "2.0.0",
-    "outputHash": "434c853a44be4e4d166fa8d68ad8945746dec4ff662c6847cfba240c05d42046"
+    "outputHash": "bc9a2d4d2dc04b590813016450b119bf1299bddf8b232ca852f591246d9eebe3"
   },
   "summary": {
     "componentModules": 59,
@@ -21,7 +21,7 @@
     "directives": 3,
     "services": 4,
     "plugins": 2,
-    "cssVariables": 221,
+    "cssVariables": 222,
     "deprecatedApis": 1,
     "componentCountByClassification": {
       "portable": 79,
@@ -1141,6 +1141,7 @@
         "minWidth",
         "prop",
         "resizable",
+        "responsive",
         "rowHeight",
         "rowKey",
         "selectable",
@@ -1708,6 +1709,7 @@
         "pill",
         "size",
         "tag",
+        "tone",
         "variant"
       ],
       "emits": ["click"],
@@ -1734,7 +1736,7 @@
           "payloadComplete": true
         }
       ],
-      "exposed": ["disabled", "ref", "size", "variant"],
+      "exposed": ["disabled", "ref", "size", "tone", "variant"],
       "semantic": {
         "props": [
           {
@@ -1927,6 +1929,21 @@
             "deprecationMessage": null
           },
           {
+            "name": "tone",
+            "runtimeType": null,
+            "semanticType": "FsusTone",
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "missing"
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          {
             "name": "variant",
             "runtimeType": null,
             "semanticType": "FsusVariant",
@@ -1978,6 +1995,11 @@
             "returnType": null
           },
           {
+            "name": "tone",
+            "parameters": [],
+            "returnType": null
+          },
+          {
             "name": "variant",
             "parameters": [],
             "returnType": null
@@ -2013,7 +2035,7 @@
       "module": "button",
       "classification": "portable",
       "source": "vue/packages/components/src/button/FsusButtonGroup.vue",
-      "props": ["disabled", "size", "variant"],
+      "props": ["disabled", "size", "tone", "variant"],
       "emits": [],
       "slots": [
         {
@@ -2047,6 +2069,21 @@
             "name": "size",
             "runtimeType": null,
             "semanticType": "FsusSize",
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "missing"
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          {
+            "name": "tone",
+            "runtimeType": null,
+            "semanticType": "FsusTone",
             "nullable": false,
             "values": null,
             "valuesKnown": false,
@@ -7978,7 +8015,15 @@
         "value"
       ],
       "emits": [],
-      "slots": [],
+      "slots": [
+        {
+          "name": "default",
+          "nameKnown": true,
+          "scoped": false,
+          "payload": [],
+          "payloadComplete": true
+        }
+      ],
       "exposed": [],
       "semantic": {
         "props": [
@@ -8017,7 +8062,15 @@
         ],
         "emits": [],
         "exposed": [],
-        "slots": []
+        "slots": [
+          {
+            "name": "default",
+            "nameKnown": true,
+            "scoped": false,
+            "payload": [],
+            "payloadComplete": true
+          }
+        ]
       }
     },
     {
@@ -18561,6 +18614,7 @@
         "minWidth",
         "prop",
         "resizable",
+        "responsive",
         "rowHeight",
         "rowKey",
         "selectable",
@@ -18794,6 +18848,22 @@
             "default": {
               "kind": "literal",
               "value": false
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          {
+            "name": "responsive",
+            "runtimeType": "String",
+            "semanticType": "PropType<FsusTableResponsiveMode>",
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "literal",
+              "value": "auto"
             },
             "required": false,
             "readonly": false,
@@ -19060,6 +19130,7 @@
         "minWidth",
         "prop",
         "resizable",
+        "responsive",
         "rowHeight",
         "rowKey",
         "selectable",
@@ -22786,7 +22857,8 @@
         "vue/packages/theme/src/components/core.scss",
         "vue/packages/theme/src/components/data-nav.scss",
         "vue/packages/theme/src/components/forms.scss",
-        "vue/packages/theme/src/generated/tokens.css"
+        "vue/packages/theme/src/generated/tokens.css",
+        "vue/packages/theme/src/markdown.scss"
       ],
       "classification": "portable"
     },
@@ -22993,7 +23065,11 @@
     },
     {
       "name": "--fsus-component-link-danger-color",
-      "files": ["vue/packages/theme/src/generated/tokens.css"],
+      "files": [
+        "vue/packages/theme/src/components/core.scss",
+        "vue/packages/theme/src/components/data-nav.scss",
+        "vue/packages/theme/src/generated/tokens.css"
+      ],
       "classification": "portable"
     },
     {
@@ -23003,12 +23079,18 @@
     },
     {
       "name": "--fsus-component-link-success-color",
-      "files": ["vue/packages/theme/src/generated/tokens.css"],
+      "files": [
+        "vue/packages/theme/src/components/core.scss",
+        "vue/packages/theme/src/generated/tokens.css"
+      ],
       "classification": "portable"
     },
     {
       "name": "--fsus-component-link-warning-color",
-      "files": ["vue/packages/theme/src/generated/tokens.css"],
+      "files": [
+        "vue/packages/theme/src/components/core.scss",
+        "vue/packages/theme/src/generated/tokens.css"
+      ],
       "classification": "portable"
     },
     {
@@ -23157,6 +23239,7 @@
       "files": [
         "vue/packages/theme/src/components/core.scss",
         "vue/packages/theme/src/components/forms.scss",
+        "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/generated/tokens.scss"
       ],
@@ -23296,6 +23379,7 @@
     {
       "name": "--fsus-dot-gray",
       "files": [
+        "vue/packages/theme/src/components/data-nav.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/generated/tokens.scss"
       ],
@@ -23332,6 +23416,7 @@
     {
       "name": "--fsus-form-readable-text",
       "files": [
+        "vue/packages/theme/src/components/data-nav.scss",
         "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/tokens.scss"
       ],
@@ -23387,6 +23472,7 @@
     {
       "name": "--fsus-icon-target-small",
       "files": [
+        "vue/packages/theme/src/components/data-nav.scss",
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/generated/tokens.scss"
@@ -23469,6 +23555,7 @@
       "name": "--fsus-motion-control-fast",
       "files": [
         "vue/packages/theme/src/components/core.scss",
+        "vue/packages/theme/src/components/data-nav.scss",
         "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
@@ -23616,6 +23703,7 @@
       "name": "--fsus-motion-standard",
       "files": [
         "vue/packages/theme/src/components/core.scss",
+        "vue/packages/theme/src/components/data-nav.scss",
         "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
@@ -23708,6 +23796,7 @@
         "vue/packages/theme/src/components/core.scss",
         "vue/packages/theme/src/components/data-nav.scss",
         "vue/packages/theme/src/components/forms.scss",
+        "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/generated/tokens.scss",
         "vue/packages/theme/src/markdown.scss",
@@ -23787,7 +23876,9 @@
       "name": "--fsus-radius-pill",
       "files": [
         "vue/packages/theme/src/components/core.scss",
-        "vue/packages/theme/src/generated/tokens.css"
+        "vue/packages/theme/src/components/data-nav.scss",
+        "vue/packages/theme/src/generated/tokens.css",
+        "vue/packages/theme/src/markdown.scss"
       ],
       "classification": "portable"
     },
@@ -24025,6 +24116,11 @@
       "classification": "portable"
     },
     {
+      "name": "--fsus-split-pane-sidebar",
+      "files": ["vue/packages/theme/src/components/data-nav.scss"],
+      "classification": "portable"
+    },
+    {
       "name": "--fsus-state-emphasis-bg",
       "files": [
         "vue/packages/theme/src/generated/tokens.css",
@@ -24038,6 +24134,7 @@
       "files": [
         "vue/packages/theme/src/components/data-nav.scss",
         "vue/packages/theme/src/components/forms.scss",
+        "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/generated/tokens.scss",
         "vue/packages/theme/src/markdown.scss",
@@ -24100,6 +24197,7 @@
       "name": "--fsus-status-success",
       "files": [
         "vue/packages/theme/src/components/core.scss",
+        "vue/packages/theme/src/components/data-nav.scss",
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/tokens.scss"
       ],
@@ -24109,6 +24207,7 @@
       "name": "--fsus-status-warning",
       "files": [
         "vue/packages/theme/src/components/core.scss",
+        "vue/packages/theme/src/components/data-nav.scss",
         "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/markdown.scss",
@@ -24247,6 +24346,7 @@
     {
       "name": "--fsus-typography-family-monospace",
       "files": [
+        "vue/packages/theme/src/components/data-nav.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/markdown.scss"
       ],
@@ -24285,14 +24385,20 @@
     },
     {
       "name": "--fsus-typography-weight-bold",
-      "files": ["vue/packages/theme/src/generated/tokens.css"],
+      "files": [
+        "vue/packages/theme/src/components/data-nav.scss",
+        "vue/packages/theme/src/generated/tokens.css"
+      ],
       "classification": "portable"
     },
     {
       "name": "--fsus-typography-weight-medium",
       "files": [
         "vue/packages/theme/src/components/core.scss",
-        "vue/packages/theme/src/generated/tokens.css"
+        "vue/packages/theme/src/components/data-nav.scss",
+        "vue/packages/theme/src/components/forms.scss",
+        "vue/packages/theme/src/generated/tokens.css",
+        "vue/packages/theme/src/markdown.scss"
       ],
       "classification": "portable"
     },

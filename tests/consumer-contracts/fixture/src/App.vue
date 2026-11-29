@@ -19,8 +19,15 @@ import {
   FsusCard,
   FsusCheckTag,
   FsusConfigProvider,
+  FsusConversationContextBar,
+  FsusConversationList,
+  FsusConversationListItem,
   FsusCopyableDetail,
+  FsusDangerZone,
   FsusDataList,
+  FsusDestructiveActionPanel,
+  FsusDiagnosticsItem,
+  FsusDiagnosticsList,
   FsusDialog,
   FsusDrawer,
   FsusDropdown,
@@ -28,22 +35,41 @@ import {
   FsusDropdownMenu,
   FsusForm,
   FsusFormItem,
+  FsusFormSection,
   FsusIcon,
   FsusImageViewer,
+  FsusInboxLayout,
+  FsusInlineActions,
   FsusInput,
+  FsusKeyValueGrid,
+  FsusKeyValueItem,
   FsusMessage,
   FsusMessageBox,
+  FsusMessageBubble,
+  FsusMessageTimeline,
+  FsusMetadataItem,
+  FsusMetadataRow,
+  FsusReplyComposerShell,
+  FsusResourceList,
+  FsusResourceListItem,
+  FsusRiskNotice,
   FsusSegmentedControl,
   FsusSelect,
+  FsusSettingsSection,
+  FsusSplitPane,
+  FsusStatusSummary,
   FsusTabPane,
+  FsusTable,
   FsusTabs,
   FsusTag,
+  FsusThreadPanel,
   useFsusConfig,
   useFsusLocale,
   useFsusMessage,
   type FsusMessageService,
+  type FsusTableColumnDef,
 } from '@ozwasyd/fsusui'
-import { FsusMarkdownRenderer } from '@ozwasyd/fsusui/markdown'
+import { FsusMarkdownEditor, FsusMarkdownRenderer } from '@ozwasyd/fsusui/markdown'
 import {
   ensureWasmReady,
   initMarkdownRuntime,
@@ -58,13 +84,15 @@ const themeParam = params.get('theme') === 'dark' ? 'dark' : 'light'
 const dirParam = params.get('dir') === 'rtl' ? 'rtl' : 'ltr'
 const localeParam = params.get('locale') === 'zh-cn' ? 'zh-cn' : 'en'
 
-const activeLocale = computed(() => (localeParam === 'zh-cn' ? zhCN : en))
+const localeOverride = ref<'zh-cn' | 'en'>(localeParam === 'zh-cn' ? 'zh-cn' : 'en')
+const activeLocale = computed(() => (localeOverride.value === 'zh-cn' ? zhCN : en))
 const activeRoute = computed(() => {
   if (pathname.startsWith('/core')) return 'core'
   if (pathname.startsWith('/overlays')) return 'overlays'
   if (pathname.startsWith('/markdown')) return 'markdown'
   if (pathname.startsWith('/isolation')) return 'isolation'
   if (pathname.startsWith('/preview3')) return 'preview3'
+  if (pathname.startsWith('/preview4')) return 'preview4'
   return 'home'
 })
 
@@ -246,6 +274,21 @@ const triggerP3RevealSample = async () => {
     ? `${result.ok}:${result.element?.tagName ?? ''}:${result.element?.id ?? ''}:${result.element?.dataset.codeHighlighted ?? ''}`
     : 'missing-ref'
 }
+// #1158, #1159, #1160, #1161 browser consumer contract state
+const p4MarkdownContent = ref('# FsusUI Preview 4\n\nLocale and overflow test.\n')
+const p4TableColumns: FsusTableColumnDef[] = [
+  { key: 'title', prop: 'title', label: 'Title', minWidth: 240 },
+  { key: 'actions', label: 'Actions', minWidth: 180 },
+]
+const p4TableRows = [
+  { id: 1, title: 'FsusBlog v2 Architecture Guide' },
+  { id: 2, title: 'Design Conformance Notes' },
+]
+const p4LastAction = ref('idle')
+const toggleP4Locale = () => {
+  localeOverride.value = localeOverride.value === 'zh-cn' ? 'en' : 'zh-cn'
+}
+
 const markdownContent = [
   '# Draft milestone',
   '',
@@ -497,6 +540,151 @@ onMounted(async () => {
           :content="p3HeavyMarkdown"
           data-testid="p3-heavy-markdown"
         />
+      </section>
+
+      <section v-else-if="activeRoute === 'preview4'" data-testid="preview4-contract">
+        <div class="contract-toolbar">
+          <FsusButton id="p4-toggle-locale" size="sm" @click="toggleP4Locale">
+            Toggle locale ({{ localeOverride }})
+          </FsusButton>
+          <span data-testid="p4-last-action">{{ p4LastAction }}</span>
+        </div>
+
+        <FsusSettingsSection title="System Overview" description="Preview 4 styled primitives (#1158)" data-testid="p4-settings-section">
+          <FsusStatusSummary label="Service healthy" tone="success" data-testid="p4-status-summary">
+            <FsusTag tone="success" size="sm">99.98%</FsusTag>
+          </FsusStatusSummary>
+
+          <FsusFormSection title="Account Details" description="Nested form section" data-testid="p4-nested-form-section">
+            <FsusKeyValueGrid data-testid="p4-kv-grid">
+              <FsusKeyValueItem label="Handle" value="admin" />
+              <FsusKeyValueItem label="Version" value="2.0.0-preview.4" />
+            </FsusKeyValueGrid>
+            <FsusMetadataRow data-testid="p4-metadata-row">
+              <FsusMetadataItem label="Region" value="ap-east-1" />
+              <FsusMetadataItem label="Runtime" value="Vue 3.5" />
+            </FsusMetadataRow>
+            <FsusCopyableDetail
+              label="SHA-256"
+              value="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+              data-testid="p4-copyable-detail"
+            />
+          </FsusFormSection>
+
+          <FsusResourceList data-testid="p4-resource-list">
+            <FsusResourceListItem title="Production Webhook" description="Delivers release notifications">
+              <template #actions>
+                <FsusInlineActions data-testid="p4-inline-actions">
+                  <FsusButton variant="ghost" size="sm" data-testid="p4-btn-ghost">Ghost</FsusButton>
+                  <FsusButton variant="secondary" size="sm" data-testid="p4-btn-secondary">Secondary</FsusButton>
+                  <FsusButton variant="link" size="sm" data-testid="p4-btn-link">Link</FsusButton>
+                  <FsusButton variant="danger" size="sm" data-testid="p4-btn-danger">Danger</FsusButton>
+                  <FsusButton variant="ghost" tone="danger" size="sm" data-testid="p4-btn-quiet-danger">
+                    Quiet Delete
+                  </FsusButton>
+                  <FsusButton tag="a" variant="primary" size="sm" href="#p4-anchor" data-testid="p4-btn-anchor">
+                    Anchor CTA
+                  </FsusButton>
+                </FsusInlineActions>
+              </template>
+            </FsusResourceListItem>
+          </FsusResourceList>
+
+          <FsusDiagnosticsList data-testid="p4-diagnostics-list">
+            <FsusDiagnosticsItem title="WASM Engine" detail="Initialized in 12ms" tone="success" />
+            <FsusDiagnosticsItem title="Token Check" detail="Zero drift" tone="info" />
+          </FsusDiagnosticsList>
+
+          <FsusDangerZone title="Danger Zone" description="Irreversible repository operations" data-testid="p4-danger-zone">
+            <FsusRiskNotice title="Audit Warning" description="Actions here are logged permanently." />
+            <FsusDestructiveActionPanel title="Purge Cache" description="Clears compiled assets">
+              <template #action>
+                <FsusButton variant="ghost" tone="danger" size="sm">Purge</FsusButton>
+              </template>
+            </FsusDestructiveActionPanel>
+          </FsusDangerZone>
+        </FsusSettingsSection>
+
+        <FsusInboxLayout data-testid="p4-inbox">
+          <FsusSplitPane sidebar-width="240px" data-testid="p4-split-pane">
+            <template #start>
+              <FsusConversationList>
+                <FsusConversationListItem title="Release Review" preview="Preview 4 visual fixes ready" active unread />
+                <FsusConversationListItem title="Triage Queue" preview="4 issues resolved" />
+              </FsusConversationList>
+            </template>
+            <template #end>
+              <FsusThreadPanel>
+                <FsusConversationContextBar title="Release Review" />
+                <FsusMessageTimeline>
+                  <FsusMessageBubble sender="Maintainer" direction="incoming" data-testid="p4-bubble-in">
+                    Please verify light and dark themes at 375px.
+                  </FsusMessageBubble>
+                  <FsusMessageBubble sender="Reviewer" direction="outgoing" data-testid="p4-bubble-out">
+                    Verified — zero overflow and clean focus states.
+                  </FsusMessageBubble>
+                </FsusMessageTimeline>
+                <FsusReplyComposerShell>
+                  <FsusInlineActions>
+                    <FsusButton variant="primary" size="sm">Send reply</FsusButton>
+                  </FsusInlineActions>
+                </FsusReplyComposerShell>
+              </FsusThreadPanel>
+            </template>
+          </FsusSplitPane>
+        </FsusInboxLayout>
+
+        <div data-testid="p4-editor-wrap" style="margin-top: 16px;">
+          <FsusMarkdownEditor v-model="p4MarkdownContent" data-testid="p4-markdown-editor" />
+        </div>
+
+        <div style="margin-top: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px;">
+          <FsusTable
+            :data="p4TableRows"
+            :columns="p4TableColumns"
+            row-key="id"
+            data-testid="p4-table-auto"
+          >
+            <template #cell-actions="{ row }">
+              <FsusInlineActions>
+                <FsusButton variant="ghost" size="sm" @click="p4LastAction = `view-${row.id}`">View</FsusButton>
+                <FsusButton variant="ghost" size="sm" @click="p4LastAction = `edit-${row.id}`">Edit</FsusButton>
+                <FsusButton variant="ghost" tone="danger" size="sm" @click="p4LastAction = `delete-${row.id}`">Delete</FsusButton>
+              </FsusInlineActions>
+            </template>
+          </FsusTable>
+
+          <FsusTable
+            :data="p4TableRows"
+            :columns="p4TableColumns"
+            row-key="id"
+            responsive="scroll"
+            data-testid="p4-table-scroll"
+          >
+            <template #cell-actions>
+              <FsusInlineActions>
+                <FsusButton variant="ghost" size="sm">View</FsusButton>
+                <FsusButton variant="ghost" size="sm">Edit</FsusButton>
+                <FsusButton variant="danger" size="sm">Delete</FsusButton>
+              </FsusInlineActions>
+            </template>
+          </FsusTable>
+
+          <FsusTable
+            :data="p4TableRows"
+            :columns="p4TableColumns"
+            row-key="id"
+            responsive="stack"
+            data-testid="p4-table-stack"
+          >
+            <template #cell-actions>
+              <FsusInlineActions>
+                <FsusButton variant="ghost" size="sm">View</FsusButton>
+                <FsusButton variant="ghost" tone="danger" size="sm">Delete</FsusButton>
+              </FsusInlineActions>
+            </template>
+          </FsusTable>
+        </div>
       </section>
 
       <section v-else>

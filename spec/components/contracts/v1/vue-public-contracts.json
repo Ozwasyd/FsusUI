@@ -5,8 +5,8 @@
   "owner": "FsusUI Core",
   "baseline": {
     "path": "spec/baselines/vue-current.json",
-    "hash": "4c7329ca8459ad3d42296a89236dd6f8747ca4b825d5379c0a9b8c88f9006da8",
-    "packageVersion": "2.0.0-preview.3",
+    "hash": "b63ff107973d12a230f3834d76e356d2478e1b3087b7db710c113622fd9e0b02",
+    "packageVersion": "2.0.0-preview.4",
     "tokenHash": "ac92c30fb037cb9fd6e84b6c507ea60be5c8b199d5b539d301e1a061408b14f6",
     "iconHash": "bec3e857ccc2a9bea03119d1d841f251dd21befd858577acb36715eb8d0ebf10"
   },
@@ -629,6 +629,12 @@
         },
         {
           "name": "resizable",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "responsive",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -1830,6 +1836,12 @@
           "required": false
         },
         {
+          "name": "tone",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "variant",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -1870,6 +1882,10 @@
         },
         {
           "name": "size",
+          "signature": "vue-source"
+        },
+        {
+          "name": "tone",
           "signature": "vue-source"
         },
         {
@@ -1947,6 +1963,12 @@
         },
         {
           "name": "size",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "tone",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -12108,7 +12130,13 @@
         }
       ],
       "events": [],
-      "contentRegions": [],
+      "contentRegions": [
+        {
+          "name": "default",
+          "scoped": false,
+          "required": false
+        }
+      ],
       "exposed": [],
       "defaults": {
         "source": "vue-baseline",
@@ -28839,6 +28867,12 @@
           "required": false
         },
         {
+          "name": "responsive",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "rowHeight",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -29147,6 +29181,12 @@
         },
         {
           "name": "resizable",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "responsive",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
