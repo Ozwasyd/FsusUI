@@ -17,19 +17,28 @@ export const FsusSiteHeader = defineComponent({
   props: {
     brand: { type: String, default: '' },
     brandHref: { type: String, default: '' },
+    maxWidth: { type: String, default: undefined },
     sticky: { type: Boolean, default: true },
   },
   setup(props, { slots }) {
     return () =>
-      h('header', { class: 'fsus-site-header', 'data-sticky': props.sticky ? '' : undefined }, [
-        h('div', { class: 'fsus-site-header__inner' }, [
-          props.brandHref
-            ? h('a', { class: 'fsus-site-header__brand', href: props.brandHref }, slots.brand ? slots.brand() : props.brand)
-            : h('div', { class: 'fsus-site-header__brand' }, slots.brand ? slots.brand() : props.brand),
-          h('nav', { class: 'fsus-site-header__nav' }, slots.nav?.()),
-          h('div', { class: 'fsus-site-header__actions' }, slots.actions?.()),
-        ]),
-      ])
+      h(
+        'header',
+        {
+          class: 'fsus-site-header',
+          'data-sticky': props.sticky ? '' : undefined,
+          style: props.maxWidth ? { '--fsus-site-header-max-width': props.maxWidth } : undefined,
+        },
+        [
+          h('div', { class: 'fsus-site-header__inner' }, [
+            props.brandHref
+              ? h('a', { class: 'fsus-site-header__brand', href: props.brandHref }, slots.brand ? slots.brand() : props.brand)
+              : h('div', { class: 'fsus-site-header__brand' }, slots.brand ? slots.brand() : props.brand),
+            h('nav', { class: 'fsus-site-header__nav' }, slots.nav?.()),
+            h('div', { class: 'fsus-site-header__actions' }, slots.actions?.()),
+          ]),
+        ],
+      )
   },
 })
 
@@ -128,6 +137,7 @@ export const FsusPublicShell = defineComponent({
                 {
                   brand: props.brand,
                   brandHref: props.brandHref,
+                  maxWidth: props.maxWidth,
                   sticky: props.sticky,
                   'data-public-shell-header': '',
                 },
@@ -392,8 +402,17 @@ export const FsusFormSection = defineComponent({
 
 export const FsusResourceList = defineComponent({
   name: 'FsusResourceList',
-  setup(_, { slots }) {
-    return () => h('ul', { class: 'fsus-resource-list' }, slots.default?.())
+  props: { borderless: { type: Boolean, default: false } },
+  setup(props, { slots }) {
+    return () =>
+      h(
+        'ul',
+        {
+          class: 'fsus-resource-list',
+          'data-borderless': props.borderless ? '' : undefined,
+        },
+        slots.default?.(),
+      )
   },
 })
 
@@ -848,16 +867,46 @@ export const FsusReplyComposerShell = defineComponent({
 
 export const FsusInboxEmptyState = defineComponent({
   name: 'FsusInboxEmptyState',
-  props: { title: { type: String, default: 'No conversations' } },
+  props: {
+    title: { type: String, default: undefined },
+    description: { type: String, default: '' },
+  },
   setup(props, { slots }) {
-    return () => h('div', { class: 'fsus-empty-state' }, slots.default ? slots.default() : props.title)
+    return () => {
+      const resolvedTitle = props.title ?? (slots.default ? '' : 'No conversations')
+      return h('div', { class: 'fsus-empty-state fsus-inbox-empty-state' }, [
+        resolvedTitle ? h('p', { class: 'fsus-empty-state__title' }, resolvedTitle) : null,
+        props.description ? h('p', { class: 'fsus-empty-state__description' }, props.description) : null,
+        slots.default
+          ? resolvedTitle || props.description
+            ? h('div', { class: 'fsus-empty-state__description' }, slots.default())
+            : slots.default()
+          : null,
+        slots.actions ? h('div', { class: 'fsus-empty-state__actions' }, slots.actions()) : null,
+      ])
+    }
   },
 })
 
 export const FsusEmptySelectionState = defineComponent({
   name: 'FsusEmptySelectionState',
-  props: { title: { type: String, default: 'Select an item to view details' } },
+  props: {
+    title: { type: String, default: undefined },
+    description: { type: String, default: '' },
+  },
   setup(props, { slots }) {
-    return () => h('div', { class: 'fsus-empty-state' }, slots.default ? slots.default() : props.title)
+    return () => {
+      const resolvedTitle = props.title ?? (slots.default ? '' : 'Select an item to view details')
+      return h('div', { class: 'fsus-empty-state fsus-empty-selection-state' }, [
+        resolvedTitle ? h('p', { class: 'fsus-empty-state__title' }, resolvedTitle) : null,
+        props.description ? h('p', { class: 'fsus-empty-state__description' }, props.description) : null,
+        slots.default
+          ? resolvedTitle || props.description
+            ? h('div', { class: 'fsus-empty-state__description' }, slots.default())
+            : slots.default()
+          : null,
+        slots.actions ? h('div', { class: 'fsus-empty-state__actions' }, slots.actions()) : null,
+      ])
+    }
   },
 })

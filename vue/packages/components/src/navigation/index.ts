@@ -15,8 +15,9 @@ import {
   type PropType,
   type VNode,
 } from 'vue'
-import { useFsusId, useFsusLocale, useRovingFocus } from '@fsusui/core'
+import { useFsusConfig, useFsusId, useFsusLocale, useRovingFocus } from '@fsusui/core'
 import { FsusIcon } from '@fsusui/icons'
+import { resolveMotionScrollBehavior } from '@fsusui/motion'
 
 const flattenTopVNodes = (nodes: VNode[]): VNode[] => {
   const out: VNode[] = []
@@ -321,6 +322,7 @@ export const FsusTabPane = defineComponent({
         ? h(
             'div',
             {
+              key: String(props.name),
               id: ctx.value.getPanelId(props.name),
               class: 'fsus-tabs__pane',
               role: 'tabpanel',
@@ -343,13 +345,20 @@ export const FsusTabs = defineComponent({
   },
   emits: ['update:modelValue', 'tabChange', 'tabRemove', 'tabAdd', 'edit'],
   setup(props, { emit, slots }) {
+    const config = useFsusConfig()
     const panes = ref<TabPaneMeta[]>([])
     const tabListRef = ref<HTMLElement | null>(null)
     const navScrollRef = ref<HTMLElement | null>(null)
     const isScrollable = ref(false)
     const canScrollPrev = ref(false)
     const canScrollNext = ref(false)
+    const indicatorLeft = ref(0)
+    const indicatorWidth = ref(0)
+    const indicatorReady = ref(false)
+    const indicatorAnimated = ref(false)
+    const hasSwitched = ref(false)
     let resizeObserver: ResizeObserver | null = null
+    let indicatorFrame = 0
     const tabsBaseId = useFsusId('tabs')
     const paneKeySuffix = new Map<string, string>()
     let nextPaneSuffixIndex = 0
@@ -376,6 +385,35 @@ export const FsusTabs = defineComponent({
 
     const active = computed(() => props.modelValue || panes.value[0]?.name || '')
 
+    const updateIndicator = () => {
+      const nav = tabListRef.value
+      if (!nav || props.variant !== 'line') {
+        indicatorReady.value = false
+        return
+      }
+      const activeTab = nav.querySelector<HTMLElement>('.fsus-tabs__tab[data-active]')
+      if (!activeTab) {
+        indicatorReady.value = false
+        return
+      }
+      const width = activeTab.offsetWidth
+      if (width <= 0) {
+        indicatorReady.value = false
+        return
+      }
+      const wasReady = indicatorReady.value
+      indicatorLeft.value = activeTab.offsetLeft
+      indicatorWidth.value = width
+      indicatorReady.value = true
+      if (!wasReady && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        if (indicatorFrame) window.cancelAnimationFrame(indicatorFrame)
+        indicatorFrame = window.requestAnimationFrame(() => {
+          indicatorAnimated.value = true
+          indicatorFrame = 0
+        })
+      }
+    }
+
     const updateScrollState = () => {
       const el = navScrollRef.value
       if (!el) return
@@ -384,24 +422,46 @@ export const FsusTabs = defineComponent({
       canScrollNext.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 1
     }
 
+    const syncNavLayout = () => {
+      updateScrollState()
+      updateIndicator()
+    }
+
     const scrollNavBy = (delta: number) => {
       const el = navScrollRef.value
       if (!el) return
-      el.scrollLeft = Math.max(0, el.scrollLeft + delta)
+      const nextLeft = Math.max(0, el.scrollLeft + delta)
+      const motionMode = config.value.motion?.mode
+      const motionDisabled = motionMode === 'reduced' || motionMode === 'disabled'
+      const behavior = resolveMotionScrollBehavior('smooth', motionDisabled)
+      if (typeof el.scrollTo === 'function') {
+        el.scrollTo({ left: nextLeft, behavior })
+      } else {
+        el.scrollLeft = nextLeft
+      }
       updateScrollState()
     }
 
     onMounted(() => {
-      void nextTick(updateScrollState)
-      if (typeof ResizeObserver !== 'undefined' && navScrollRef.value) {
-        resizeObserver = new ResizeObserver(updateScrollState)
-        resizeObserver.observe(navScrollRef.value)
+      void nextTick(syncNavLayout)
+      if (typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(syncNavLayout)
+        if (navScrollRef.value) resizeObserver.observe(navScrollRef.value)
+        if (tabListRef.value) resizeObserver.observe(tabListRef.value)
+      }
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        void document.fonts.ready.then(syncNavLayout)
       }
     })
-    onBeforeUnmount(() => resizeObserver?.disconnect())
+    onBeforeUnmount(() => {
+      resizeObserver?.disconnect()
+      if (indicatorFrame && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(indicatorFrame)
+      }
+    })
     watch(
-      () => panes.value.length,
-      () => void nextTick(updateScrollState),
+      () => [active.value, panes.value.length, props.variant],
+      () => void nextTick(syncNavLayout),
     )
 
     provide(
@@ -421,8 +481,17 @@ export const FsusTabs = defineComponent({
       })),
     )
 
+    watch(active, (next, prev) => {
+      if (prev !== undefined && prev !== '' && next !== prev) {
+        hasSwitched.value = true
+      }
+    })
+
     const select = (pane: TabPaneMeta) => {
       if (pane.disabled) return
+      if (pane.name !== active.value) {
+        hasSwitched.value = true
+      }
       emit('update:modelValue', pane.name)
       emit('tabChange', pane.name)
     }
@@ -459,8 +528,19 @@ export const FsusTabs = defineComponent({
       }
       const renderedPanes = panes.value.length > 0 ? panes.value : slotPanes
       const resolvedActive = props.modelValue || renderedPanes[0]?.name || ''
+      const motionMode = config.value.motion?.mode
+      const motionAttr =
+        motionMode === 'reduced' || motionMode === 'disabled' ? motionMode : undefined
 
-      return h('div', { class: 'fsus-tabs', 'data-variant': props.variant }, [
+      return h(
+        'div',
+        {
+          class: 'fsus-tabs',
+          'data-variant': props.variant,
+          'data-fsus-motion': motionAttr,
+          'data-pane-animated': hasSwitched.value ? '' : undefined,
+        },
+        [
         h('div', { class: 'fsus-tabs__header' }, [
           isScrollable.value
             ? h(
@@ -485,45 +565,66 @@ export const FsusTabs = defineComponent({
             [
               h(
                 'div',
-                { ref: tabListRef, class: 'fsus-tabs__nav', role: 'tablist', onKeydown },
-                renderedPanes.map((pane) => {
-                  const canClose = props.editable || props.closable || pane.closable
-                  const isActive = resolvedActive === pane.name
-                  return h(
-                    'button',
-                    {
-                      key: String(pane.name),
-                      id: getTabId(pane.name),
-                      type: 'button',
-                      role: 'tab',
-                      class: 'fsus-tabs__tab',
-                      tabindex: isActive ? 0 : -1,
-                      'aria-selected': isActive ? 'true' : 'false',
-                      'aria-controls': getPanelId(pane.name),
-                      'data-active': isActive ? '' : undefined,
-                      disabled: pane.disabled,
-                      onClick: () => select(pane),
-                    },
-                    [
-                      h('span', pane.label),
-                      canClose
-                        ? h(
-                            'span',
-                            {
-                              class: 'fsus-tabs__close',
-                              role: 'button',
-                              'aria-label': `Close ${pane.label}`,
-                              onClick: (e: MouseEvent) => {
-                                e.stopPropagation()
-                                onRemove(pane.name)
+                {
+                  ref: tabListRef,
+                  class: 'fsus-tabs__nav',
+                  role: 'tablist',
+                  'data-indicator-ready': indicatorReady.value ? '' : undefined,
+                  'data-indicator-animated': indicatorAnimated.value ? '' : undefined,
+                  onKeydown,
+                },
+                [
+                  ...renderedPanes.map((pane) => {
+                    const canClose = props.editable || props.closable || pane.closable
+                    const isActive = resolvedActive === pane.name
+                    return h(
+                      'button',
+                      {
+                        key: String(pane.name),
+                        id: getTabId(pane.name),
+                        type: 'button',
+                        role: 'tab',
+                        class: 'fsus-tabs__tab',
+                        tabindex: isActive ? 0 : -1,
+                        'aria-selected': isActive ? 'true' : 'false',
+                        'aria-controls': getPanelId(pane.name),
+                        'data-active': isActive ? '' : undefined,
+                        disabled: pane.disabled,
+                        onClick: () => select(pane),
+                      },
+                      [
+                        h('span', pane.label),
+                        canClose
+                          ? h(
+                              'span',
+                              {
+                                class: 'fsus-tabs__close',
+                                role: 'button',
+                                'aria-label': `Close ${pane.label}`,
+                                onClick: (e: MouseEvent) => {
+                                  e.stopPropagation()
+                                  onRemove(pane.name)
+                                },
                               },
-                            },
-                            [h(FsusIcon, { name: 'close', size: 12 })],
-                          )
-                        : null,
-                    ],
-                  )
-                }),
+                              [h(FsusIcon, { name: 'close', size: 12 })],
+                            )
+                          : null,
+                      ],
+                    )
+                  }),
+                  props.variant === 'line'
+                    ? h('span', {
+                        class: 'fsus-tabs__indicator',
+                        'aria-hidden': 'true',
+                        style: indicatorReady.value
+                          ? {
+                              width: `${indicatorWidth.value}px`,
+                              transform: `translate3d(${indicatorLeft.value}px, 0, 0)`,
+                            }
+                          : undefined,
+                      })
+                    : null,
+                ],
               ),
             ],
           ),
