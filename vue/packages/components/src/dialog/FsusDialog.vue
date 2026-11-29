@@ -4,6 +4,7 @@ import {
   addUnit,
   useEscapeKeydown,
   useFocusTrap,
+  useFsusConfig,
   useFsusId,
   useFsusLocale,
   useFsusZIndex,
@@ -47,8 +48,17 @@ const emit = defineEmits<{ open: []; close: [] }>()
 const titleId = useFsusId('dialog-title')
 const panelRef = ref<HTMLElement | null>(null)
 const rendered = ref(open.value)
+const portalMounted = ref(open.value)
 const { t } = useFsusLocale()
 const { currentZIndex, nextZIndex } = useFsusZIndex()
+
+watch(
+  open,
+  (val) => {
+    if (val) portalMounted.value = true
+  },
+  { flush: 'sync' },
+)
 
 watch(
   open,
@@ -64,6 +74,12 @@ watch(
   },
   { immediate: true },
 )
+
+const onAfterLeave = () => {
+  if (!open.value && destroyOnClose) {
+    portalMounted.value = false
+  }
+}
 
 const requestClose = () => {
   if (!open.value) return
@@ -88,59 +104,68 @@ useEscapeKeydown(
 const panelStyle = computed(() =>
   fullscreen ? undefined : { width: addUnit(width) },
 )
+const config = useFsusConfig()
+const motionAttr = computed(() =>
+  config.value.motion?.mode === 'reduced' || config.value.motion?.mode === 'disabled'
+    ? config.value.motion.mode
+    : undefined,
+)
 </script>
 
 <template>
-  <Teleport to="body" :disabled="!teleported">
-    <div
-      v-if="open || (rendered && !destroyOnClose)"
-      v-show="open"
-      class="fsus-overlay"
-      :data-modal="modal ? '' : undefined"
-      :style="{ zIndex: currentZIndex }"
-    >
+  <Teleport v-if="portalMounted" to="body" :disabled="!teleported">
+    <Transition name="fsus-dialog-overlay" appear @after-leave="onAfterLeave">
       <div
-        v-if="modal"
-        class="fsus-overlay__scrim"
-        aria-hidden="true"
-        @click="closeOnClickBackdrop && requestClose()"
-      />
-      <div
-        class="fsus-dialog__host"
-        @click.self="closeOnClickBackdrop && requestClose()"
+        v-if="open || (rendered && !destroyOnClose)"
+        v-show="open"
+        class="fsus-overlay fsus-dialog-overlay"
+        :data-modal="modal ? '' : undefined"
+        :data-fsus-motion="motionAttr"
+        :style="{ zIndex: currentZIndex }"
       >
         <div
-          ref="panelRef"
-          class="fsus-dialog"
-          role="dialog"
-          :aria-modal="modal ? 'true' : undefined"
-          :aria-labelledby="title || $slots.header ? titleId : undefined"
-          tabindex="-1"
-          :data-fullscreen="fullscreen ? '' : undefined"
-          :style="panelStyle"
+          v-if="modal"
+          class="fsus-overlay__scrim"
+          aria-hidden="true"
+          @click="closeOnClickBackdrop && requestClose()"
+        />
+        <div
+          class="fsus-dialog__host"
+          @click.self="closeOnClickBackdrop && requestClose()"
         >
-          <header v-if="$slots.header || title || showClose" class="fsus-dialog__header">
-            <h2 :id="titleId" class="fsus-dialog__title">
-              <slot name="header">{{ title }}</slot>
-            </h2>
-            <button
-              v-if="showClose"
-              type="button"
-              class="fsus-dialog__close"
-              :aria-label="t('dialog.closeLabel')"
-              @click="requestClose"
-            >
-              <FsusIcon name="close" :size="16" />
-            </button>
-          </header>
-          <div class="fsus-dialog__body">
-            <slot />
+          <div
+            ref="panelRef"
+            class="fsus-dialog"
+            role="dialog"
+            :aria-modal="modal ? 'true' : undefined"
+            :aria-labelledby="title || $slots.header ? titleId : undefined"
+            tabindex="-1"
+            :data-fullscreen="fullscreen ? '' : undefined"
+            :style="panelStyle"
+          >
+            <header v-if="$slots.header || title || showClose" class="fsus-dialog__header">
+              <h2 :id="titleId" class="fsus-dialog__title">
+                <slot name="header">{{ title }}</slot>
+              </h2>
+              <button
+                v-if="showClose"
+                type="button"
+                class="fsus-dialog__close"
+                :aria-label="t('dialog.closeLabel')"
+                @click="requestClose"
+              >
+                <FsusIcon name="close" :size="16" />
+              </button>
+            </header>
+            <div class="fsus-dialog__body">
+              <slot />
+            </div>
+            <footer v-if="$slots.footer" class="fsus-dialog__footer">
+              <slot name="footer" />
+            </footer>
           </div>
-          <footer v-if="$slots.footer" class="fsus-dialog__footer">
-            <slot name="footer" />
-          </footer>
         </div>
       </div>
-    </div>
+    </Transition>
   </Teleport>
 </template>

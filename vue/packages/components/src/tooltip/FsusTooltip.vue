@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   useDelayedToggle,
   useFloating,
+  useFsusConfig,
   useFsusId,
   useFsusZIndex,
   type FsusPlacement,
@@ -38,7 +39,20 @@ const open = defineModel<boolean>('open', { default: false })
 const tooltipId = useFsusId('tooltip')
 const referenceRef = ref<HTMLElement | null>(null)
 const floatingRef = ref<HTMLElement | null>(null)
+const portalMounted = ref(open.value && !disabled)
 const { currentZIndex, nextZIndex } = useFsusZIndex()
+
+watch(
+  [open, () => disabled],
+  ([isOpen, isDisabled]) => {
+    if (isOpen && !isDisabled) portalMounted.value = true
+  },
+  { flush: 'sync' },
+)
+
+const onAfterLeave = () => {
+  if (!open.value || disabled) portalMounted.value = false
+}
 
 const setOpen = (next: boolean) => {
   if (disabled && next) return
@@ -74,6 +88,12 @@ const onFocusOut = () => {
 const onClick = () => {
   if (trigger === 'click') setOpen(!open.value)
 }
+const config = useFsusConfig()
+const motionAttr = computed(() =>
+  config.value.motion?.mode === 'reduced' || config.value.motion?.mode === 'disabled'
+    ? config.value.motion.mode
+    : undefined,
+)
 </script>
 
 <template>
@@ -89,20 +109,23 @@ const onClick = () => {
   >
     <slot />
   </span>
-  <Teleport to="body" :disabled="!teleported">
-    <div
-      v-if="open && !disabled && ($slots.content || content)"
-      :id="tooltipId"
-      ref="floatingRef"
-      role="tooltip"
-      class="fsus-tooltip"
-      :data-tone="tone"
-      :data-placement="actualPlacement"
-      :style="{ ...floatingStyle, zIndex: currentZIndex }"
-      @mouseenter="onMouseEnter"
-      @mouseleave="onMouseLeave"
-    >
-      <slot name="content">{{ content }}</slot>
-    </div>
+  <Teleport v-if="portalMounted" to="body" :disabled="!teleported">
+    <Transition name="fsus-floating" appear @after-leave="onAfterLeave">
+      <div
+        v-if="open && !disabled && ($slots.content || content)"
+        :id="tooltipId"
+        ref="floatingRef"
+        role="tooltip"
+        class="fsus-tooltip"
+        :data-tone="tone"
+        :data-placement="actualPlacement"
+        :data-fsus-motion="motionAttr"
+        :style="{ ...floatingStyle, zIndex: currentZIndex }"
+        @mouseenter="onMouseEnter"
+        @mouseleave="onMouseLeave"
+      >
+        <slot name="content">{{ content }}</slot>
+      </div>
+    </Transition>
   </Teleport>
 </template>

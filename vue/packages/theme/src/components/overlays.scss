@@ -300,4 +300,159 @@
     &[data-fullscreen] { position: fixed; z-index: 3000; }
     &__text { font-size: var(--fsus-typography-caption-md-size); color: var(--fsus-ink); }
   }
+
+  // Declarative overlay & floating enter/leave motion transitions (compositor-only opacity + transform)
+  .fsus-drawer-overlay-enter-active,
+  .fsus-drawer-overlay-leave-active {
+    transition: opacity var(--fsus-motion-panel) var(--fsus-motion-standard);
+    .fsus-overlay__scrim {
+      transition: opacity var(--fsus-motion-overlay) var(--fsus-motion-standard);
+    }
+    .fsus-drawer {
+      transition:
+        transform var(--fsus-motion-panel) var(--fsus-motion-emphasized),
+        opacity var(--fsus-motion-overlay) var(--fsus-motion-standard);
+    }
+  }
+
+  .fsus-drawer-overlay-leave-active {
+    pointer-events: none;
+  }
+
+  .fsus-drawer-overlay-enter-from,
+  .fsus-drawer-overlay-leave-to {
+    opacity: 0;
+    .fsus-drawer[data-placement='right'] { transform: translate3d(100%, 0, 0); }
+    .fsus-drawer[data-placement='left'] { transform: translate3d(-100%, 0, 0); }
+    .fsus-drawer[data-placement='top'] { transform: translate3d(0, -100%, 0); }
+    .fsus-drawer[data-placement='bottom'] { transform: translate3d(0, 100%, 0); }
+  }
+
+  .fsus-dialog-overlay-enter-active,
+  .fsus-dialog-overlay-leave-active {
+    transition: opacity var(--fsus-motion-overlay) var(--fsus-motion-standard);
+    .fsus-overlay__scrim {
+      transition: opacity var(--fsus-motion-overlay) var(--fsus-motion-standard);
+    }
+    .fsus-dialog {
+      transition:
+        transform var(--fsus-motion-overlay) var(--fsus-motion-emphasized),
+        opacity var(--fsus-motion-overlay) var(--fsus-motion-standard);
+    }
+  }
+
+  .fsus-dialog-overlay-leave-active {
+    pointer-events: none;
+  }
+
+  .fsus-dialog-overlay-enter-from,
+  .fsus-dialog-overlay-leave-to {
+    opacity: 0;
+    .fsus-dialog {
+      opacity: 0;
+      transform: translate3d(0, var(--fsus-motion-distance-sm), 0) scale(0.98);
+      &[data-fullscreen] {
+        transform: translate3d(0, var(--fsus-motion-distance-sm), 0);
+      }
+    }
+  }
+
+  .fsus-floating-enter-active,
+  .fsus-floating-leave-active {
+    transition:
+      opacity var(--fsus-motion-control-fast) var(--fsus-motion-standard),
+      transform var(--fsus-motion-control-fast) var(--fsus-motion-emphasized);
+  }
+
+  .fsus-floating-leave-active {
+    pointer-events: none;
+  }
+
+  .fsus-floating-enter-from,
+  .fsus-floating-leave-to {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+    &[data-placement^='top'] { transform: translate3d(0, 6px, 0); }
+    &[data-placement^='left'] { transform: translate3d(6px, 0, 0); }
+    &[data-placement^='right'] { transform: translate3d(-6px, 0, 0); }
+  }
+
+  [data-fsus-motion='reduced'],
+  [data-fsus-motion='disabled'] {
+    &.fsus-drawer-overlay-enter-active,
+    &.fsus-drawer-overlay-leave-active,
+    .fsus-drawer-overlay-enter-active,
+    .fsus-drawer-overlay-leave-active,
+    &.fsus-dialog-overlay-enter-active,
+    &.fsus-dialog-overlay-leave-active,
+    .fsus-dialog-overlay-enter-active,
+    .fsus-dialog-overlay-leave-active,
+    &.fsus-floating-enter-active,
+    &.fsus-floating-leave-active,
+    .fsus-floating-enter-active,
+    .fsus-floating-leave-active {
+      transition-duration: 1ms;
+      transition-delay: 0ms;
+      .fsus-overlay__scrim,
+      .fsus-drawer,
+      .fsus-dialog {
+        transition-duration: 1ms;
+        transition-delay: 0ms;
+      }
+    }
+
+    &.fsus-drawer-overlay-enter-from .fsus-drawer[data-placement],
+    &.fsus-drawer-overlay-leave-to .fsus-drawer[data-placement],
+    .fsus-drawer-overlay-enter-from .fsus-drawer[data-placement],
+    .fsus-drawer-overlay-leave-to .fsus-drawer[data-placement],
+    &.fsus-dialog-overlay-enter-from .fsus-dialog,
+    &.fsus-dialog-overlay-leave-to .fsus-dialog,
+    .fsus-dialog-overlay-enter-from .fsus-dialog,
+    .fsus-dialog-overlay-leave-to .fsus-dialog,
+    &.fsus-dialog-overlay-enter-from .fsus-dialog[data-fullscreen],
+    &.fsus-dialog-overlay-leave-to .fsus-dialog[data-fullscreen],
+    .fsus-dialog-overlay-enter-from .fsus-dialog[data-fullscreen],
+    .fsus-dialog-overlay-leave-to .fsus-dialog[data-fullscreen],
+    &.fsus-floating-enter-from,
+    &.fsus-floating-leave-to,
+    &.fsus-floating-enter-from[data-placement],
+    &.fsus-floating-leave-to[data-placement],
+    .fsus-floating-enter-from,
+    .fsus-floating-leave-to,
+    .fsus-floating-enter-from[data-placement],
+    .fsus-floating-leave-to[data-placement] {
+      transform: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .fsus-drawer-overlay-enter-active,
+    .fsus-drawer-overlay-leave-active,
+    .fsus-dialog-overlay-enter-active,
+    .fsus-dialog-overlay-leave-active,
+    .fsus-floating-enter-active,
+    .fsus-floating-leave-active {
+      transition-duration: 1ms;
+      transition-delay: 0ms;
+      .fsus-overlay__scrim,
+      .fsus-drawer,
+      .fsus-dialog {
+        transition-duration: 1ms;
+        transition-delay: 0ms;
+      }
+    }
+
+    .fsus-drawer-overlay-enter-from .fsus-drawer[data-placement],
+    .fsus-drawer-overlay-leave-to .fsus-drawer[data-placement],
+    .fsus-dialog-overlay-enter-from .fsus-dialog,
+    .fsus-dialog-overlay-leave-to .fsus-dialog,
+    .fsus-dialog-overlay-enter-from .fsus-dialog[data-fullscreen],
+    .fsus-dialog-overlay-leave-to .fsus-dialog[data-fullscreen],
+    .fsus-floating-enter-from,
+    .fsus-floating-leave-to,
+    .fsus-floating-enter-from[data-placement],
+    .fsus-floating-leave-to[data-placement] {
+      transform: none;
+    }
+  }
 }

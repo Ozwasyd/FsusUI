@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   addUnit,
   useClickOutside,
   useDelayedToggle,
   useEscapeKeydown,
   useFloating,
+  useFsusConfig,
   useFsusId,
   useFsusZIndex,
   type FsusPlacement,
@@ -43,7 +44,20 @@ const emit = defineEmits<{ open: []; close: [] }>()
 const panelId = useFsusId('popover')
 const referenceRef = ref<HTMLElement | null>(null)
 const floatingRef = ref<HTMLElement | null>(null)
+const portalMounted = ref(open.value && !disabled)
 const { currentZIndex, nextZIndex } = useFsusZIndex()
+
+watch(
+  [open, () => disabled],
+  ([isOpen, isDisabled]) => {
+    if (isOpen && !isDisabled) portalMounted.value = true
+  },
+  { flush: 'sync' },
+)
+
+const onAfterLeave = () => {
+  if (!open.value || disabled) portalMounted.value = false
+}
 
 const setOpen = (next: boolean) => {
   if (disabled && next) return
@@ -85,6 +99,12 @@ const panelStyle = computed(() => ({
   zIndex: currentZIndex.value,
   ...(width !== undefined ? { width: addUnit(width) } : {}),
 }))
+const config = useFsusConfig()
+const motionAttr = computed(() =>
+  config.value.motion?.mode === 'reduced' || config.value.motion?.mode === 'disabled'
+    ? config.value.motion.mode
+    : undefined,
+)
 
 defineExpose({ open, setOpen })
 </script>
@@ -103,24 +123,27 @@ defineExpose({ open, setOpen })
   >
     <slot name="reference" />
   </span>
-  <Teleport to="body" :disabled="!teleported">
-    <div
-      v-if="open && !disabled"
-      :id="panelId"
-      ref="floatingRef"
-      class="fsus-popover"
-      role="dialog"
-      :data-placement="actualPlacement"
-      :style="panelStyle"
-      @mouseenter="trigger === 'hover' && onOpen()"
-      @mouseleave="trigger === 'hover' && onClose()"
-    >
-      <div v-if="$slots.title || title" class="fsus-popover__title">
-        <slot name="title">{{ title }}</slot>
+  <Teleport v-if="portalMounted" to="body" :disabled="!teleported">
+    <Transition name="fsus-floating" appear @after-leave="onAfterLeave">
+      <div
+        v-if="open && !disabled"
+        :id="panelId"
+        ref="floatingRef"
+        class="fsus-popover"
+        role="dialog"
+        :data-placement="actualPlacement"
+        :data-fsus-motion="motionAttr"
+        :style="panelStyle"
+        @mouseenter="trigger === 'hover' && onOpen()"
+        @mouseleave="trigger === 'hover' && onClose()"
+      >
+        <div v-if="$slots.title || title" class="fsus-popover__title">
+          <slot name="title">{{ title }}</slot>
+        </div>
+        <div class="fsus-popover__body">
+          <slot>{{ content }}</slot>
+        </div>
       </div>
-      <div class="fsus-popover__body">
-        <slot>{{ content }}</slot>
-      </div>
-    </div>
+    </Transition>
   </Teleport>
 </template>

@@ -6,6 +6,7 @@ import {
   provide,
   ref,
   Teleport,
+  Transition,
   type InjectionKey,
   type PropType,
 } from 'vue'
@@ -14,6 +15,7 @@ import {
   useDelayedToggle,
   useEscapeKeydown,
   useFloating,
+  useFsusConfig,
   useFsusZIndex,
   useRovingFocus,
   type FsusPlacement,
@@ -84,6 +86,7 @@ export const FsusDropdown = defineComponent({
   emits: ['command', 'visibleChange'],
   setup(props, { emit, slots, expose }) {
     const open = ref(false)
+    const portalMounted = ref(false)
     const refEl = ref<HTMLElement | null>(null)
     const floatEl = ref<HTMLElement | null>(null)
     const { currentZIndex, nextZIndex } = useFsusZIndex()
@@ -91,7 +94,10 @@ export const FsusDropdown = defineComponent({
     const setOpen = (next: boolean) => {
       if (props.disabled && next) return
       if (open.value === next) return
-      if (next) nextZIndex()
+      if (next) {
+        portalMounted.value = true
+        nextZIndex()
+      }
       open.value = next
       emit('visibleChange', next)
     }
@@ -103,7 +109,14 @@ export const FsusDropdown = defineComponent({
       hideAfter: 120,
     })
 
-    const { floatingStyle } = useFloating(refEl, floatEl, {
+    const config = useFsusConfig()
+    const motionAttr = computed(() =>
+      config.value.motion?.mode === 'reduced' || config.value.motion?.mode === 'disabled'
+        ? config.value.motion.mode
+        : undefined,
+    )
+
+    const { floatingStyle, placement: actualPlacement } = useFloating(refEl, floatEl, {
       placement: computed(() => props.placement),
       offsetPx: 6,
       open,
@@ -139,18 +152,33 @@ export const FsusDropdown = defineComponent({
         },
         slots.default?.(),
       ),
-      open.value && !props.disabled
+      portalMounted.value
         ? h(Teleport as any, { to: 'body', disabled: !props.teleported }, [
             h(
-              'div',
+              Transition,
               {
-                ref: floatEl,
-                class: 'fsus-dropdown__popper',
-                style: { ...floatingStyle.value, zIndex: currentZIndex.value },
-                onMouseenter: () => props.trigger === 'hover' && onOpen(),
-                onMouseleave: () => props.trigger === 'hover' && onClose(),
+                name: 'fsus-floating',
+                appear: true,
+                onAfterLeave: () => {
+                  if (!open.value) portalMounted.value = false
+                },
               },
-              slots.dropdown?.(),
+              () =>
+                open.value && !props.disabled
+                  ? h(
+                      'div',
+                      {
+                        ref: floatEl,
+                        class: 'fsus-dropdown__popper',
+                        'data-placement': actualPlacement.value,
+                        'data-fsus-motion': motionAttr.value,
+                        style: { ...floatingStyle.value, zIndex: currentZIndex.value },
+                        onMouseenter: () => props.trigger === 'hover' && onOpen(),
+                        onMouseleave: () => props.trigger === 'hover' && onClose(),
+                      },
+                      slots.dropdown?.(),
+                    )
+                  : null,
             ),
           ])
         : null,
