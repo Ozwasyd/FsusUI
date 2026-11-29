@@ -31,7 +31,7 @@ export interface FsusConfigContext {
 }
 
 export const FSUS_CONFIG_KEY: InjectionKey<ComputedRef<FsusConfigContext>> =
-  Symbol('fsus-config')
+  Symbol.for('fsus-config')
 
 const globalConfig = shallowRef<FsusConfigContext>({})
 

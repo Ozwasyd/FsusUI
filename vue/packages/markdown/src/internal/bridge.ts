@@ -1,6 +1,7 @@
 import { computed, ref, type PropType } from 'vue'
-import { useFsusConfig } from '@fsusui/core'
+import { deepMerge, useFsusConfig } from '@fsusui/core'
 import { markdownEditorLocaleEn } from './locale-en'
+import { markdownEditorLocaleZhCn } from './locale-zh-cn'
 
 export * from '@fsusui/core/render-pipeline'
 export * from '../hooks/use-markdown-editor-frame-scheduler'
@@ -28,6 +29,13 @@ export const defaultMarkdownLanguage = {
   },
 } as const
 
+export const zhCnMarkdownLanguage = {
+  name: 'zh-CN',
+  el: {
+    markdownEditor: markdownEditorLocaleZhCn,
+  },
+} as const
+
 const getNested = (obj: Record<string, any>, path: string): unknown => {
   let cur: any = obj
   for (const key of path.split('.')) {
@@ -38,7 +46,38 @@ const getNested = (obj: Record<string, any>, path: string): unknown => {
 }
 
 export const useLocale = () => {
-  const locale = computed<Language>(() => defaultMarkdownLanguage)
+  const config = useFsusConfig()
+  const locale = computed<Language>(() => {
+    const active = config.value.locale as (Record<string, any> & { name?: string }) | undefined
+    const name = typeof active?.name === 'string' ? active.name.trim() : ''
+    const normalized = name.toLowerCase()
+    const base: Language =
+      normalized === 'zh' || normalized.startsWith('zh-')
+        ? (zhCnMarkdownLanguage as unknown as Language)
+        : (defaultMarkdownLanguage as unknown as Language)
+
+    const customSection =
+      (active?.markdownEditor && typeof active.markdownEditor === 'object'
+        ? active.markdownEditor
+        : undefined) ??
+      (active?.el?.markdownEditor && typeof active.el.markdownEditor === 'object'
+        ? active.el.markdownEditor
+        : undefined)
+
+    if (!customSection) {
+      return name ? { ...base, name } : base
+    }
+
+    return {
+      name: name || base.name,
+      el: {
+        markdownEditor: deepMerge(
+          base.el.markdownEditor as Record<string, any>,
+          customSection as Record<string, any>,
+        ) as TranslatePair,
+      },
+    }
+  })
   const lang = computed(() => locale.value.name)
   const t = (path: string, option?: Record<string, string | number>): string => {
     const raw = getNested(locale.value, path)
