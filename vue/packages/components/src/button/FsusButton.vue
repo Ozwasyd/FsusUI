@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref, type Component } from 'vue'
-import { useFsusSize, type FsusSize, type FsusVariant } from '@fsusui/core'
+import { useFsusSize, type FsusSize, type FsusTone, type FsusVariant } from '@fsusui/core'
 import { FsusIcon, type FsusIconName } from '@fsusui/icons'
 import { FSUS_BUTTON_GROUP_KEY } from './context'
 
@@ -8,6 +8,7 @@ defineOptions({ name: 'FsusButton' })
 
 export interface FsusButtonProps {
   variant?: FsusVariant
+  tone?: FsusTone
   size?: FsusSize
   nativeType?: 'button' | 'submit' | 'reset'
   disabled?: boolean
@@ -24,6 +25,7 @@ export interface FsusButtonProps {
 
 const {
   variant,
+  tone,
   size,
   nativeType = 'button',
   disabled = false,
@@ -46,6 +48,7 @@ const resolvedSize = useFsusSize(
   computed(() => group?.value.size),
 )
 const resolvedVariant = computed<FsusVariant>(() => variant ?? group?.value.variant ?? 'default')
+const resolvedTone = computed<FsusTone | undefined>(() => tone ?? group?.value.tone)
 const isDisabled = computed(() => disabled || loading || Boolean(group?.value.disabled))
 
 const buttonEl = ref<HTMLElement | null>(null)
@@ -62,6 +65,7 @@ defineExpose({
   ref: buttonEl,
   size: resolvedSize,
   variant: resolvedVariant,
+  tone: resolvedTone,
   disabled: isDisabled,
 })
 </script>
@@ -78,6 +82,7 @@ defineExpose({
     :aria-disabled="isDisabled ? 'true' : undefined"
     :aria-busy="loading ? 'true' : undefined"
     :data-variant="resolvedVariant"
+    :data-tone="resolvedTone"
     :data-size="resolvedSize"
     :data-loading="loading ? '' : undefined"
     :data-disabled="isDisabled ? '' : undefined"

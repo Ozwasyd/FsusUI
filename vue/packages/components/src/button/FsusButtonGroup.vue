@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, provide } from 'vue'
-import type { FsusSize, FsusVariant } from '@fsusui/core'
+import type { FsusSize, FsusTone, FsusVariant } from '@fsusui/core'
 import { FSUS_BUTTON_GROUP_KEY } from './context'
 
 defineOptions({ name: 'FsusButtonGroup' })
@@ -8,14 +8,15 @@ defineOptions({ name: 'FsusButtonGroup' })
 export interface FsusButtonGroupProps {
   size?: FsusSize
   variant?: FsusVariant
+  tone?: FsusTone
   disabled?: boolean
 }
 
-const { size, variant, disabled = false } = defineProps<FsusButtonGroupProps>()
+const { size, variant, tone, disabled = false } = defineProps<FsusButtonGroupProps>()
 
 provide(
   FSUS_BUTTON_GROUP_KEY,
-  computed(() => ({ size, variant, disabled })),
+  computed(() => ({ size, variant, tone, disabled })),
 )
 </script>
 

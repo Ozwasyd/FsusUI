@@ -15,6 +15,7 @@
     font-size: var(--fsus-typography-body-md-size);
     font-weight: var(--fsus-typography-weight-medium);
     line-height: 1;
+    text-decoration: none;
     vertical-align: middle;
     cursor: pointer;
     user-select: none;
@@ -78,6 +79,7 @@
       border-color: transparent;
       &:hover:not([data-disabled]) {
         background: var(--fsus-color-fill-dark);
+        border-color: transparent;
       }
     }
 
@@ -86,6 +88,7 @@
       border-color: transparent;
       &:hover:not([data-disabled]) {
         background: var(--fsus-state-hover-bg);
+        border-color: transparent;
       }
     }
 
@@ -95,8 +98,11 @@
       color: var(--fsus-accent);
       padding-inline: var(--fsus-space-1);
       &:hover:not([data-disabled]) {
+        background: transparent;
+        border-color: transparent;
         color: var(--fsus-accent-hover);
         text-decoration: underline;
+        text-underline-offset: 3px;
       }
     }
 
@@ -105,8 +111,71 @@
       color: #fff;
       border-color: var(--fsus-status-danger);
       &:hover:not([data-disabled]) {
-        background: color-mix(in srgb, var(--fsus-status-danger) 88%, #000);
+        background: color-mix(in oklab, var(--fsus-status-danger) 88%, #000);
+        border-color: color-mix(in oklab, var(--fsus-status-danger) 88%, #000);
       }
+    }
+
+    // Orthogonal semantic tones (e.g. quiet destructive inline actions: variant="ghost" tone="danger")
+    &[data-tone='danger']:not([data-disabled]) {
+      &:not([data-variant='primary']):not([data-variant='danger']) {
+        color: var(--fsus-component-link-danger-color);
+      }
+      &[data-variant='default'] {
+        border-color: color-mix(in oklab, var(--fsus-status-danger) 38%, var(--fsus-border));
+        &:hover {
+          background: color-mix(in oklab, var(--fsus-status-danger) 8%, var(--fsus-paper));
+          border-color: var(--fsus-status-danger);
+        }
+      }
+      &[data-variant='secondary'] {
+        background: color-mix(in oklab, var(--fsus-status-danger) 10%, var(--fsus-surface-raised));
+        border-color: transparent;
+        &:hover {
+          background: color-mix(in oklab, var(--fsus-status-danger) 16%, var(--fsus-surface-raised));
+          border-color: transparent;
+        }
+      }
+      &[data-variant='ghost'] {
+        background: transparent;
+        border-color: transparent;
+        &:hover {
+          background: color-mix(in oklab, var(--fsus-status-danger) 10%, transparent);
+          border-color: transparent;
+        }
+      }
+      &[data-variant='link'] {
+        background: transparent;
+        border-color: transparent;
+        &:hover {
+          background: transparent;
+          border-color: transparent;
+          color: var(--fsus-component-link-danger-color);
+          text-decoration: underline;
+          text-underline-offset: 3px;
+        }
+      }
+      &[data-variant='primary'] {
+        background: var(--fsus-status-danger);
+        color: #fff;
+        border-color: var(--fsus-status-danger);
+        &:hover {
+          background: color-mix(in oklab, var(--fsus-status-danger) 88%, #000);
+          border-color: color-mix(in oklab, var(--fsus-status-danger) 88%, #000);
+        }
+      }
+    }
+
+    &[data-tone='success']:not([data-disabled]):not([data-variant='primary']):not([data-variant='danger']) {
+      color: var(--fsus-component-link-success-color);
+    }
+
+    &[data-tone='warning']:not([data-disabled]):not([data-variant='primary']):not([data-variant='danger']) {
+      color: var(--fsus-component-link-warning-color);
+    }
+
+    &[data-tone='info']:not([data-disabled]):not([data-variant='primary']):not([data-variant='danger']) {
+      color: var(--fsus-accent);
     }
 
     &[data-block] {

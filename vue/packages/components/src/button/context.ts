@@ -1,9 +1,10 @@
 import type { ComputedRef, InjectionKey } from 'vue'
-import type { FsusSize, FsusVariant } from '@fsusui/core'
+import type { FsusSize, FsusTone, FsusVariant } from '@fsusui/core'
 
 export interface FsusButtonGroupContext {
   size?: FsusSize
   variant?: FsusVariant
+  tone?: FsusTone
   disabled?: boolean
 }
 
