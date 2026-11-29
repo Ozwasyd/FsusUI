@@ -17,7 +17,10 @@ import {
   FsusButton,
   FsusButtonGroup,
   FsusCard,
+  FsusCheckboxButton,
+  FsusCheckboxGroup,
   FsusCheckTag,
+  FsusCollectionToolbar,
   FsusConfigProvider,
   FsusConversationContextBar,
   FsusConversationList,
@@ -33,11 +36,13 @@ import {
   FsusDropdown,
   FsusDropdownItem,
   FsusDropdownMenu,
+  FsusEmptySelectionState,
   FsusForm,
   FsusFormItem,
   FsusFormSection,
   FsusIcon,
   FsusImageViewer,
+  FsusInboxEmptyState,
   FsusInboxLayout,
   FsusInlineActions,
   FsusInput,
@@ -49,6 +54,11 @@ import {
   FsusMessageTimeline,
   FsusMetadataItem,
   FsusMetadataRow,
+  FsusOption,
+  FsusOptionGroup,
+  FsusPopover,
+  FsusRadioButton,
+  FsusRadioGroup,
   FsusReplyComposerShell,
   FsusResourceList,
   FsusResourceListItem,
@@ -56,6 +66,7 @@ import {
   FsusSegmentedControl,
   FsusSelect,
   FsusSettingsSection,
+  FsusSiteHeader,
   FsusSplitPane,
   FsusStatusSummary,
   FsusTabPane,
@@ -63,6 +74,7 @@ import {
   FsusTabs,
   FsusTag,
   FsusThreadPanel,
+  FsusTooltip,
   useFsusConfig,
   useFsusLocale,
   useFsusMessage,
@@ -83,6 +95,11 @@ const params = new URLSearchParams(window.location.search)
 const themeParam = params.get('theme') === 'dark' ? 'dark' : 'light'
 const dirParam = params.get('dir') === 'rtl' ? 'rtl' : 'ltr'
 const localeParam = params.get('locale') === 'zh-cn' ? 'zh-cn' : 'en'
+const motionQuery = params.get('motion')
+const motionConfig =
+  motionQuery === 'reduced' || motionQuery === 'disabled'
+    ? { mode: motionQuery as 'reduced' | 'disabled' }
+    : undefined
 
 const localeOverride = ref<'zh-cn' | 'en'>(localeParam === 'zh-cn' ? 'zh-cn' : 'en')
 const activeLocale = computed(() => (localeOverride.value === 'zh-cn' ? zhCN : en))
@@ -94,6 +111,7 @@ const activeRoute = computed(() => {
   if (pathname.startsWith('/preview3')) return 'preview3'
   if (pathname.startsWith('/preview4')) return 'preview4'
   if (pathname.startsWith('/preview5')) return 'preview5'
+  if (pathname.startsWith('/preview6')) return 'preview6'
   return 'home'
 })
 
@@ -292,6 +310,20 @@ const toggleP4Locale = () => {
 const p5CheckTag = ref(true)
 const p5Markdown = ref('# 预览第五版\n\n测试窄屏工具栏溢出测量与命令可达性。')
 
+// #1165–#1171 preview.6 consumer contract state
+const p6ActiveTab = ref('overview')
+const p6StatusFilter = ref<string>('all')
+const p6GroupFilter = ref<string>('open')
+const p6RadioSizeSm = ref('all')
+const p6RadioSizeMd = ref('open')
+const p6CheckGroup = ref<string[]>(['docs'])
+const p6DrawerOpen = ref(false)
+const p6DrawerPlacement = ref<'right' | 'left' | 'top' | 'bottom'>('right')
+const p6DialogOpen = ref(false)
+const p6PopoverOpen = ref(false)
+const p6TooltipOpen = ref(false)
+const p6DropdownChoice = ref('none')
+
 const markdownContent = [
   '# Draft milestone',
   '',
@@ -349,7 +381,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <FsusConfigProvider :locale="activeLocale" :theme-mode="themeParam">
+  <FsusConfigProvider :locale="activeLocale" :theme-mode="themeParam" :motion="motionConfig">
     <main class="contract-shell" :data-contract-route="activeRoute" data-contract-ready="true">
       <section v-if="activeRoute === 'core'" data-testid="core-contract">
         <div class="contract-toolbar">
@@ -740,6 +772,195 @@ onMounted(async () => {
         </div>
       </section>
 
+      <section v-else-if="activeRoute === 'preview6'" data-testid="preview6-contract" class="p6-page">
+        <!-- #1167: SiteHeader maxWidth alignment -->
+        <FsusSiteHeader max-width="76rem" data-testid="p6-site-header">
+          <template #brand>
+            <strong>FsusUI Preview 6</strong>
+          </template>
+          <template #nav>
+            <span class="p6-header-nav">Overview</span>
+            <span class="p6-header-nav">Diagnostics</span>
+          </template>
+          <template #actions>
+            <FsusButton variant="default" size="sm" data-testid="p6-open-drawer-btn" @click="p6DrawerOpen = true">
+              Drawer
+            </FsusButton>
+          </template>
+        </FsusSiteHeader>
+
+        <div class="p6-workspace" data-testid="p6-workspace">
+          <!-- #1165: Tabs sliding indicator & pane transition -->
+          <section class="p6-section" data-testid="p6-tabs-section">
+            <FsusTabs v-model="p6ActiveTab" variant="line" data-testid="p6-tabs">
+              <FsusTabPane name="overview" label="Overview">
+                <p data-testid="p6-pane-overview">Overview tab panel content.</p>
+              </FsusTabPane>
+              <FsusTabPane name="architecture" label="Architecture & Motion">
+                <p data-testid="p6-pane-architecture">Architecture tab panel content.</p>
+              </FsusTabPane>
+              <FsusTabPane name="verification" label="Verification">
+                <p data-testid="p6-pane-verification">Verification tab panel content.</p>
+              </FsusTabPane>
+            </FsusTabs>
+          </section>
+
+          <!-- #1166: Single-root FsusSelect with scoped CSS + slot FsusOption labels before opening -->
+          <section class="p6-section" data-testid="p6-select-section">
+            <FsusCollectionToolbar data-testid="p6-toolbar">
+              <div class="p6-toolbar-controls">
+                <FsusSelect
+                  v-model="p6StatusFilter"
+                  class="p6-scoped-select"
+                  data-testid="p6-select-scoped"
+                >
+                  <FsusOption value="all" label="All statuses" />
+                  <FsusOption value="open" label="Open issues" />
+                  <FsusOption value="closed" label="Closed issues" />
+                </FsusSelect>
+                <FsusSelect
+                  v-model="p6GroupFilter"
+                  class="p6-scoped-select"
+                  data-testid="p6-select-grouped"
+                >
+                  <FsusOptionGroup label="Workflow">
+                    <FsusOption value="open">Open items</FsusOption>
+                    <FsusOption value="triaged" label="Triaged items" />
+                  </FsusOptionGroup>
+                </FsusSelect>
+              </div>
+              <template #end>
+                <FsusButton variant="default" size="sm">Export</FsusButton>
+              </template>
+            </FsusCollectionToolbar>
+          </section>
+
+          <!-- #1169: Subtree data-fsus-density token inheritance -->
+          <section class="p6-section" data-testid="p6-density-section">
+            <div class="p6-density-row" data-testid="p6-density-default">
+              <FsusButton variant="default" data-testid="p6-density-default-btn">Default 44px</FsusButton>
+              <FsusInput placeholder="Default input" data-testid="p6-density-default-input" />
+            </div>
+            <div class="p6-density-row" data-fsus-density="compact" data-testid="p6-density-compact">
+              <FsusButton variant="default" data-testid="p6-density-compact-btn">Compact 40px</FsusButton>
+              <FsusInput placeholder="Compact input" data-testid="p6-density-compact-input" />
+              <FsusSelect
+                v-model="p6StatusFilter"
+                class="p6-scoped-select"
+                data-testid="p6-density-compact-select"
+              >
+                <FsusOption value="all" label="All statuses" />
+                <FsusOption value="open" label="Open issues" />
+              </FsusSelect>
+            </div>
+            <div class="p6-density-row" data-fsus-density="spacious" data-testid="p6-density-spacious">
+              <FsusButton variant="default" data-testid="p6-density-spacious-btn">Spacious 48px</FsusButton>
+              <FsusInput placeholder="Spacious input" data-testid="p6-density-spacious-input" />
+            </div>
+          </section>
+
+          <!-- #1170: FsusRadioButton & FsusCheckboxButton styling and connected groups -->
+          <section class="p6-section" data-testid="p6-radio-section">
+            <div class="p6-button-groups">
+              <FsusRadioGroup v-model="p6RadioSizeSm" size="sm" data-testid="p6-radio-group-sm">
+                <FsusRadioButton value="all" label="All" data-testid="p6-radio-btn-sm-1" />
+                <FsusRadioButton value="open" label="Open" data-testid="p6-radio-btn-sm-2" />
+                <FsusRadioButton value="closed" label="Closed" disabled data-testid="p6-radio-btn-sm-3" />
+              </FsusRadioGroup>
+
+              <FsusRadioGroup v-model="p6RadioSizeMd" data-testid="p6-radio-group-md">
+                <FsusRadioButton value="open" label="Active" data-testid="p6-radio-btn-md-1" />
+                <FsusRadioButton value="archived" label="Archived" data-testid="p6-radio-btn-md-2" />
+              </FsusRadioGroup>
+
+              <FsusCheckboxGroup v-model="p6CheckGroup" size="sm" data-testid="p6-check-group-sm">
+                <FsusCheckboxButton value="docs" label="Docs" data-testid="p6-check-btn-1" />
+                <FsusCheckboxButton value="tests" label="Tests" data-testid="p6-check-btn-2" />
+                <FsusCheckboxButton value="ci" label="CI" data-testid="p6-check-btn-3" />
+              </FsusCheckboxGroup>
+            </div>
+          </section>
+
+          <!-- #1168: Borderless FsusResourceList & centered FsusEmptySelectionState -->
+          <section class="p6-section" data-testid="p6-primitives-section">
+            <FsusCard title="Embedded Sessions" data-testid="p6-borderless-card">
+              <FsusResourceList borderless data-testid="p6-borderless-list">
+                <FsusResourceListItem title="macOS · Safari" description="Current session" />
+                <FsusResourceListItem title="Linux · Chromium" description="2 hours ago" />
+              </FsusResourceList>
+            </FsusCard>
+
+            <div class="p6-split-host" data-testid="p6-split-host">
+              <FsusSplitPane data-testid="p6-split-pane">
+                <template #start>
+                  <FsusInboxEmptyState
+                    title="Inbox empty"
+                    description="No unread notifications."
+                    data-testid="p6-inbox-empty"
+                  />
+                </template>
+                <template #end>
+                  <FsusThreadPanel>
+                    <FsusEmptySelectionState
+                      title="No conversation selected"
+                      description="Pick a conversation from the list to inspect its messages."
+                      data-testid="p6-empty-selection"
+                    />
+                  </FsusThreadPanel>
+                </template>
+              </FsusSplitPane>
+            </div>
+          </section>
+
+          <!-- #1171: Overlay enter/leave transitions -->
+          <section class="p6-section" data-testid="p6-overlays-section">
+            <div class="p6-overlay-triggers">
+              <FsusButton variant="default" size="sm" data-testid="p6-open-dialog-btn" @click="p6DialogOpen = true">
+                Open Dialog
+              </FsusButton>
+              <FsusButton
+                variant="default"
+                size="sm"
+                data-testid="p6-open-drawer-left-btn"
+                @click="p6DrawerPlacement = 'left'; p6DrawerOpen = true"
+              >
+                Open Left Drawer
+              </FsusButton>
+              <FsusDropdown
+                trigger="click"
+                placement="bottom-start"
+                @command="(cmd) => (p6DropdownChoice = String(cmd ?? ''))"
+              >
+                <FsusButton variant="default" size="sm" data-testid="p6-dropdown-btn">
+                  Dropdown ({{ p6DropdownChoice }})
+                </FsusButton>
+                <template #dropdown>
+                  <FsusDropdownMenu>
+                    <FsusDropdownItem command="inspect" data-testid="p6-dd-item-inspect">Inspect</FsusDropdownItem>
+                    <FsusDropdownItem command="archive" data-testid="p6-dd-item-archive">Archive</FsusDropdownItem>
+                  </FsusDropdownMenu>
+                </template>
+              </FsusDropdown>
+              <FsusPopover v-model:open="p6PopoverOpen" title="Motion Policy" content="Compositor-only settle." placement="top">
+                <template #reference>
+                  <FsusButton variant="default" size="sm" data-testid="p6-popover-btn">Popover</FsusButton>
+                </template>
+              </FsusPopover>
+              <FsusTooltip v-model:open="p6TooltipOpen" trigger="click" content="Tooltip settle" placement="top">
+                <FsusButton variant="default" size="sm" data-testid="p6-tooltip-btn">Tooltip</FsusButton>
+              </FsusTooltip>
+            </div>
+
+            <FsusDrawer v-model:open="p6DrawerOpen" :placement="p6DrawerPlacement" title="Preview 6 Drawer">
+              <p data-testid="p6-drawer-body">Drawer animated along placement axis.</p>
+            </FsusDrawer>
+            <FsusDialog v-model:open="p6DialogOpen" title="Preview 6 Dialog">
+              <p data-testid="p6-dialog-body">Dialog animated with overlay settle.</p>
+            </FsusDialog>
+          </section>
+        </div>
+      </section>
+
       <section v-else>
         <h1>FsusUI 2.0 Public API Consumer Contract Fixture</h1>
         <nav aria-label="Contract routes">
@@ -753,3 +974,68 @@ onMounted(async () => {
     </main>
   </FsusConfigProvider>
 </template>
+
+<style scoped>
+.p6-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.p6-workspace {
+  width: min(76rem, 100%);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.p6-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.p6-toolbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.p6-scoped-select {
+  inline-size: 10rem;
+  max-inline-size: 10rem;
+}
+
+.p6-density-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.p6-button-groups {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+
+.p6-split-host {
+  min-height: 320px;
+  display: flex;
+  flex-direction: column;
+}
+
+.p6-split-host :deep(.fsus-split-pane) {
+  min-height: 320px;
+}
+
+.p6-overlay-triggers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+</style>

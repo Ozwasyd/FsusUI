@@ -5,9 +5,9 @@
   "owner": "FsusUI Core",
   "baseline": {
     "path": "spec/baselines/vue-current.json",
-    "hash": "343c37307bdae2d2002add09bd44d23fef4c3cfde3ce05b3af6a4930eeccf556",
-    "packageVersion": "2.0.0-preview.5",
-    "tokenHash": "ac92c30fb037cb9fd6e84b6c507ea60be5c8b199d5b539d301e1a061408b14f6",
+    "hash": "08f1e021996615e54ac8b7c9752de9917af3bfddc05517b2f24176078f7ebab2",
+    "packageVersion": "2.0.0-preview.6",
+    "tokenHash": "cf8616635feef2f6e2f7c28bc97284daa49b6e501bdd1d42f2233da3561dd87c",
     "iconHash": "bec3e857ccc2a9bea03119d1d841f251dd21befd858577acb36715eb8d0ebf10"
   },
   "changeClassifications": [
@@ -3864,6 +3864,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -4225,6 +4231,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -4974,6 +4986,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -5335,6 +5353,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -5706,6 +5730,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -6066,6 +6096,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -6643,6 +6679,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -7004,6 +7046,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -7945,6 +7993,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -8316,6 +8370,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -8671,6 +8731,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -9209,6 +9275,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -9564,6 +9636,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -10580,6 +10658,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -10853,6 +10937,11 @@
       "events": [],
       "contentRegions": [
         {
+          "name": "actions",
+          "scoped": false,
+          "required": false
+        },
+        {
           "name": "default",
           "scoped": false,
           "required": false
@@ -11057,6 +11146,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -11854,6 +11949,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -12783,6 +12884,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -13056,6 +13163,11 @@
       "events": [],
       "contentRegions": [
         {
+          "name": "actions",
+          "scoped": false,
+          "required": false
+        },
+        {
           "name": "default",
           "scoped": false,
           "required": false
@@ -13144,6 +13256,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -13647,6 +13765,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -14382,6 +14506,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -14748,6 +14878,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -15109,6 +15245,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -17216,6 +17358,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -17577,6 +17725,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -17948,6 +18102,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -18309,6 +18469,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -18680,6 +18846,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -19035,6 +19207,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -20278,6 +20456,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -21226,6 +21410,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -22074,6 +22264,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -22435,6 +22631,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -22806,6 +23008,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -23172,6 +23380,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -23643,6 +23857,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -24298,6 +24518,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -24664,6 +24890,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -25025,6 +25257,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -25622,6 +25860,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -25983,6 +26227,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -26834,6 +27084,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -27409,6 +27665,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false
@@ -30040,6 +30302,12 @@
           "required": false
         },
         {
+          "name": "borderless",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
           "name": "brand",
           "type": "vue-source",
           "default": "vue-baseline",
@@ -31704,6 +31972,12 @@
         },
         {
           "name": "authLabel",
+          "type": "vue-source",
+          "default": "vue-baseline",
+          "required": false
+        },
+        {
+          "name": "borderless",
           "type": "vue-source",
           "default": "vue-baseline",
           "required": false

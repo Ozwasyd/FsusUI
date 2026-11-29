@@ -10,8 +10,8 @@
   "baselines": {
     "web": {
       "path": "spec/baselines/vue-current.json",
-      "hash": "4191714319384003a841377be30f4597b2940d6597fd2b0591c1f11905bb67f1",
-      "packageVersion": "2.0.0-preview.5"
+      "hash": "22256015fe5e435c9dfa9aba3d0c1b478100a7a5ddcf953ea36f4fbb69f0d268",
+      "packageVersion": "2.0.0-preview.6"
     },
     "avalonia": {
       "path": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
@@ -15416,6 +15416,52 @@
           }
         },
         {
+          "name": "size",
+          "kind": "input",
+          "web": {
+            "member": "size",
+            "baseline": "spec/baselines/vue-current.json",
+            "categories": [
+              "string"
+            ],
+            "runtimeType": "String",
+            "semanticType": "PropType<FsusSize>",
+            "nullable": false,
+            "default": {
+              "kind": "undefined"
+            },
+            "values": null,
+            "valuesKnown": false,
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          "avalonia": null,
+          "status": "missing",
+          "drift": {
+            "type": null,
+            "default": null,
+            "required": null,
+            "readWrite": null,
+            "nullability": null,
+            "eventPayload": null,
+            "operationSignature": null,
+            "contentRegion": null,
+            "enumValues": null,
+            "deprecated": null
+          },
+          "scenarioIds": [
+            "scenario.v2.fsus-checkbox-button.input.size"
+          ],
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "name": "value",
           "kind": "input",
           "web": {
@@ -15563,6 +15609,17 @@
           }
         },
         {
+          "member": "size",
+          "kind": "input",
+          "status": "missing",
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "member": "value",
           "kind": "input",
           "status": "missing",
@@ -15650,6 +15707,7 @@
       "scenarioIds": [
         "scenario.v2.fsus-checkbox-button.input.disabled",
         "scenario.v2.fsus-checkbox-button.input.label",
+        "scenario.v2.fsus-checkbox-button.input.size",
         "scenario.v2.fsus-checkbox-button.input.value",
         "scenario.v2.fsus-checkbox-button.content-region.default",
         "scenario.v2.fsus-checkbox-button.state.default",
@@ -15663,12 +15721,12 @@
         "scenario.v2.fsus-checkbox-button.perf"
       ],
       "coverage": {
-        "total": 4,
+        "total": 5,
         "alignedCandidate": 1,
         "partial": 1,
-        "missing": 2,
+        "missing": 3,
         "webOnly": 0,
-        "mappedPercent": 50
+        "mappedPercent": 40
       }
     },
     {
@@ -29828,6 +29886,53 @@
       },
       "inputs": [
         {
+          "name": "description",
+          "kind": "input",
+          "web": {
+            "member": "description",
+            "baseline": "spec/baselines/vue-current.json",
+            "categories": [
+              "string"
+            ],
+            "runtimeType": "String",
+            "semanticType": null,
+            "nullable": false,
+            "default": {
+              "kind": "literal",
+              "value": ""
+            },
+            "values": null,
+            "valuesKnown": false,
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          "avalonia": null,
+          "status": "missing",
+          "drift": {
+            "type": null,
+            "default": null,
+            "required": null,
+            "readWrite": null,
+            "nullability": null,
+            "eventPayload": null,
+            "operationSignature": null,
+            "contentRegion": null,
+            "enumValues": null,
+            "deprecated": null
+          },
+          "scenarioIds": [
+            "scenario.v2.fsus-empty-selection-state.input.description"
+          ],
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "name": "title",
           "kind": "input",
           "web": {
@@ -29840,8 +29945,7 @@
             "semanticType": null,
             "nullable": false,
             "default": {
-              "kind": "literal",
-              "value": "Select an item to view details"
+              "kind": "undefined"
             },
             "values": null,
             "valuesKnown": false,
@@ -29878,6 +29982,44 @@
       "outputs": [],
       "operations": [],
       "contentRegions": [
+        {
+          "name": "actions",
+          "kind": "contentRegion",
+          "scoped": false,
+          "web": {
+            "member": "actions",
+            "baseline": "spec/baselines/vue-current.json",
+            "nameKnown": true,
+            "nameExpression": null,
+            "scoped": false,
+            "payload": [],
+            "payloadComplete": true,
+            "contentType": null
+          },
+          "avalonia": null,
+          "status": "missing",
+          "drift": {
+            "type": null,
+            "default": null,
+            "required": null,
+            "readWrite": null,
+            "nullability": null,
+            "eventPayload": null,
+            "operationSignature": null,
+            "contentRegion": null,
+            "enumValues": null,
+            "deprecated": null
+          },
+          "scenarioIds": [
+            "scenario.v2.fsus-empty-selection-state.content-region.actions"
+          ],
+          "governance": {
+            "reason": "No matching real Avalonia content region in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
         {
           "name": "default",
           "kind": "contentRegion",
@@ -29952,11 +30094,33 @@
       },
       "platformDifferences": [
         {
+          "member": "description",
+          "kind": "input",
+          "status": "missing",
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "member": "title",
           "kind": "input",
           "status": "missing",
           "governance": {
             "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
+          "member": "actions",
+          "kind": "contentRegion",
+          "status": "missing",
+          "governance": {
+            "reason": "No matching real Avalonia content region in the semantic baseline.",
             "owner": "FsusUI Core",
             "testPolicy": "contract",
             "reviewPolicy": "pr-review"
@@ -29976,7 +30140,9 @@
       ],
       "avaloniaExtras": [],
       "scenarioIds": [
+        "scenario.v2.fsus-empty-selection-state.input.description",
         "scenario.v2.fsus-empty-selection-state.input.title",
+        "scenario.v2.fsus-empty-selection-state.content-region.actions",
         "scenario.v2.fsus-empty-selection-state.content-region.default",
         "scenario.v2.fsus-empty-selection-state.state.default",
         "scenario.v2.fsus-empty-selection-state.keyboard",
@@ -29986,10 +30152,10 @@
         "scenario.v2.fsus-empty-selection-state.perf"
       ],
       "coverage": {
-        "total": 2,
+        "total": 4,
         "alignedCandidate": 0,
         "partial": 0,
-        "missing": 2,
+        "missing": 4,
         "webOnly": 0,
         "mappedPercent": 0
       }
@@ -36208,6 +36374,53 @@
       },
       "inputs": [
         {
+          "name": "description",
+          "kind": "input",
+          "web": {
+            "member": "description",
+            "baseline": "spec/baselines/vue-current.json",
+            "categories": [
+              "string"
+            ],
+            "runtimeType": "String",
+            "semanticType": null,
+            "nullable": false,
+            "default": {
+              "kind": "literal",
+              "value": ""
+            },
+            "values": null,
+            "valuesKnown": false,
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          "avalonia": null,
+          "status": "missing",
+          "drift": {
+            "type": null,
+            "default": null,
+            "required": null,
+            "readWrite": null,
+            "nullability": null,
+            "eventPayload": null,
+            "operationSignature": null,
+            "contentRegion": null,
+            "enumValues": null,
+            "deprecated": null
+          },
+          "scenarioIds": [
+            "scenario.v2.fsus-inbox-empty-state.input.description"
+          ],
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "name": "title",
           "kind": "input",
           "web": {
@@ -36220,8 +36433,7 @@
             "semanticType": null,
             "nullable": false,
             "default": {
-              "kind": "literal",
-              "value": "No conversations"
+              "kind": "undefined"
             },
             "values": null,
             "valuesKnown": false,
@@ -36258,6 +36470,44 @@
       "outputs": [],
       "operations": [],
       "contentRegions": [
+        {
+          "name": "actions",
+          "kind": "contentRegion",
+          "scoped": false,
+          "web": {
+            "member": "actions",
+            "baseline": "spec/baselines/vue-current.json",
+            "nameKnown": true,
+            "nameExpression": null,
+            "scoped": false,
+            "payload": [],
+            "payloadComplete": true,
+            "contentType": null
+          },
+          "avalonia": null,
+          "status": "missing",
+          "drift": {
+            "type": null,
+            "default": null,
+            "required": null,
+            "readWrite": null,
+            "nullability": null,
+            "eventPayload": null,
+            "operationSignature": null,
+            "contentRegion": null,
+            "enumValues": null,
+            "deprecated": null
+          },
+          "scenarioIds": [
+            "scenario.v2.fsus-inbox-empty-state.content-region.actions"
+          ],
+          "governance": {
+            "reason": "No explicit semantic binding selects a real Avalonia content region.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
         {
           "name": "default",
           "kind": "contentRegion",
@@ -36332,11 +36582,33 @@
       },
       "platformDifferences": [
         {
+          "member": "description",
+          "kind": "input",
+          "status": "missing",
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "member": "title",
           "kind": "input",
           "status": "missing",
           "governance": {
             "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
+          "member": "actions",
+          "kind": "contentRegion",
+          "status": "missing",
+          "governance": {
+            "reason": "No explicit semantic binding selects a real Avalonia content region.",
             "owner": "FsusUI Core",
             "testPolicy": "contract",
             "reviewPolicy": "pr-review"
@@ -36372,7 +36644,9 @@
         }
       ],
       "scenarioIds": [
+        "scenario.v2.fsus-inbox-empty-state.input.description",
         "scenario.v2.fsus-inbox-empty-state.input.title",
+        "scenario.v2.fsus-inbox-empty-state.content-region.actions",
         "scenario.v2.fsus-inbox-empty-state.content-region.default",
         "scenario.v2.fsus-inbox-empty-state.state.default",
         "scenario.v2.fsus-inbox-empty-state.keyboard",
@@ -36382,10 +36656,10 @@
         "scenario.v2.fsus-inbox-empty-state.perf"
       ],
       "coverage": {
-        "total": 2,
+        "total": 4,
         "alignedCandidate": 0,
         "partial": 0,
-        "missing": 2,
+        "missing": 4,
         "webOnly": 0,
         "mappedPercent": 0
       }
@@ -61659,6 +61933,52 @@
           }
         },
         {
+          "name": "size",
+          "kind": "input",
+          "web": {
+            "member": "size",
+            "baseline": "spec/baselines/vue-current.json",
+            "categories": [
+              "string"
+            ],
+            "runtimeType": "String",
+            "semanticType": "PropType<FsusSize>",
+            "nullable": false,
+            "default": {
+              "kind": "undefined"
+            },
+            "values": null,
+            "valuesKnown": false,
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          "avalonia": null,
+          "status": "missing",
+          "drift": {
+            "type": null,
+            "default": null,
+            "required": null,
+            "readWrite": null,
+            "nullability": null,
+            "eventPayload": null,
+            "operationSignature": null,
+            "contentRegion": null,
+            "enumValues": null,
+            "deprecated": null
+          },
+          "scenarioIds": [
+            "scenario.v2.fsus-radio-button.input.size"
+          ],
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "name": "value",
           "kind": "input",
           "web": {
@@ -61817,6 +62137,17 @@
           }
         },
         {
+          "member": "size",
+          "kind": "input",
+          "status": "missing",
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "member": "value",
           "kind": "input",
           "status": "missing",
@@ -61843,6 +62174,7 @@
       "scenarioIds": [
         "scenario.v2.fsus-radio-button.input.disabled",
         "scenario.v2.fsus-radio-button.input.label",
+        "scenario.v2.fsus-radio-button.input.size",
         "scenario.v2.fsus-radio-button.input.value",
         "scenario.v2.fsus-radio-button.content-region.default",
         "scenario.v2.fsus-radio-button.state.default",
@@ -61856,10 +62188,10 @@
         "scenario.v2.fsus-radio-button.perf"
       ],
       "coverage": {
-        "total": 4,
+        "total": 5,
         "alignedCandidate": 0,
         "partial": 0,
-        "missing": 4,
+        "missing": 5,
         "webOnly": 0,
         "mappedPercent": 0
       }
@@ -63431,7 +63763,55 @@
           "type": null
         }
       },
-      "inputs": [],
+      "inputs": [
+        {
+          "name": "borderless",
+          "kind": "input",
+          "web": {
+            "member": "borderless",
+            "baseline": "spec/baselines/vue-current.json",
+            "categories": [
+              "boolean"
+            ],
+            "runtimeType": "Boolean",
+            "semanticType": null,
+            "nullable": false,
+            "default": {
+              "kind": "literal",
+              "value": false
+            },
+            "values": null,
+            "valuesKnown": false,
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          "avalonia": null,
+          "status": "missing",
+          "drift": {
+            "type": null,
+            "default": null,
+            "required": null,
+            "readWrite": null,
+            "nullability": null,
+            "eventPayload": null,
+            "operationSignature": null,
+            "contentRegion": null,
+            "enumValues": null,
+            "deprecated": null
+          },
+          "scenarioIds": [
+            "scenario.v2.fsus-resource-list.input.borderless"
+          ],
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        }
+      ],
       "outputs": [],
       "operations": [],
       "contentRegions": [
@@ -63509,6 +63889,17 @@
       },
       "platformDifferences": [
         {
+          "member": "borderless",
+          "kind": "input",
+          "status": "missing",
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "member": "default",
           "kind": "contentRegion",
           "status": "missing",
@@ -63522,6 +63913,7 @@
       ],
       "avaloniaExtras": [],
       "scenarioIds": [
+        "scenario.v2.fsus-resource-list.input.borderless",
         "scenario.v2.fsus-resource-list.content-region.default",
         "scenario.v2.fsus-resource-list.state.default",
         "scenario.v2.fsus-resource-list.keyboard",
@@ -63531,10 +63923,10 @@
         "scenario.v2.fsus-resource-list.perf"
       ],
       "coverage": {
-        "total": 1,
+        "total": 2,
         "alignedCandidate": 0,
         "partial": 0,
-        "missing": 1,
+        "missing": 2,
         "webOnly": 0,
         "mappedPercent": 0
       }
@@ -70019,6 +70411,52 @@
           }
         },
         {
+          "name": "maxWidth",
+          "kind": "input",
+          "web": {
+            "member": "maxWidth",
+            "baseline": "spec/baselines/vue-current.json",
+            "categories": [
+              "string"
+            ],
+            "runtimeType": "String",
+            "semanticType": null,
+            "nullable": false,
+            "default": {
+              "kind": "undefined"
+            },
+            "values": null,
+            "valuesKnown": false,
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          "avalonia": null,
+          "status": "missing",
+          "drift": {
+            "type": null,
+            "default": null,
+            "required": null,
+            "readWrite": null,
+            "nullability": null,
+            "eventPayload": null,
+            "operationSignature": null,
+            "contentRegion": null,
+            "enumValues": null,
+            "deprecated": null
+          },
+          "scenarioIds": [
+            "scenario.v2.fsus-site-header.input.max-width"
+          ],
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "name": "sticky",
           "kind": "input",
           "web": {
@@ -70258,6 +70696,17 @@
           }
         },
         {
+          "member": "maxWidth",
+          "kind": "input",
+          "status": "missing",
+          "governance": {
+            "reason": "No matching real Avalonia public member in the semantic baseline.",
+            "owner": "FsusUI Core",
+            "testPolicy": "contract",
+            "reviewPolicy": "pr-review"
+          }
+        },
+        {
           "member": "sticky",
           "kind": "input",
           "status": "partial",
@@ -70487,6 +70936,7 @@
       "scenarioIds": [
         "scenario.v2.fsus-site-header.input.brand",
         "scenario.v2.fsus-site-header.input.brand-href",
+        "scenario.v2.fsus-site-header.input.max-width",
         "scenario.v2.fsus-site-header.input.sticky",
         "scenario.v2.fsus-site-header.content-region.actions",
         "scenario.v2.fsus-site-header.content-region.brand",
@@ -70499,12 +70949,12 @@
         "scenario.v2.fsus-site-header.perf"
       ],
       "coverage": {
-        "total": 6,
+        "total": 7,
         "alignedCandidate": 0,
         "partial": 2,
-        "missing": 4,
+        "missing": 5,
         "webOnly": 0,
-        "mappedPercent": 33.3
+        "mappedPercent": 28.6
       }
     },
     {
@@ -101331,9 +101781,9 @@
   "coverage": {
     "aligned-candidate": 27,
     "partial": 123,
-    "missing": 905,
+    "missing": 913,
     "web-only": 16,
-    "total": 1071,
-    "mappedPercent": 14
+    "total": 1079,
+    "mappedPercent": 13.9
   }
 }

@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
   "source": {
-    "commitSha": "ca306bce8b00286f26f76747fa0820db599acebb",
+    "commitSha": "1e4c24b444b132047faf2c54fc63f1d6f319fb8e",
     "packageName": "@ozwasyd/fsusui",
-    "packageVersion": "2.0.0-preview.5",
-    "tokenHash": "ac92c30fb037cb9fd6e84b6c507ea60be5c8b199d5b539d301e1a061408b14f6",
+    "packageVersion": "2.0.0-preview.6",
+    "tokenHash": "cf8616635feef2f6e2f7c28bc97284daa49b6e501bdd1d42f2233da3561dd87c",
     "iconHash": "bec3e857ccc2a9bea03119d1d841f251dd21befd858577acb36715eb8d0ebf10",
     "toolVersion": "avalonia-vue-public-api-baseline@1.4.0+vue-semantic-baseline@1.4.0",
-    "inputTreeHash": "488792ca9afc7744961f6dcc7fdddc3f9988aa7d66a547ec267b40617bd267c1",
+    "inputTreeHash": "72d0c2558422d3216116804dddddea222377fd06f6d9306adb3323701078e59a",
     "compilerOptionsHash": "393ec83d1c8008acc01219c012f8fc4ae5334bc747ce3d33ca85efbe25323328",
     "dependencyVersionHash": "79ca1004d5204ee4ddc2de6b1d63f0946d36a42283d113ce8ad01ac4adaa7d27",
     "structuredOutputSelectionHash": "e05c18ef90e2aef167e0ecfbd021f172f1ba6e9851bc11981badd77b21df41bc",
     "contractSchemaVersion": "2.0.0",
-    "outputHash": "ea476f33f78c895017b9314547445301fb4a8f9b8ccef316361bd43f6b764192"
+    "outputHash": "175d8b806137a4c5deb22baba8ce308c90c7d8be060ea1b165e0932fa60d48f2"
   },
   "summary": {
     "componentModules": 59,
@@ -21,7 +21,7 @@
     "directives": 3,
     "services": 4,
     "plugins": 2,
-    "cssVariables": 222,
+    "cssVariables": 224,
     "deprecatedApis": 1,
     "componentCountByClassification": {
       "portable": 79,
@@ -3238,6 +3238,21 @@
             "deprecationMessage": null
           },
           {
+            "name": "size",
+            "runtimeType": "String",
+            "semanticType": "PropType<FsusSize>",
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "undefined"
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          {
             "name": "value",
             "runtimeType": "Array",
             "semanticType": "PropType<FsusCheckboxValue>",
@@ -3844,6 +3859,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -3958,6 +3974,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -4397,6 +4414,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -4496,6 +4514,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -4578,6 +4597,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -4713,6 +4733,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -4957,6 +4978,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -5072,6 +5094,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -5651,6 +5674,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -5779,6 +5803,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -5893,6 +5918,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -6266,6 +6292,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -6379,6 +6406,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -7139,6 +7167,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -7188,6 +7217,13 @@
       "emits": [],
       "slots": [
         {
+          "name": "actions",
+          "nameKnown": true,
+          "scoped": false,
+          "payload": [],
+          "payloadComplete": true
+        },
+        {
           "name": "default",
           "nameKnown": true,
           "scoped": false,
@@ -7199,7 +7235,7 @@
       "semantic": {
         "props": [
           {
-            "name": "title",
+            "name": "description",
             "runtimeType": "String",
             "semanticType": null,
             "nullable": false,
@@ -7207,7 +7243,22 @@
             "valuesKnown": false,
             "default": {
               "kind": "literal",
-              "value": "Select an item to view details"
+              "value": ""
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          {
+            "name": "title",
+            "runtimeType": "String",
+            "semanticType": null,
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "undefined"
             },
             "required": false,
             "readonly": false,
@@ -7218,6 +7269,13 @@
         "emits": [],
         "exposed": [],
         "slots": [
+          {
+            "name": "actions",
+            "nameKnown": true,
+            "scoped": false,
+            "payload": [],
+            "payloadComplete": true
+          },
           {
             "name": "default",
             "nameKnown": true,
@@ -7388,6 +7446,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -7968,6 +8027,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -8544,6 +8604,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -8593,6 +8654,13 @@
       "emits": [],
       "slots": [
         {
+          "name": "actions",
+          "nameKnown": true,
+          "scoped": false,
+          "payload": [],
+          "payloadComplete": true
+        },
+        {
           "name": "default",
           "nameKnown": true,
           "scoped": false,
@@ -8604,7 +8672,7 @@
       "semantic": {
         "props": [
           {
-            "name": "title",
+            "name": "description",
             "runtimeType": "String",
             "semanticType": null,
             "nullable": false,
@@ -8612,7 +8680,22 @@
             "valuesKnown": false,
             "default": {
               "kind": "literal",
-              "value": "No conversations"
+              "value": ""
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          {
+            "name": "title",
+            "runtimeType": "String",
+            "semanticType": null,
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "undefined"
             },
             "required": false,
             "readonly": false,
@@ -8623,6 +8706,13 @@
         "emits": [],
         "exposed": [],
         "slots": [
+          {
+            "name": "actions",
+            "nameKnown": true,
+            "scoped": false,
+            "payload": [],
+            "payloadComplete": true
+          },
           {
             "name": "default",
             "nameKnown": true,
@@ -8643,6 +8733,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -8806,6 +8897,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -9583,6 +9675,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -9665,6 +9758,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -9779,6 +9873,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -12162,6 +12257,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -12277,6 +12373,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -12359,6 +12456,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -12473,6 +12571,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -12555,6 +12654,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -12668,6 +12768,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -13448,6 +13549,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -14307,6 +14409,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -14966,6 +15069,21 @@
             "deprecationMessage": null
           },
           {
+            "name": "size",
+            "runtimeType": "String",
+            "semanticType": "PropType<FsusSize>",
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "undefined"
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          {
             "name": "value",
             "runtimeType": "Array",
             "semanticType": "PropType<FsusRadioValue>",
@@ -15262,6 +15380,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -15344,6 +15463,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -15402,7 +15522,24 @@
       ],
       "exposed": [],
       "semantic": {
-        "props": [],
+        "props": [
+          {
+            "name": "borderless",
+            "runtimeType": "Boolean",
+            "semanticType": null,
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "literal",
+              "value": false
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          }
+        ],
         "emits": [],
         "exposed": [],
         "slots": [
@@ -15426,6 +15563,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -15555,6 +15693,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -15793,6 +15932,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -16221,6 +16361,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -16335,6 +16476,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -16417,6 +16559,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -16913,6 +17056,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -17028,6 +17172,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -17127,6 +17272,21 @@
             "default": {
               "kind": "literal",
               "value": ""
+            },
+            "required": false,
+            "readonly": false,
+            "deprecated": false,
+            "deprecationMessage": null
+          },
+          {
+            "name": "maxWidth",
+            "runtimeType": "String",
+            "semanticType": null,
+            "nullable": false,
+            "values": null,
+            "valuesKnown": false,
+            "default": {
+              "kind": "undefined"
             },
             "required": false,
             "readonly": false,
@@ -17727,6 +17887,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -17989,6 +18150,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -20206,6 +20368,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -21584,6 +21747,7 @@
         "activeNav",
         "authHref",
         "authLabel",
+        "borderless",
         "brand",
         "brandHref",
         "confirmText",
@@ -22907,6 +23071,7 @@
       "files": [
         "vue/packages/theme/src/base.scss",
         "vue/packages/theme/src/components/core.scss",
+        "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/markdown.scss",
         "vue/packages/theme/src/tokens.scss"
@@ -23602,6 +23767,7 @@
     {
       "name": "--fsus-motion-distance-sm",
       "files": [
+        "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/generated/tokens.scss"
       ],
@@ -23666,7 +23832,9 @@
     {
       "name": "--fsus-motion-emphasized",
       "files": [
+        "vue/packages/theme/src/components/data-nav.scss",
         "vue/packages/theme/src/components/forms.scss",
+        "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/generated/tokens.scss"
       ],
@@ -23685,6 +23853,7 @@
     {
       "name": "--fsus-motion-overlay",
       "files": [
+        "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/generated/tokens.scss"
       ],
@@ -23693,6 +23862,7 @@
     {
       "name": "--fsus-motion-panel",
       "files": [
+        "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/generated/tokens.scss"
       ],
@@ -24036,6 +24206,16 @@
       "classification": "portable"
     },
     {
+      "name": "--fsus-site-header-max-width",
+      "files": ["vue/packages/theme/src/components/data-nav.scss"],
+      "classification": "portable"
+    },
+    {
+      "name": "--fsus-site-header-padding-inline",
+      "files": ["vue/packages/theme/src/components/data-nav.scss"],
+      "classification": "portable"
+    },
+    {
       "name": "--fsus-space-1",
       "files": [
         "vue/packages/theme/src/base.scss",
@@ -24093,6 +24273,7 @@
       "files": [
         "vue/packages/theme/src/components/core.scss",
         "vue/packages/theme/src/components/data-nav.scss",
+        "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/markdown.scss"
@@ -24344,6 +24525,8 @@
       "name": "--fsus-typography-family-body",
       "files": [
         "vue/packages/theme/src/base.scss",
+        "vue/packages/theme/src/components/data-nav.scss",
+        "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/markdown.scss"
       ],
