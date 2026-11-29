@@ -12,6 +12,7 @@ export interface FsusTimePickerProps {
   clearable?: boolean
   disabled?: boolean
   size?: FsusSize
+  teleported?: boolean
 }
 
 const {
@@ -20,6 +21,7 @@ const {
   clearable = true,
   disabled = false,
   size = 'md',
+  teleported = true,
 } = defineProps<FsusTimePickerProps>()
 
 const model = defineModel<string>({ default: '' })
@@ -43,13 +45,15 @@ const setPart = (part: 'hours' | 'minutes' | 'seconds', val: number) => {
 </script>
 
 <template>
-  <FsusPopover v-model:open="open" :disabled="disabled" :width="showSeconds ? 216 : 152">
+  <FsusPopover v-model:open="open" :disabled="disabled" :width="showSeconds ? 216 : 152" :teleported="teleported">
     <template #reference>
       <div
         class="fsus-select fsus-time-picker"
         role="combobox"
         :tabindex="disabled ? -1 : 0"
+        :aria-expanded="open ? 'true' : 'false'"
         :data-size="size"
+        :data-open="open ? '' : undefined"
         :data-disabled="disabled ? '' : undefined"
       >
         <FsusIcon name="clock" :size="14" class="fsus-date-picker__prefix" />

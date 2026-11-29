@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   debounce,
   FSUS_KEY,
   useClickOutside,
+  useEscapeKeydown,
   useFloating,
+  useFsusConfig,
   useFsusLocale,
   useFsusZIndex,
   type FsusSize,
@@ -39,6 +41,12 @@ const model = defineModel<string>({ default: '' })
 const emit = defineEmits<{ select: [item: FsusAutocompleteItem] }>()
 
 const { t } = useFsusLocale()
+const config = useFsusConfig()
+const motionAttr = computed(() =>
+  config.value.motion?.mode === 'reduced' || config.value.motion?.mode === 'disabled'
+    ? config.value.motion.mode
+    : undefined,
+)
 const open = ref(false)
 const loading = ref(false)
 const suggestions = ref<FsusAutocompleteItem[]>([])
@@ -46,6 +54,22 @@ const activeIndex = ref(-1)
 const refEl = ref<HTMLElement | null>(null)
 const floatEl = ref<HTMLElement | null>(null)
 const { currentZIndex, nextZIndex } = useFsusZIndex()
+const showPopup = computed(
+  () => open.value && !disabled && (loading.value || suggestions.value.length > 0),
+)
+const portalMounted = ref(false)
+
+watch(
+  showPopup,
+  (visible) => {
+    if (visible) portalMounted.value = true
+  },
+  { flush: 'sync' },
+)
+
+const onAfterLeave = () => {
+  if (!showPopup.value) portalMounted.value = false
+}
 
 const querySuggestions = debounce(async (q: string) => {
   loading.value = true
@@ -87,11 +111,11 @@ const onKeydown = (event: KeyboardEvent) => {
   }
 }
 
-const { floatingStyle } = useFloating(refEl, floatEl, {
+const { floatingStyle, placement: actualPlacement } = useFloating(refEl, floatEl, {
   placement: 'bottom-start',
   offsetPx: 6,
   matchWidth: true,
-  open,
+  open: showPopup,
 })
 
 useClickOutside(
@@ -99,10 +123,11 @@ useClickOutside(
   () => (open.value = false),
   open,
 )
+useEscapeKeydown(() => (open.value = false), open)
 </script>
 
 <template>
-  <div ref="refEl" class="fsus-autocomplete" :data-size="size">
+  <div ref="refEl" class="fsus-autocomplete" :data-size="size" :data-open="showPopup ? '' : undefined">
     <input
       type="text"
       role="combobox"
@@ -110,33 +135,37 @@ useClickOutside(
       :value="model"
       :placeholder="placeholder ?? t('common.inputPlaceholder')"
       :disabled="disabled"
-      :aria-expanded="open ? 'true' : 'false'"
+      :aria-expanded="showPopup ? 'true' : 'false'"
       @input="onInput"
-      @focus="open = true; querySuggestions(model)"
+      @focus="nextZIndex(); open = true; querySuggestions(model)"
       @keydown="onKeydown"
     />
   </div>
-  <Teleport to="body" :disabled="!teleported">
-    <div
-      v-if="open && !disabled && (loading || suggestions.length > 0)"
-      ref="floatEl"
-      class="fsus-select__dropdown"
-      role="listbox"
-      :style="{ ...floatingStyle, zIndex: currentZIndex }"
-    >
-      <div v-if="loading" class="fsus-select__empty">{{ t('common.loading') }}</div>
-      <button
-        v-for="(item, idx) in suggestions"
-        v-else
-        :key="item.value"
-        type="button"
-        role="option"
-        class="fsus-select__option"
-        :data-active="idx === activeIndex ? '' : undefined"
-        @click="choose(item)"
+  <Teleport v-if="portalMounted" to="body" :disabled="!teleported">
+    <Transition name="fsus-floating" appear @after-leave="onAfterLeave">
+      <div
+        v-if="showPopup"
+        ref="floatEl"
+        class="fsus-select__dropdown"
+        role="listbox"
+        :data-placement="actualPlacement"
+        :data-fsus-motion="motionAttr"
+        :style="{ ...floatingStyle, zIndex: currentZIndex }"
       >
-        <slot :item="item">{{ item.value }}</slot>
-      </button>
-    </div>
+        <div v-if="loading" class="fsus-select__empty">{{ t('common.loading') }}</div>
+        <button
+          v-for="(item, idx) in suggestions"
+          v-else
+          :key="item.value"
+          type="button"
+          role="option"
+          class="fsus-select__option"
+          :data-active="idx === activeIndex ? '' : undefined"
+          @click="choose(item)"
+        >
+          <slot :item="item">{{ item.value }}</slot>
+        </button>
+      </div>
+    </Transition>
   </Teleport>
 </template>

@@ -8,6 +8,7 @@ import {
   provide,
   ref,
   Teleport,
+  Transition,
   type InjectionKey,
   type PropType,
   type VNode,
@@ -18,6 +19,7 @@ import {
   useClickOutside,
   useEscapeKeydown,
   useFloating,
+  useFsusConfig,
   useFsusLocale,
   useFsusSize,
   useFsusZIndex,
@@ -298,10 +300,21 @@ export const FsusSelect = defineComponent({
       }
     }
 
+    const config = useFsusConfig()
+    const motionAttr = computed(() =>
+      config.value.motion?.mode === 'reduced' || config.value.motion?.mode === 'disabled'
+        ? config.value.motion.mode
+        : undefined,
+    )
+    const portalMounted = ref(false)
+
     const setOpen = (next: boolean) => {
       if (isDisabled.value && next) return
       if (open.value === next) return
-      if (next) nextZIndex()
+      if (next) {
+        portalMounted.value = true
+        nextZIndex()
+      }
       open.value = next
       if (!next) {
         query.value = ''
@@ -373,7 +386,7 @@ export const FsusSelect = defineComponent({
       }
     }
 
-    const { floatingStyle } = useFloating(triggerRef, dropdownRef, {
+    const { floatingStyle, placement: actualPlacement } = useFloating(triggerRef, dropdownRef, {
       placement: 'bottom-start',
       offsetPx: 6,
       matchWidth: true,
@@ -516,12 +529,27 @@ export const FsusSelect = defineComponent({
           'data-open': open.value ? '' : undefined,
           'data-disabled': isDisabled.value ? '' : undefined,
           'data-invalid': formItem?.value.invalid ? '' : undefined,
+          'data-fsus-motion': motionAttr.value,
           onClick: (e: MouseEvent) => {
-            if (dropdownRef.value?.contains(e.target as Node)) return
+            const target = e.target as Node | null
+            if (
+              target &&
+              (dropdownRef.value?.contains(target) ||
+                (target instanceof Element && target.closest('.fsus-select__dropdown')))
+            ) {
+              return
+            }
             setOpen(!open.value)
           },
           onKeydown: (e: KeyboardEvent) => {
-            if (dropdownRef.value?.contains(e.target as Node)) return
+            const target = e.target as Node | null
+            if (
+              target &&
+              (dropdownRef.value?.contains(target) ||
+                (target instanceof Element && target.closest('.fsus-select__dropdown')))
+            ) {
+              return
+            }
             onKeydown(e)
           },
         },
@@ -572,51 +600,67 @@ export const FsusSelect = defineComponent({
                   [h(FsusIcon, { name: 'circle-close', size: 14 })],
                 )
               : null,
-            h(FsusIcon, { name: open.value ? 'arrow-up' : 'arrow-down', size: 14 }),
+            h(FsusIcon, { name: 'arrow-down', size: 14, class: 'fsus-select__chevron' }),
           ]),
-          open.value && !isDisabled.value
+          portalMounted.value
             ? h(Teleport as any, { to: 'body', disabled: !props.teleported }, [
                 h(
-                  'div',
+                  Transition,
                   {
-                    ref: dropdownRef,
-                    class: 'fsus-select__dropdown',
-                    role: 'listbox',
-                    'aria-multiselectable': props.multiple ? 'true' : undefined,
-                    style: { ...floatingStyle.value, zIndex: currentZIndex.value },
+                    name: 'fsus-floating',
+                    appear: true,
+                    onAfterLeave: () => {
+                      if (!open.value || isDisabled.value) portalMounted.value = false
+                    },
                   },
-                  [
-                    showSearch.value
-                      ? h('div', { class: 'fsus-select__search' }, [
-                          h('input', {
-                            type: 'search',
-                            class: 'fsus-select__search-input',
-                            value: query.value,
-                            placeholder: t('common.search'),
-                            onInput: (e: Event) => {
-                              const val = (e.target as HTMLInputElement).value
-                              query.value = val
-                              activeIndex.value = 0
-                              triggerRemoteQuery(val)
-                            },
-                            onKeydown,
-                          }),
-                        ])
-                      : null,
-                    isLoading.value
-                      ? h('div', { class: 'fsus-select__empty' }, t('common.loading'))
-                      : h(
+                  () =>
+                    open.value && !isDisabled.value
+                      ? h(
                           'div',
                           {
-                            class: 'fsus-select__list',
-                            style: { maxHeight: `${props.maxDropdownHeight}px` },
-                            onScroll: (e: Event) => {
-                              scrollTop.value = (e.target as HTMLElement).scrollTop
-                            },
+                            ref: dropdownRef,
+                            class: 'fsus-select__dropdown',
+                            role: 'listbox',
+                            'aria-multiselectable': props.multiple ? 'true' : undefined,
+                            'data-placement': actualPlacement.value,
+                            'data-fsus-motion': motionAttr.value,
+                            style: { ...floatingStyle.value, zIndex: currentZIndex.value },
+                            onClick: (e: MouseEvent) => e.stopPropagation(),
                           },
-                          renderedOptions,
-                        ),
-                  ],
+                          [
+                            showSearch.value
+                              ? h('div', { class: 'fsus-select__search' }, [
+                                  h('input', {
+                                    type: 'search',
+                                    class: 'fsus-select__search-input',
+                                    value: query.value,
+                                    placeholder: t('common.search'),
+                                    onInput: (e: Event) => {
+                                      const val = (e.target as HTMLInputElement).value
+                                      query.value = val
+                                      activeIndex.value = 0
+                                      triggerRemoteQuery(val)
+                                    },
+                                    onKeydown,
+                                  }),
+                                ])
+                              : null,
+                            isLoading.value
+                              ? h('div', { class: 'fsus-select__empty' }, t('common.loading'))
+                              : h(
+                                  'div',
+                                  {
+                                    class: 'fsus-select__list',
+                                    style: { maxHeight: `${props.maxDropdownHeight}px` },
+                                    onScroll: (e: Event) => {
+                                      scrollTop.value = (e.target as HTMLElement).scrollTop
+                                    },
+                                  },
+                                  renderedOptions,
+                                ),
+                          ],
+                        )
+                      : null,
                 ),
               ])
             : null,

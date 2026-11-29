@@ -21,6 +21,7 @@ export interface FsusColorPickerProps {
   colorFormat?: FsusColorFormat
   size?: FsusSize
   predefine?: string[]
+  teleported?: boolean
 }
 
 const props = withDefaults(defineProps<FsusColorPickerProps>(), {
@@ -29,6 +30,7 @@ const props = withDefaults(defineProps<FsusColorPickerProps>(), {
   colorFormat: 'hex',
   size: 'md',
   predefine: () => ['#0F0F11', '#2A599C', '#16A34A', '#D97706', '#D92D20', '#71717A'],
+  teleported: true,
 })
 
 const model = defineModel<string>({ default: '#2A599C' })
@@ -236,8 +238,13 @@ const formats: FsusColorFormat[] = ['hex', 'rgb', 'hsl']
 </script>
 
 <template>
-  <span class="fsus-color-picker" :data-size="size" :data-disabled="disabled ? '' : undefined">
-    <FsusPopover v-model:open="open" :disabled="disabled" :width="276">
+  <span
+    class="fsus-color-picker"
+    :data-size="size"
+    :data-open="open ? '' : undefined"
+    :data-disabled="disabled ? '' : undefined"
+  >
+    <FsusPopover v-model:open="open" :disabled="disabled" :width="276" :teleported="teleported">
     <template #reference>
       <button
         type="button"

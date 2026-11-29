@@ -5,12 +5,15 @@ import {
   reactive,
   ref,
   Teleport,
+  Transition,
+  watch,
   type PropType,
 } from 'vue'
 import {
   useClickOutside,
   useEscapeKeydown,
   useFloating,
+  useFsusConfig,
   useFsusLocale,
   useFsusZIndex,
   type FsusSize,
@@ -246,11 +249,26 @@ export const FsusCascader = defineComponent({
   emits: ['update:modelValue', 'change'],
   setup(props, { emit }) {
     const { t } = useFsusLocale()
+    const config = useFsusConfig()
+    const motionAttr = computed(() =>
+      config.value.motion?.mode === 'reduced' || config.value.motion?.mode === 'disabled'
+        ? config.value.motion.mode
+        : undefined,
+    )
     const open = ref(false)
+    const portalMounted = ref(false)
     const query = ref('')
     const triggerRef = ref<HTMLElement | null>(null)
     const floatRef = ref<HTMLElement | null>(null)
     const { currentZIndex, nextZIndex } = useFsusZIndex()
+
+    watch(
+      [open, () => props.disabled],
+      ([isOpen, isDisabled]) => {
+        if (isOpen && !isDisabled) portalMounted.value = true
+      },
+      { flush: 'sync' },
+    )
 
     const formatPathLabel = (path: FsusCascaderPath): string => {
       const labels: string[] = []
@@ -330,7 +348,7 @@ export const FsusCascader = defineComponent({
       emit('change', next)
     }
 
-    const { floatingStyle } = useFloating(triggerRef, floatRef, {
+    const { floatingStyle, placement: actualPlacement } = useFloating(triggerRef, floatRef, {
       placement: 'bottom-start',
       offsetPx: 6,
       open,
@@ -372,7 +390,9 @@ export const FsusCascader = defineComponent({
             tabindex: props.disabled ? -1 : 0,
             'aria-expanded': open.value ? 'true' : 'false',
             'data-size': props.size,
+            'data-open': open.value ? '' : undefined,
             'data-disabled': props.disabled ? '' : undefined,
+            'data-fsus-motion': motionAttr.value,
             onClick: () => {
               if (props.disabled) return
               if (!open.value) nextZIndex()
@@ -427,77 +447,92 @@ export const FsusCascader = defineComponent({
                     [h(FsusIcon, { name: 'circle-close', size: 14 })],
                   )
                 : null,
-              h(FsusIcon, { name: open.value ? 'arrow-up' : 'arrow-down', size: 14 }),
+              h(FsusIcon, { name: 'arrow-down', size: 14, class: 'fsus-select__chevron' }),
             ]),
           ],
         ),
-        open.value && !props.disabled
+        portalMounted.value
           ? h(Teleport as any, { to: 'body', disabled: !props.teleported }, [
               h(
-                'div',
+                Transition,
                 {
-                  ref: floatRef,
-                  class: 'fsus-select__dropdown fsus-cascader__dropdown',
-                  style: { ...floatingStyle.value, zIndex: currentZIndex.value },
+                  name: 'fsus-floating',
+                  appear: true,
+                  onAfterLeave: () => {
+                    if (!open.value || props.disabled) portalMounted.value = false
+                  },
                 },
-                [
-                  props.filterable
-                    ? h('div', { class: 'fsus-select__search' }, [
-                        h('input', {
-                          type: 'search',
-                          class: 'fsus-select__search-input',
-                          value: query.value,
-                          placeholder: t('common.search'),
-                          onInput: (e: Event) => {
-                            query.value = (e.target as HTMLInputElement).value
-                          },
-                        }),
-                      ])
-                    : null,
-                  props.filterable && query.value.trim()
+                () =>
+                  open.value && !props.disabled
                     ? h(
                         'div',
-                        { class: 'fsus-cascader__suggestions', role: 'listbox' },
-                        flatSuggestions.value.length === 0
-                          ? [h('div', { class: 'fsus-select__empty' }, t('common.noMatch'))]
-                          : flatSuggestions.value.map((s) => {
-                              const k = pathKey(s.path)
-                              const selected = props.multiple
-                                ? multiPaths.value.some((p) => pathKey(p) === k)
-                                : pathKey(props.modelValue as FsusCascaderPath) === k
-                              return h(
-                                'button',
-                                {
-                                  key: k,
-                                  type: 'button',
-                                  role: 'option',
-                                  class: 'fsus-select__option',
-                                  disabled: s.disabled,
-                                  'aria-selected': selected ? 'true' : 'false',
-                                  'data-selected': selected ? '' : undefined,
-                                  onClick: () => !s.disabled && selectSuggestion(s.path),
-                                },
-                                [
-                                  h('span', { class: 'fsus-select__option-label' }, s.label),
-                                  selected ? h(FsusIcon, { name: 'check', size: 14 }) : null,
-                                ],
-                              )
-                            }),
-                      )
-                    : h(FsusCascaderPanel, {
-                        modelValue: props.modelValue,
-                        options: props.options,
-                        multiple: props.multiple,
-                        checkStrictly: props.checkStrictly,
-                        lazy: props.lazy,
-                        lazyLoad: props.lazyLoad,
-                        'onUpdate:modelValue': (val: FsusCascaderValue) => {
-                          emit('update:modelValue', val)
-                          emit('change', val)
-                          if (!props.multiple && !props.checkStrictly) open.value = false
+                        {
+                          ref: floatRef,
+                          class: 'fsus-select__dropdown fsus-cascader__dropdown',
+                          'data-placement': actualPlacement.value,
+                          'data-fsus-motion': motionAttr.value,
+                          style: { ...floatingStyle.value, zIndex: currentZIndex.value },
                         },
-                      }),
-                ],
+                        [
+                          props.filterable
+                            ? h('div', { class: 'fsus-select__search' }, [
+                                h('input', {
+                                  type: 'search',
+                                  class: 'fsus-select__search-input',
+                                  value: query.value,
+                                  placeholder: t('common.search'),
+                                  onInput: (e: Event) => {
+                                    query.value = (e.target as HTMLInputElement).value
+                                  },
+                                }),
+                              ])
+                            : null,
+                          props.filterable && query.value.trim()
+                            ? h(
+                                'div',
+                                { class: 'fsus-cascader__suggestions', role: 'listbox' },
+                                flatSuggestions.value.length === 0
+                                  ? [h('div', { class: 'fsus-select__empty' }, t('common.noMatch'))]
+                                  : flatSuggestions.value.map((s) => {
+                                      const k = pathKey(s.path)
+                                      const selected = props.multiple
+                                        ? multiPaths.value.some((p) => pathKey(p) === k)
+                                        : pathKey(props.modelValue as FsusCascaderPath) === k
+                                      return h(
+                                        'button',
+                                        {
+                                          key: k,
+                                          type: 'button',
+                                          role: 'option',
+                                          class: 'fsus-select__option',
+                                          disabled: s.disabled,
+                                          'aria-selected': selected ? 'true' : 'false',
+                                          'data-selected': selected ? '' : undefined,
+                                          onClick: () => !s.disabled && selectSuggestion(s.path),
+                                        },
+                                        [
+                                          h('span', { class: 'fsus-select__option-label' }, s.label),
+                                          selected ? h(FsusIcon, { name: 'check', size: 14 }) : null,
+                                        ],
+                                      )
+                                    }),
+                              )
+                            : h(FsusCascaderPanel, {
+                                modelValue: props.modelValue,
+                                options: props.options,
+                                multiple: props.multiple,
+                                checkStrictly: props.checkStrictly,
+                                lazy: props.lazy,
+                                lazyLoad: props.lazyLoad,
+                                'onUpdate:modelValue': (val: FsusCascaderValue) => {
+                                  emit('update:modelValue', val)
+                                  emit('change', val)
+                                  if (!props.multiple && !props.checkStrictly) open.value = false
+                                },
+                              }),
+                        ],
+                      )
+                    : null,
               ),
             ])
           : null,

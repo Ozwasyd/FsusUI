@@ -56,6 +56,7 @@ export interface FsusDatePickerProps {
   rangeSeparator?: string
   shortcuts?: FsusDateShortcut[]
   disabledDate?: (date: Date) => boolean
+  teleported?: boolean
 }
 
 const props = withDefaults(defineProps<FsusDatePickerProps>(), {
@@ -67,6 +68,7 @@ const props = withDefaults(defineProps<FsusDatePickerProps>(), {
   weekStart: 1,
   rangeSeparator: ' — ',
   shortcuts: () => [],
+  teleported: true,
 })
 
 const model = defineModel<FsusDatePickerValue>({ default: null })
@@ -501,7 +503,7 @@ const panelWidth = computed(() => {
 </script>
 
 <template>
-  <FsusPopover v-model:open="open" :disabled="disabled" :width="panelWidth">
+  <FsusPopover v-model:open="open" :disabled="disabled" :width="panelWidth" :teleported="teleported">
     <template #reference>
       <div
         class="fsus-select fsus-date-picker"
@@ -509,6 +511,7 @@ const panelWidth = computed(() => {
         :tabindex="disabled || editable ? -1 : 0"
         :aria-expanded="open ? 'true' : 'false'"
         :data-size="size"
+        :data-open="open ? '' : undefined"
         :data-disabled="disabled ? '' : undefined"
         @keydown="onKeydown"
       >

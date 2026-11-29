@@ -6,7 +6,7 @@ import {
   ref,
   type PropType,
 } from 'vue'
-import { addUnit, FSUS_KEY, useFsusLocale } from '@fsusui/core'
+import { addUnit, FSUS_KEY, useFsusConfig, useFsusLocale } from '@fsusui/core'
 import { FsusIcon } from '@fsusui/icons'
 import FsusPopover from '../popover/FsusPopover.vue'
 
@@ -631,10 +631,17 @@ export const FsusTreeSelect = defineComponent({
     data: { type: Array as PropType<FsusTreeNode[]>, default: () => [] },
     placeholder: { type: String, default: undefined },
     disabled: { type: Boolean, default: false },
+    teleported: { type: Boolean, default: true },
   },
   emits: ['update:modelValue', 'change'],
   setup(props, { emit }) {
     const { t } = useFsusLocale()
+    const config = useFsusConfig()
+    const motionAttr = computed(() =>
+      config.value.motion?.mode === 'reduced' || config.value.motion?.mode === 'disabled'
+        ? config.value.motion.mode
+        : undefined,
+    )
     const open = ref(false)
     const findLabel = (nodes: FsusTreeNode[], id: string | number | null): string => {
       if (id === null) return ''
@@ -655,18 +662,31 @@ export const FsusTreeSelect = defineComponent({
           open: open.value,
           'onUpdate:open': (v: boolean) => (open.value = v),
           disabled: props.disabled,
+          teleported: props.teleported,
           matchWidth: true,
         },
         {
           reference: () =>
-            h('div', { class: 'fsus-select', role: 'combobox', tabindex: props.disabled ? -1 : 0 }, [
-              h(
-                'span',
-                { class: label.value ? 'fsus-select__value' : 'fsus-select__placeholder' },
-                label.value || (props.placeholder ?? t('common.selectPlaceholder')),
-              ),
-              h(FsusIcon, { name: open.value ? 'arrow-up' : 'arrow-down', size: 14 }),
-            ]),
+            h(
+              'div',
+              {
+                class: 'fsus-select fsus-tree-select',
+                role: 'combobox',
+                tabindex: props.disabled ? -1 : 0,
+                'aria-expanded': open.value ? 'true' : 'false',
+                'data-open': open.value ? '' : undefined,
+                'data-disabled': props.disabled ? '' : undefined,
+                'data-fsus-motion': motionAttr.value,
+              },
+              [
+                h(
+                  'span',
+                  { class: label.value ? 'fsus-select__value' : 'fsus-select__placeholder' },
+                  label.value || (props.placeholder ?? t('common.selectPlaceholder')),
+                ),
+                h(FsusIcon, { name: 'arrow-down', size: 14, class: 'fsus-select__chevron' }),
+              ],
+            ),
           default: () =>
             h(FsusTree, {
               data: props.data,

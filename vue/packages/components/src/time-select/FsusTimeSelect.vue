@@ -13,6 +13,7 @@ export interface FsusTimeSelectProps {
   clearable?: boolean
   disabled?: boolean
   size?: FsusSize
+  teleported?: boolean
 }
 
 const {
@@ -23,6 +24,7 @@ const {
   clearable = true,
   disabled = false,
   size = 'md',
+  teleported = true,
 } = defineProps<FsusTimeSelectProps>()
 
 const model = defineModel<string | null>({ default: null })
@@ -53,5 +55,6 @@ const options = computed<FsusSelectOption[]>(() => {
     :clearable="clearable"
     :disabled="disabled"
     :size="size"
+    :teleported="teleported"
   />
 </template>
