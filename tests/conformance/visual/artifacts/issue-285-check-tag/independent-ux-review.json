@@ -1,16 +1,16 @@
 {
   "schema": "fsusui-independent-ux-review.v1",
   "issue": 285,
-  "candidateSha": "0315b4b21bc6f8c7e2c008b34be951912f92f458",
+  "candidateSha": "387162c828f414c45eab99b67915c127c744f305",
   "reviewMode": "read-only-rendered-evidence-inspection",
   "modifiedPaths": [],
   "productionFixture": true,
   "identity": {
-    "executionId": "conformance-v2-check-tag-0315b4b21bc6f8c7e2c008b34be951912f92f458",
+    "executionId": "conformance-v2-check-tag-387162c828f414c45eab99b67915c127c744f305",
     "checkpoint": "check-tag-after-pointer-keyboard",
-    "candidate": "0315b4b21bc6f8c7e2c008b34be951912f92f458",
-    "contractHash": "d60d417d824c83a06a2bb0ef4551d01c172642b1605b8e6af96a497406e92352",
-    "webBaselineHash": "4191714319384003a841377be30f4597b2940d6597fd2b0591c1f11905bb67f1",
+    "candidate": "387162c828f414c45eab99b67915c127c744f305",
+    "contractHash": "a2de2e7916600b333329577c8ae2b82d9210c81f786ff77d596396d3170b3f80",
+    "webBaselineHash": "22256015fe5e435c9dfa9aba3d0c1b478100a7a5ddcf953ea36f4fbb69f0d268",
     "avaloniaBaselineHash": "f4b653980b92ba5f1d2b2bbdd2fc46c5fcac5ef8dc8c0ca83fa4b7e61b208082",
     "scenario": "scenario.v2.fsus-check-tag.real-interaction-trace",
     "contract": "component-v2.fsus-check-tag",
@@ -105,11 +105,11 @@
     }
   ],
   "observations": [
-    "Inspected both Linux production captures from GitHub Actions run 46234678484, artifact 15299900501 (ZIP SHA-256 bbe6c2d78b8ed5470590f8b173f59d7cd04c53e8bc2e7b1dbc3b2f3811359a5c, commit 0315b4b21bc6f8c7e2c008b34be951912f92f458).",
-    "The candidate manifests bind contract d60d417d824c83a06a2bb0ef4551d01c172642b1605b8e6af96a497406e92352, Web baseline 4191714319384003a841377be30f4597b2940d6597fd2b0591c1f11905bb67f1, Avalonia baseline f4b653980b92ba5f1d2b2bbdd2fc46c5fcac5ef8dc8c0ca83fa4b7e61b208082, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
+    "Inspected both Linux production captures from GitHub Actions run 46255583431 (dotnet-package-conformance-failure, commit 387162c828f414c45eab99b67915c127c744f305).",
+    "The candidate manifests bind contract a2de2e7916600b333329577c8ae2b82d9210c81f786ff77d596396d3170b3f80, Web baseline 22256015fe5e435c9dfa9aba3d0c1b478100a7a5ddcf953ea36f4fbb69f0d268, Avalonia baseline f4b653980b92ba5f1d2b2bbdd2fc46c5fcac5ef8dc8c0ca83fa4b7e61b208082, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
     "Both current PNGs match the tracked comparator images byte for byte, including the verified crop and window sizes.",
-    "web-a11y/manifest.json SHA-256 85fc97b5b471f59e080509d1ec92fa24fde34ad267fa607358754cfb03cc3ece",
-    "avalonia.json SHA-256 b14f303c0ddecde8cfddf011b896be5b4421b48399ed7411deea727c29d14948"
+    "web-a11y/manifest.json SHA-256 cbb81185db3a01435ff2b48160d66a345925ebef2233483ff6c093e28e29e17e",
+    "avalonia.json SHA-256 962569e77929985eb3e8200c761758597e3fd42bc7dff828e03b014c6902bf3f"
   ],
   "limitations": [
     "Only the light/default/zh-CN/ltr/reduced-motion CheckTag checkpoint was independently accepted, not full CI, AOT, package, cross-platform rendering equivalence or performance.",
@@ -118,7 +118,7 @@
   ],
   "blockers": [],
   "status": "accepted",
-  "classificationReceiptDigest": "bd067e3c48131f514818c6a45cd1f3663c9f8c1ed2093b0375ebf3e866765e0f",
-  "candidateDigest": "7cb87532864a989f4446bd9534c6c2fcd140b6c0196907dc3dd7442e77526299",
-  "receiptDigest": "ab791abc2580a32a2a7b971ebbe197348fd988e84a7a5360c3076142ec520a7f"
+  "classificationReceiptDigest": "ae3559eba8fa0558328d68f935c7d531c9e41b1c7fea2934b576e9732951ec52",
+  "candidateDigest": "346b8e8610c8e3ab2702f48cff55acb0ab3cfba124dfbd283e23d79b91c63cc3",
+  "receiptDigest": "3056622093131f486ac048df6de7d1dfe67418b72d104d6ad178de914b3f6e4c"
 }
