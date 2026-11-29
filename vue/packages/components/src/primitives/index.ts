@@ -814,7 +814,7 @@ export const FsusConversationContextBar = defineComponent({
   setup(props, { slots }) {
     return () =>
       h('header', { class: 'fsus-conversation-context' }, [
-        h('span', { class: 'fsus-conversation-context__title' }, props.title),
+        props.title ? h('span', { class: 'fsus-conversation-context__title' }, props.title) : null,
         slots.default?.(),
       ])
   },

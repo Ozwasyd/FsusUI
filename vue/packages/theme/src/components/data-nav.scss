@@ -1316,12 +1316,13 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--fsus-space-3);
+    justify-content: flex-start;
+    gap: var(--fsus-space-2) var(--fsus-space-3);
     padding: var(--fsus-space-3) var(--fsus-space-4);
     border-bottom: 1px solid var(--fsus-border-light);
     background: var(--fsus-surface-raised);
     &__title {
+      margin-inline-end: auto;
       font-size: var(--fsus-typography-body-md-size);
       font-weight: var(--fsus-typography-weight-medium);
       color: var(--fsus-ink);
