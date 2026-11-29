@@ -356,6 +356,19 @@
       color: var(--fsus-ink);
     }
     &__list { overflow: auto; }
+    &__group {
+      padding: var(--fsus-space-1) 0;
+      & + & {
+        margin-top: var(--fsus-space-1);
+        border-top: 1px solid var(--fsus-border-light);
+      }
+    }
+    &__group-label {
+      padding: var(--fsus-space-1) var(--fsus-space-3);
+      font-size: var(--fsus-typography-caption-sm-size);
+      font-weight: var(--fsus-typography-weight-medium);
+      color: var(--fsus-color-text-quiet);
+    }
     &__option {
       display: flex;
       align-items: center;

@@ -155,6 +155,27 @@
     }
   }
 
+  .fsus-message-box {
+    width: min(440px, 100%);
+    &__message {
+      margin: 0;
+      font-size: var(--fsus-typography-body-md-size);
+      color: var(--fsus-ink);
+      line-height: 1.6;
+    }
+    &__input {
+      margin-top: var(--fsus-space-3);
+      min-height: var(--fsus-control-height);
+      padding: 0 var(--fsus-space-3);
+      border: 1px solid var(--fsus-border);
+      border-radius: var(--fsus-radius-control);
+      background: var(--fsus-paper);
+      &:focus {
+        border-color: var(--fsus-state-focus-border);
+      }
+    }
+  }
+
   .fsus-drawer {
     position: fixed;
     z-index: 1;

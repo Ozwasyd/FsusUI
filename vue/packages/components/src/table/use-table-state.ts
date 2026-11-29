@@ -1,5 +1,6 @@
 import {
   computed,
+  nextTick,
   onBeforeUnmount,
   onMounted,
   reactive,
@@ -8,6 +9,7 @@ import {
   type ComputedRef,
   type Ref,
 } from 'vue'
+import { useResizeObserver } from '@fsusui/core'
 import { parseColumnPx } from './column-model'
 import { collectTreeParentKeys } from './row-model'
 import type { FsusSortOrder, FsusTableColumnDef, TableFlatRow } from './types'
@@ -66,6 +68,11 @@ export const useTableState = (
   }
 
   onMounted(() => updateScrollEdges(wrapperRef.value))
+  useResizeObserver(wrapperRef, () => updateScrollEdges(wrapperRef.value))
+  watch(
+    () => props.data.length,
+    () => void nextTick(() => updateScrollEdges(wrapperRef.value)),
+  )
 
   let stopActiveResize: (() => void) | null = null
   onBeforeUnmount(() => {

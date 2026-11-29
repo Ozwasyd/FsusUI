@@ -22,6 +22,7 @@ import type {
   FsusSortOrder,
   FsusTableColumnDef,
   FsusTableFilterOption,
+  FsusTableResponsiveMode,
   FsusTableSpanMethod,
   FsusTableSpanResult,
   FsusTableSummaryMethod,
@@ -31,6 +32,7 @@ export type {
   FsusSortOrder,
   FsusTableColumnDef,
   FsusTableFilterOption,
+  FsusTableResponsiveMode,
   FsusTableSpanMethod,
   FsusTableSpanResult,
   FsusTableSummaryMethod,
@@ -114,6 +116,10 @@ export const FsusTable = defineComponent({
     virtualThreshold: { type: Number, default: 100 },
     loading: { type: Boolean, default: false },
     emptyText: { type: String, default: undefined },
+    responsive: {
+      type: String as PropType<FsusTableResponsiveMode>,
+      default: 'auto',
+    },
   },
   emits: [
     'update:selectedKeys',
@@ -188,17 +194,28 @@ export const FsusTable = defineComponent({
       }),
     )
 
+    const effectiveResponsiveMode = computed<FsusTableResponsiveMode>(() => {
+      if (props.responsive === 'scroll' || props.responsive === 'stack') return props.responsive
+      if (props.spanMethod) return 'scroll'
+      return 'auto'
+    })
+
     return () => {
       const cols = leafColumns.value
       const slice = visibleSlice.value
       const rows = flatRows.value.slice(slice.start, slice.end)
       const totalColCount = cols.length + (props.selectable ? 1 : 0) + (props.expandable ? 1 : 0)
+      const isHorizontallyScrollable =
+        state.scrollLeft.value > 0 || state.canScrollRight.value
 
       return h(
         'div',
         {
           ref: wrapperRef,
           class: 'fsus-table',
+          role: isHorizontallyScrollable ? 'region' : undefined,
+          tabindex: isHorizontallyScrollable ? 0 : undefined,
+          'data-responsive': effectiveResponsiveMode.value,
           'data-stripe': props.stripe ? '' : undefined,
           'data-border': props.border ? '' : undefined,
           'data-compact': props.compact ? '' : undefined,

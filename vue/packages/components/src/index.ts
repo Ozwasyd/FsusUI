@@ -324,6 +324,7 @@ export type { FsusMessageBoxOptions, FsusMessageBoxOutcome } from './message-box
 export type {
   FsusTableColumnDef,
   FsusTableFilterOption,
+  FsusTableResponsiveMode,
   FsusTableSpanMethod,
   FsusTableSpanResult,
   FsusTableSummaryMethod,

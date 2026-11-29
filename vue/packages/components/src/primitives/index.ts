@@ -380,7 +380,13 @@ export const FsusFormSection = defineComponent({
   name: 'FsusFormSection',
   props: { title: { type: String, default: '' }, description: { type: String, default: '' } },
   setup(props, { slots }) {
-    return () => h(FsusSettingsSection, { title: props.title, description: props.description }, slots)
+    return () =>
+      h('section', { class: 'fsus-form-section' }, [
+        props.title
+          ? h(FsusSectionHeader, { title: props.title, description: props.description }, { actions: slots.actions })
+          : null,
+        h('div', { class: 'fsus-form-section__body' }, slots.default?.()),
+      ])
   },
 })
 
@@ -750,10 +756,17 @@ export const FsusSplitPane = defineComponent({
   props: { sidebarWidth: { type: String, default: '320px' } },
   setup(props, { slots }) {
     return () =>
-      h('div', { class: 'fsus-split-pane', style: { gridTemplateColumns: `${props.sidebarWidth} 1fr` } }, [
-        h('div', { class: 'fsus-split-pane__start' }, slots.start?.()),
-        h('div', { class: 'fsus-split-pane__end' }, slots.end ? slots.end() : slots.default?.()),
-      ])
+      h(
+        'div',
+        {
+          class: 'fsus-split-pane',
+          style: { '--fsus-split-pane-sidebar': props.sidebarWidth },
+        },
+        [
+          h('div', { class: 'fsus-split-pane__start' }, slots.start?.()),
+          h('div', { class: 'fsus-split-pane__end' }, slots.end ? slots.end() : slots.default?.()),
+        ],
+      )
   },
 })
 

@@ -30,6 +30,8 @@ export interface FsusTableColumnDef<Row = Record<string, any>> {
 
 export type FsusSortOrder = 'asc' | 'desc' | null
 
+export type FsusTableResponsiveMode = 'auto' | 'scroll' | 'stack'
+
 export type FsusTableSpanResult =
   | [number, number]
   | { rowspan: number; colspan: number }

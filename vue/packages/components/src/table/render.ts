@@ -355,6 +355,8 @@ export const renderTableBody = (ctx: RenderTableBodyContext): VNode =>
                     {
                       key: col.key,
                       class: 'fsus-table__td',
+                      'data-label': col.label,
+                      'data-col-key': col.key,
                       rowspan: span.rowspan > 1 ? span.rowspan : undefined,
                       colspan: span.colspan > 1 ? span.colspan : undefined,
                       style: getStickyStyleForColumn(col, ctx.columnWidths, ctx.fixedOffsets),
@@ -407,6 +409,8 @@ export const renderTableFooter = (ctx: RenderTableFooterContext): VNode =>
           {
             key: `sum-${col.key}`,
             class: 'fsus-table__td fsus-table__summary-cell',
+            'data-label': col.label,
+            'data-col-key': col.key,
             style: getStickyStyleForColumn(col, ctx.columnWidths, ctx.fixedOffsets),
             ...getFixedDataAttrs(col, ctx.fixedOffsets),
           },
