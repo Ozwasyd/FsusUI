@@ -11,7 +11,7 @@ final Avalonia packages.
 | Contract version            | Component contracts schema v1, `spec/components/contracts/v1/vue-public-contracts.json`, and `spec/components/avalonia-first-subset.yaml`. |
 | Token version               | Token schema from `spec/tokens/tokens.json` plus generated token hash in `spec/baselines/vue-current.json`.                                |
 | Icon version                | `spec/icons/registry.yaml` version `1` plus generated Avalonia icon keys.                                                                  |
-| npm version                 | `@ozwasyd/element-plus` package version recorded in `spec/baselines/vue-current.json`.                                                     |
+| npm version                 | `@ozwasyd/fsusui` package version recorded in `spec/baselines/vue-current.json`.                                                           |
 | NuGet version               | `dotnet/Directory.Build.props` package version and generated NuGet metadata checks.                                                        |
 | CI run ids                  | `docs/releases/evidence/avalonia-stable/ci-run-ids.md` records the RC Quality Gates run ids.                                                     |
 | Platform matrix             | `docs/releases/evidence/avalonia-stable/platform-matrix.md` records Ubuntu, Windows, and macOS coverage.                                         |

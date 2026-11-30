@@ -34,7 +34,7 @@
   ],
   "activeBaselineIdentity": {
     "repository": "Ozwasyd/FsusUI",
-    "revision": "450a65f5459ffd61739c4a1f30ef5378abc355ab",
+    "revision": "360b0643e69db192c45c6e5b9a2a13629b4b4bba",
     "skillDigest": "c88357a6ba0340000bae5839daeb67a3cd2722e8242cf7e0148006c3610a44fe",
     "authorityDigest": "ff2e25cf5b8a3e890956cd640cf0b0c843d58801a406d4af2241fda984da4526",
     "dirtyFingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -51,22 +51,22 @@
   ],
   "domainPolicyDigest": "620c4f746c1f259e3b640044975ad2878b7913806038706f7991bee9d72104d3",
   "status": "frozen",
-  "candidateSha": "2abd2186cb33efd42f7439368622ab76e5e4be07",
-  "candidateDigest": "eab69c65abd3e462b265590543a556c7bb39925c8d33982305626df76291cff6",
+  "candidateSha": "360b0643e69db192c45c6e5b9a2a13629b4b4bba",
+  "candidateDigest": "61d8c4dd2833be51adb48748330973baf94cdc34340b205be6defc0dc3b43224",
   "stateEvidenceMatrix": [
     {
-      "viewport": "88x24",
+      "viewport": "undefinedxundefined",
       "state": "focused-unchecked-after-pointer-keyboard",
       "theme": "light",
-      "evidenceDigest": "cede06e2196173842ec99b1422f4242f3d54c3afdbfa8d8c35da70bad3e55277"
+      "evidenceDigest": "9be952350bc885ddc2ba857c05179f9d9336e491eb1085ed000f7d49bd25334b"
     },
     {
-      "viewport": "960x720",
+      "viewport": "undefinedxundefined",
       "state": "focused-unchecked-after-pointer-keyboard",
       "theme": "light",
       "evidenceDigest": "3ae99ccd280405a7e7a0d1f622367ed017a4dc1819de8d3c59e427b6a2764cb0"
     }
   ],
-  "classificationEvidenceDigest": "5616c03b607c7ff5524289e3198abcf0a9d69da20296a9ceb009bdaa46ec90f6",
-  "receiptDigest": "e71120e4bd4eb3c4c0237d1ef55033c23027af4e5d6fc9edb12ad1b98c8e1121"
+  "classificationEvidenceDigest": "316c5152d68185c395edaf5a3929fa76cb66aa6c30de57cab9758f7b899a9dcc",
+  "receiptDigest": "3703dbf83cd3d2582342a79a678637555d0ac6a94e84d34a93790b4cb041c6e7"
 }

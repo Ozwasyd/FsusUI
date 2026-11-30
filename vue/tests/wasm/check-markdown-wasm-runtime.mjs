@@ -678,23 +678,26 @@ async function renderNestedListWithKind(kind) {
   assert(
     !multiMermaidHtml.includes('id="arrow"') &&
       !multiMermaidHtml.includes('url(#arrow)') &&
+      !multiMermaidHtml.includes('--el-') &&
       !multiMermaidHtml.includes('fill="#ffffff"') &&
       !multiMermaidHtml.includes('stroke="#d4d4d8"') &&
+      !multiMermaidHtml.includes('stroke="#e4e4e7"') &&
       !multiMermaidHtml.includes('fill="#18181b"') &&
+      !multiMermaidHtml.includes('fill="#0f0f11"') &&
       !multiMermaidHtml.includes('fill="#71717a"') &&
       !multiMermaidHtml.includes('stroke="#71717a"'),
-    `[markdown-wasm-runtime] #1131 Mermaid SVG leaked hardcoded colors or global arrow id: ${kind}`,
+    `[markdown-wasm-runtime] #1131 Mermaid SVG leaked hardcoded colors, --el-* vars, or global arrow id: ${kind}`,
   )
   assert(
     multiMermaidHtml.includes('class="mermaid-node"') &&
       multiMermaidHtml.includes('class="mermaid-label"') &&
       multiMermaidHtml.includes('class="mermaid-edge"') &&
       multiMermaidHtml.includes('class="mermaid-arrow"') &&
-      multiMermaidHtml.includes('fill="var(--el-bg-color-overlay, #ffffff)"') &&
-      multiMermaidHtml.includes('stroke="var(--el-border-color, #d4d4d8)"') &&
-      multiMermaidHtml.includes('fill="var(--el-text-color-primary, #18181b)"') &&
-      multiMermaidHtml.includes('stroke="var(--el-text-color-secondary, #71717a)"'),
-    `[markdown-wasm-runtime] #1131 Mermaid SVG missing themed classes or token vars: ${kind}`,
+      multiMermaidHtml.includes('fill="var(--fsus-color-surface-overlay, #ffffff)"') &&
+      multiMermaidHtml.includes('stroke="var(--fsus-color-border-subtle, #e4e4e7)"') &&
+      multiMermaidHtml.includes('fill="var(--fsus-color-text-primary, #0f0f11)"') &&
+      multiMermaidHtml.includes('stroke="var(--fsus-color-text-quiet, #71717a)"'),
+    `[markdown-wasm-runtime] #1131 Mermaid SVG missing themed classes or canonical --fsus-* token vars: ${kind}`,
   )
   const markerIds = [
     ...multiMermaidHtml.matchAll(/<marker id="(mermaid-arrow-[0-9a-f]{8}-\d+)"/g),

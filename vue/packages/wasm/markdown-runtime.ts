@@ -8,7 +8,7 @@ import {
   type MarkdownRenderRequest,
   type MarkdownSafeHtml,
 } from './markdown'
-import type { FsusResult } from '@element-plus/utils'
+import type { FsusResult } from '@fsusui/core'
 import {
   createFsusRuntimeError,
   fsusErr,
@@ -28,6 +28,12 @@ import {
 
 export { MarkdownRuntimeError, type MarkdownRuntimeErrorCode }
 export {
+  resolveMarkdownAsset,
+  setMarkdownRuntimeAssetOverrides,
+  type MarkdownAssetKind,
+  type WasmAssetUrlPair,
+} from './runtime/assets'
+export {
   isMarkdownRuntimeAuthorizedResult,
   renderMarkdownFallbackWithRuntime,
   type MarkdownRuntimeChunkResult,
@@ -44,6 +50,7 @@ export {
   activateMarkdownFeatures,
   normalizeMarkdownCodeLanguage,
   resolveMarkdownCodeLanguageAvailability,
+  setMarkdownHeavyRuntimeLoadersOverride,
   type FeatureRenderOutput,
   type MarkdownCodeLanguage,
   type MarkdownFeatureActivationError,
@@ -55,6 +62,7 @@ export {
   type MarkdownFeatureActivationTheme,
   type MarkdownFeatureRenderContext,
   type MarkdownFeatureThemeTokens,
+  type MarkdownHeavyRuntimeLoadersOverride,
 } from './runtime/markdown-feature-activation'
 export {
   MARKDOWN_EMBED_DIAGNOSTIC_CODES,

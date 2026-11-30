@@ -1,19 +1,18 @@
-# Public Preview Release Notes
+# Release Channel Notes
 
 > **Role:** Release-channel status and consumer-facing notes
 > **Authority:** Informational; package and publishing rules remain in `../policy/`
 
-FsusUI public preview is intended for evaluation, controlled internal adoption,
-and FsusBlog integration. It is not a stable production SLA release.
+FsusUI 2.0.0 promotes the Web/Vue `@ozwasyd/fsusui` package to the `latest`
+stable release channel, while `preview` and `next` channels continue to carry
+prereleases and Avalonia/.NET NuGet packages remain in Preview.
 
 ## Release Status
 
 ```text
-Status: Public Preview
-API stability: Experimental unless explicitly documented
-Package stability: Preview
-Recommended use: Evaluation, controlled internal adoption, FsusBlog integration
-Production SLA: None
+Web/Vue package (@ozwasyd/fsusui): 2.0.0 Stable (dist-tag: latest)
+Avalonia/.NET NuGet packages: Preview (docs/releases/policy/nuget.md)
+Experimental Web subpaths: @ozwasyd/fsusui/wasm, @ozwasyd/fsusui/render-pipeline
 ```
 
 Documented components, package entry points, theme tokens, and motion tokens are
@@ -23,33 +22,35 @@ classified in [`docs/api-stability.md`](../../api-stability.md),
 
 ## Available Packages
 
-| Package or path                          | Status                 | Notes                                                     |
-| ---------------------------------------- | ---------------------- | --------------------------------------------------------- |
-| `@ozwasyd/element-plus`                  | Preview public package | Main install package for public preview.                  |
-| `@ozwasyd/element-plus/icons-vue`        | Preview public path    | Icon component bridge for consumers.                      |
-| `@ozwasyd/element-plus/theme-chalk/*`    | Preview public assets  | Documented CSS and SCSS theme assets.                     |
-| `@ozwasyd/element-plus/render-pipeline`  | Experimental path      | Render budget and adapter primitives.                     |
-| `@ozwasyd/element-plus/wasm`             | Experimental path      | Public WASM wrapper; generated internals are unsupported. |
-| `@ozwasyd/element-plus/markdown-runtime` | Experimental path      | Runtime helpers for Markdown components.                  |
+| Package or path                          | Status               | Notes                                                     |
+| ---------------------------------------- | -------------------- | --------------------------------------------------------- |
+| `@ozwasyd/fsusui`                        | Stable public API    | Main pure-ESM Vue 3.5+ component package.                 |
+| `@ozwasyd/fsusui/icons`                  | Stable public API    | Lean inline-SVG icon registry (`FsusIcon`, `registerFsusIcon`). |
+| `@ozwasyd/fsusui/motion`                 | Stable public API    | Zero-dependency unified motion runtime.                   |
+| `@ozwasyd/fsusui/markdown`               | Stable public API    | Decoupled Markdown renderer/editor (optional peer deps).  |
+| `@ozwasyd/fsusui/styles/fsus.css`        | Stable public API    | Single-layer canonical `--fsus-*` theme stylesheet.       |
+| `@ozwasyd/fsusui/styles/markdown.css`    | Stable public API    | Opt-in Markdown renderer/editor stylesheet.               |
+| `@ozwasyd/fsusui/render-pipeline`        | Experimental API     | Render budget and adapter primitives.                     |
+| `@ozwasyd/fsusui/wasm`                   | Experimental API     | Public WASM wrapper; generated internals are unsupported. |
 
-Internal workspace packages under `vue/internal/*` are not public API.
+Internal workspace packages (`@fsusui/*` and `vue/internal/*`) are not public API.
 
 ## Installation
 
-Current public-preview distribution uses GitHub Packages:
+Distribution uses GitHub Packages:
 `https://npm.pkg.github.com/` (requires a token with `read:packages` and
 `@ozwasyd:registry=https://npm.pkg.github.com/`).
 
 ```bash
-pnpm install @ozwasyd/element-plus
+pnpm install @ozwasyd/fsusui
 ```
 
 Consumer usage:
 
 ```ts
 import { createApp } from 'vue'
-import FsusUI from '@ozwasyd/element-plus'
-import '@ozwasyd/element-plus/dist/fsus.css'
+import FsusUI from '@ozwasyd/fsusui'
+import '@ozwasyd/fsusui/styles/fsus.css'
 import App from './App.vue'
 
 createApp(App).use(FsusUI).mount('#app')
@@ -60,32 +61,26 @@ The npm registry publishing policy is documented in
 
 ## Known Limitations
 
-- FsusUI is derived from Element Plus but does not claim full Element Plus
-  compatibility.
-- Minimum runtime target differs from Element Plus; FsusUI expects ES2022 and
-  Vue 3.5+.
-- Undocumented `es/*`, `lib/*`, wildcard paths, build internals, generated
-  WASM files, and `vue/internal/*` packages are unsupported.
-- Markdown rendering, WASM acceleration, and render pipeline APIs are
-  experimental during public preview.
-- Visual regression coverage exists for demo/audit states, but full a11y matrix
-  and online docs site are future work.
-
-## Compatibility Status
-
-Compatibility is best-effort unless covered by local tests or explicit docs.
-See [`docs/element-plus-compatibility.md`](../../element-plus-compatibility.md)
-and [`docs/migration/from-element-plus.md`](../../migration/from-element-plus.md).
+- Legacy Element Plus compatibility (`@ozwasyd/element-plus`, `El*`, `.el-*`,
+  `--el-*`, CJS `lib/`, UMD bundles) is permanently retired in 2.0.0; see
+  [`docs/migration/v1-to-v2.md`](../../migration/v1-to-v2.md).
+- Minimum runtime target is ES2022+ (pure ESM) and Vue 3.5+.
+- Undocumented internal paths, build internals, generated WASM files, and
+  `@fsusui/*` / `vue/internal/*` packages are unsupported.
+- `@ozwasyd/fsusui/wasm` and `@ozwasyd/fsusui/render-pipeline` remain
+  experimental APIs.
+- Avalonia/.NET NuGet packages remain in Preview until full Contract V2
+  alignment completes.
 
 ## Release Verification Evidence
 
 | Evidence                | Status                                                                 |
 | ----------------------- | ---------------------------------------------------------------------- |
-| Secret and history scan | Recorded in `docs/releases/evidence/public-preview/secret-history-scan.md`.  |
-| Asset scan              | Recorded in `docs/releases/evidence/public-preview/asset-scan.md`.           |
-| Package dry-run audit   | Recorded in `docs/releases/evidence/npm-public-preview/package-audit.md`.    |
-| Consumer install test   | Recorded in `docs/releases/evidence/npm-public-preview/consumer-install.md`. |
-| Provenance plan         | Recorded in `docs/releases/evidence/npm-public-preview/provenance.md`.       |
+| Secret and history scan | Historical baseline in `docs/releases/evidence/public-preview/secret-history-scan.md`. |
+| Asset scan              | Historical baseline in `docs/releases/evidence/public-preview/asset-scan.md`. |
+| Package dry-run audit   | Automated on every release via `package:candidate:verify` and `verify-v2-consumer-candidate.mjs`. |
+| Consumer install test   | Automated pre-publish (`consumer-verify`) and post-publish (`verify-published-consumer-contracts`). |
+| Provenance plan         | Recorded in `docs/releases/evidence/npm-public-preview/provenance.md`. |
 
 Version tags determine dist-tags: stable `X.Y.Z` releases publish to `latest`,
 `preview` prereleases publish to `preview`, and `alpha` / `beta` / `rc` /

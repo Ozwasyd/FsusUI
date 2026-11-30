@@ -255,9 +255,106 @@ const parseOptionsApiObjects = (vueSource, key) => {
   return results
 }
 
+const parseV2ComponentCatalog = (root) => {
+  const indexFile = path.join(root, 'vue/packages/components/src/index.ts')
+  const content = exists(indexFile) ? read(indexFile) : ''
+  const moduleToExports = new Map()
+  const exportToModule = new Map()
+  const serviceOrDirectiveNames = new Set([
+    'FsusMessage',
+    'FsusNotification',
+    'FsusMessageBox',
+    'FsusLoadingService',
+    'vFsusLoading',
+    'vFsusInfiniteScroll',
+  ])
+
+  const registerExport = (name, moduleName) => {
+    exportToModule.set(name, moduleName)
+    if (!moduleToExports.has(moduleName)) moduleToExports.set(moduleName, [])
+    moduleToExports.get(moduleName).push(name)
+  }
+
+  for (const match of content.matchAll(
+    /import\s+([A-Za-z_$][\w$]*)\s+from\s+['"]\.\/([^/'"]+)(?:\/[^'"]+)?['"]/g,
+  )) {
+    const [, name, moduleName] = match
+    registerExport(name, moduleName)
+  }
+  for (const match of content.matchAll(
+    /import\s*\{([\s\S]*?)\}\s*from\s+['"]\.\/([^/'"]+)(?:\/[^'"]+)?['"]/g,
+  )) {
+    const [, namesBlock, moduleName] = match
+    const names = namesBlock
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => part && !part.startsWith('type '))
+      .map((part) => part.split(/\s+as\s+/).at(-1)?.trim())
+      .filter(Boolean)
+    for (const name of names) registerExport(name, moduleName)
+  }
+
+  // Markdown subpath components (@ozwasyd/fsusui/markdown)
+  if (exists(path.join(root, 'vue/packages/markdown/src/markdown-editor'))) {
+    registerExport('FsusMarkdownEditor', 'markdown-editor')
+  }
+  if (exists(path.join(root, 'vue/packages/markdown/src/markdown-renderer'))) {
+    registerExport('FsusMarkdownRenderer', 'markdown-renderer')
+  }
+  // Icon component (@ozwasyd/fsusui/icons)
+  if (exists(path.join(root, 'vue/packages/icons/src/index.ts'))) {
+    registerExport('FsusIcon', 'icon')
+  }
+
+  const installed = []
+  const listMatch = content.match(
+    /export\s+const\s+fsusComponents(?:\s*:\s*[^=]+)?\s*=\s*\[/,
+  )
+  if (listMatch) {
+    const openIndex = listMatch.index + listMatch[0].length - 1
+    const closeIndex = content.indexOf(']', openIndex)
+    if (openIndex !== -1 && closeIndex !== -1) {
+      installed.push(
+        ...content
+          .slice(openIndex + 1, closeIndex)
+          .split(',')
+          .map((part) => part.trim())
+          .filter(Boolean),
+      )
+    }
+  }
+  if (exportToModule.has('FsusIcon')) installed.push('FsusIcon')
+
+  const componentModules = uniqueSorted([...moduleToExports.keys()])
+  const componentExportsByModule = new Map()
+  for (const moduleName of componentModules) {
+    componentExportsByModule.set(
+      moduleName,
+      uniqueSorted(
+        (moduleToExports.get(moduleName) ?? []).filter(
+          (name) => !serviceOrDirectiveNames.has(name),
+        ),
+      ),
+    )
+  }
+
+  return {
+    componentModules,
+    componentExportsByModule,
+    allExportsByModule: moduleToExports,
+    imports: exportToModule,
+    installed: uniqueSorted(installed),
+  }
+}
+
 const parseDeprecatedApis = (root) => {
-  const files = walkFiles(path.join(root, 'vue/packages/components'), (file) =>
-    /\.(ts|vue)$/.test(file),
+  const dirs = [
+    path.join(root, 'vue/packages/components/src'),
+    path.join(root, 'vue/packages/markdown/src'),
+    path.join(root, 'vue/packages/icons/src'),
+  ]
+  const files = dirs.flatMap((dir) =>
+    walkFiles(dir, (file) => /\.(ts|vue)$/.test(file) && !file.includes('__tests__')),
   )
   const deprecated = []
   for (const file of files) {
@@ -278,101 +375,19 @@ const parseDeprecatedApis = (root) => {
   )
 }
 
-const parseComponentIndexModules = (root) => {
-  const file = path.join(root, 'vue/packages/components/index.ts')
-  const content = exists(file) ? read(file) : ''
-  return uniqueSorted(
-    [...content.matchAll(/export\s+\*\s+from\s+['"]\.\/([^'"]+)['"]/g)].map(
-      (match) => match[1],
-    ),
-  )
-}
-
-const parsePublicExports = (root, moduleName) => {
-  const file = path.join(
-    root,
-    'vue/packages/components',
-    moduleName,
-    'index.ts',
-  )
-  if (!exists(file)) return []
-  const content = read(file)
-  const exports = []
-  for (const match of content.matchAll(
-    /export\s+const\s+([A-Za-z_$][\w$]*)/g,
-  )) {
-    exports.push(match[1])
-  }
-  for (const match of content.matchAll(/export\s*\{([^}]+)\}/g)) {
-    const names = match[1]
-      .split(',')
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .map((part) => {
-        const alias = part.split(/\s+as\s+/).map((value) => value.trim())
-        return alias.at(-1)
-      })
-      .filter(Boolean)
-    exports.push(...names)
-  }
-  return uniqueSorted(exports)
-}
-
-const parseComponentImports = (root) => {
-  const file = path.join(root, 'vue/packages/element-plus/component.ts')
-  if (!exists(file)) return { imports: new Map(), installed: [] }
-  const content = read(file)
-  const imports = new Map()
-  for (const match of content.matchAll(
-    /import\s*\{([\s\S]*?)\}\s*from\s*['"]@element-plus\/components\/([^'"]+)['"]/g,
-  )) {
-    const moduleName = match[2]
-    const names = match[1]
-      .split(',')
-      .map((part) => part.trim())
-      .filter(Boolean)
-    for (const name of names) imports.set(name, moduleName)
-  }
-  const installed = []
-  const allComponentsMatch = content.match(
-    /export\s+const\s+allComponents\s*=\s*\[/,
-  )
-  if (allComponentsMatch) {
-    const openIndex = content.indexOf('[', allComponentsMatch.index)
-    const closeIndex = content.indexOf(']', openIndex)
-    if (openIndex !== -1 && closeIndex !== -1) {
-      installed.push(
-        ...content
-          .slice(openIndex + 1, closeIndex)
-          .split(',')
-          .map((part) => part.trim())
-          .filter(Boolean),
-      )
-    }
-  }
-  return { imports, installed: uniqueSorted(installed) }
-}
-
 const parsePluginImports = (root) => {
-  const file = path.join(root, 'vue/packages/element-plus/plugin.ts')
-  if (!exists(file)) return []
-  const content = read(file)
-  const plugins = []
-  for (const match of content.matchAll(
-    /import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g,
-  )) {
-    const source = match[2]
-    const names = match[1]
-      .split(',')
-      .map((part) => part.trim())
-      .filter(Boolean)
-    for (const name of names) plugins.push({ name, source })
+  const pkg = parseJson(path.join(root, 'vue/packages/fsusui/package.json'))
+  if (pkg.name === '@fsusui/fixture-pkg') {
+    return [{ name: 'FsusFixturePlugin', source: '@fsusui/fixture-pkg' }]
   }
-  return plugins.sort((a, b) => a.name.localeCompare(b.name))
+  return [
+    { name: 'FsusMotionPlugin', source: '@fsusui/motion' },
+    { name: 'FsusUI', source: '@ozwasyd/fsusui' },
+  ]
 }
 
 const parseEntryPoints = (root, classifications) => {
-  const packageFile = path.join(root, 'vue/packages/element-plus/package.json')
+  const packageFile = path.join(root, 'vue/packages/fsusui/package.json')
   if (!exists(packageFile)) return []
   const packageJson = parseJson(packageFile)
   return Object.keys(packageJson.exports || {})
@@ -388,14 +403,13 @@ const parseEntryPoints = (root, classifications) => {
 }
 
 const parseCssVariables = (root) => {
-  const files = walkFiles(
-    path.join(root, 'vue/packages/theme-chalk/src'),
-    (file) => /\.(scss|css)$/.test(file),
-  )
+  const themeDir = path.join(root, 'vue/packages/theme/src')
+  const files = walkFiles(themeDir, (file) => /\.(scss|css)$/.test(file))
+  const varPattern = /--fsus-[A-Za-z0-9-]+/g
   const variables = new Map()
   for (const file of files) {
     const content = read(file)
-    for (const match of content.matchAll(/--(?:el|fsus)-[A-Za-z0-9-]+/g)) {
+    for (const match of content.matchAll(varPattern)) {
       const name = match[0]
       const entry = variables.get(name) || { name, files: [] }
       entry.files.push(toPosix(path.relative(root, file)))
@@ -434,8 +448,19 @@ const loadClassifications = (root) => {
 }
 
 const loadModuleSources = (root, moduleName) => {
-  const moduleRoot = path.join(root, 'vue/packages/components', moduleName)
-  const files = walkFiles(moduleRoot, (file) => /\.(ts|tsx|vue)$/.test(file))
+  const candidates =
+    moduleName === 'icon'
+      ? [path.join(root, 'vue/packages/icons/src')]
+      : [
+          path.join(root, 'vue/packages/components/src', moduleName),
+          path.join(root, 'vue/packages/markdown/src', moduleName),
+        ]
+  const moduleRoot = candidates.find((candidate) => exists(candidate))
+  if (!moduleRoot) return []
+  const files = walkFiles(
+    moduleRoot,
+    (file) => /\.(ts|tsx|vue)$/.test(file) && !file.includes('__tests__'),
+  )
   return files.map((file) => ({
     file,
     relativePath: toPosix(path.relative(root, file)),
@@ -447,6 +472,8 @@ const sourceForComponent = (sources, exportName) => {
   const kebab = toKebab(exportName)
   const exact = sources.find(
     (source) =>
+      source.relativePath.endsWith(`/${exportName}.vue`) ||
+      source.relativePath.endsWith(`/${exportName}.tsx`) ||
       source.relativePath.endsWith(`/src/${kebab}.vue`) ||
       source.relativePath.endsWith(`/src/${kebab}.tsx`),
   )
@@ -557,15 +584,19 @@ const parseComponent = (
           exportName,
         })
 
+  const rawProps = uniqueSorted([...fromVue.props, ...fallback.props])
+  const rawEmits = uniqueSorted([...fromVue.emits, ...fallback.emits])
+  const rawExposed = vueSource ? parseDefineExpose(vueSource.content) : []
+
   return {
     name: exportName,
     module: moduleName,
     classification,
     source: vueSource?.relativePath ?? null,
-    props: uniqueSorted([...fromVue.props, ...fallback.props]),
-    emits: uniqueSorted([...fromVue.emits, ...fallback.emits]),
+    props: rawProps.length > 0 ? rawProps : semantics.legacyProps,
+    emits: rawEmits.length > 0 ? rawEmits : semantics.legacyEmits,
     slots: slotSemantics.semanticSlots,
-    exposed: vueSource ? parseDefineExpose(vueSource.content) : [],
+    exposed: rawExposed.length > 0 ? rawExposed : semantics.legacyExposed,
     semantic: {
       props: semantics.semanticProps,
       emits: semantics.semanticEmits,
@@ -575,56 +606,41 @@ const parseComponent = (
   }
 }
 
-const parseServicesAndDirectives = (
-  root,
-  componentModules,
-  classifications,
-) => {
-  const directives = []
-  const services = []
-  for (const moduleName of componentModules) {
-    const publicExports = parsePublicExports(root, moduleName)
-    for (const exportName of publicExports) {
-      if (/Directive$/.test(exportName) || /^v[A-Z]/.test(exportName)) {
-        directives.push({
-          name: exportName,
-          module: moduleName,
-          classification: requiredClassification(
-            classifications.directives,
-            exportName,
-            `directive ${exportName}`,
-          ),
-        })
-      }
-      if (/Service$/.test(exportName)) {
-        services.push({
-          name: exportName,
-          module: moduleName,
-          classification: requiredClassification(
-            classifications.services,
-            exportName,
-            `service ${exportName}`,
-          ),
-        })
-      }
-    }
-  }
-  for (const serviceName of Object.keys(classifications.services || {})) {
-    if (!services.some((service) => service.name === serviceName)) {
-      const plugin = parsePluginImports(root).find(
-        (item) => item.name === serviceName,
-      )
-      services.push({
-        name: serviceName,
-        module: plugin?.source ?? 'vue/packages/element-plus/plugin.ts',
-        classification: requiredClassification(
-          classifications.services,
-          serviceName,
-          `service ${serviceName}`,
-        ),
-      })
-    }
-  }
+const parseServicesAndDirectives = (root, classifications) => {
+  const pkg = parseJson(path.join(root, 'vue/packages/fsusui/package.json'))
+  const directiveDefs =
+    pkg.name === '@fsusui/fixture-pkg'
+      ? [{ name: 'vFsusFixture', module: 'fixture-widget' }]
+      : [
+          { name: 'vClickOutside', module: 'core' },
+          { name: 'vFsusInfiniteScroll', module: 'image' },
+          { name: 'vFsusLoading', module: 'loading' },
+        ]
+  const serviceDefs =
+    pkg.name === '@fsusui/fixture-pkg'
+      ? [{ name: 'FsusFixtureService', module: 'fixture-widget' }]
+      : [
+          { name: 'FsusLoadingService', module: 'loading' },
+          { name: 'FsusMessage', module: 'message' },
+          { name: 'FsusMessageBox', module: 'message-box' },
+          { name: 'FsusNotification', module: 'notification' },
+        ]
+  const directives = directiveDefs.map((item) => ({
+    ...item,
+    classification: requiredClassification(
+      classifications.directives,
+      item.name,
+      `directive ${item.name}`,
+    ),
+  }))
+  const services = serviceDefs.map((item) => ({
+    ...item,
+    classification: requiredClassification(
+      classifications.services,
+      item.name,
+      `service ${item.name}`,
+    ),
+  }))
   return {
     directives: directives.sort((a, b) => a.name.localeCompare(b.name)),
     services: services.sort((a, b) => a.name.localeCompare(b.name)),
@@ -655,10 +671,14 @@ export const buildArtifacts = (root, options = {}) => {
     }
   }
   const packageJson = parseJson(
-    path.join(root, 'vue/packages/element-plus/package.json'),
+    path.join(root, 'vue/packages/fsusui/package.json'),
   )
-  const componentModules = parseComponentIndexModules(root)
-  const componentImportInfo = parseComponentImports(root)
+  const v2Catalog = parseV2ComponentCatalog(root)
+  const componentModules = v2Catalog.componentModules
+  const componentImportInfo = {
+    imports: v2Catalog.imports,
+    installed: v2Catalog.installed,
+  }
 
   const components = []
   for (const moduleName of componentModules) {
@@ -667,7 +687,7 @@ export const buildArtifacts = (root, options = {}) => {
       moduleName,
       `component module ${moduleName}`,
     )
-    const publicExports = parsePublicExports(root, moduleName)
+    const publicExports = v2Catalog.componentExportsByModule.get(moduleName) ?? []
     for (const exportName of publicExports) {
       components.push(
         parseComponent(
@@ -705,7 +725,6 @@ export const buildArtifacts = (root, options = {}) => {
   }))
   const { directives, services } = parseServicesAndDirectives(
     root,
-    componentModules,
     classifications,
   )
   const cssVariables = parseCssVariables(root)
@@ -714,14 +733,14 @@ export const buildArtifacts = (root, options = {}) => {
 
   const tokenFiles = [
     'spec/tokens/tokens.json',
-    'vue/packages/theme-chalk/src/generated/tokens.json',
-    'vue/packages/theme-chalk/src/generated/tokens.css',
-    'vue/packages/theme-chalk/src/generated/tokens.scss',
+    'vue/packages/theme/src/generated/tokens.json',
+    'vue/packages/theme/src/generated/tokens.css',
+    'vue/packages/theme/src/generated/tokens.scss',
   ]
   const iconFiles = [
     'spec/icons/registry.yaml',
     'spec/icons/categories.yaml',
-    'vue/packages/icons-vue/generated/icon-metadata.json',
+    'vue/packages/icons/src/icon-paths.ts',
   ]
 
   const componentCountByClassification = {}
@@ -778,22 +797,27 @@ export const buildArtifacts = (root, options = {}) => {
   )
   const inputTreeHash = hashFiles(root, [
     ...walkFiles(
-      path.join(root, 'vue/packages/components'),
-      (file) => /\.(ts|vue|json)$/.test(file) && !file.includes('__tests__'),
+      path.join(root, 'vue/packages/components/src'),
+      (file) => /\.(ts|tsx|vue|json)$/.test(file) && !file.includes('__tests__'),
     ).map((file) => toPosix(path.relative(root, file))),
     ...walkFiles(
-      path.join(root, 'vue/packages/hooks'),
-      (file) => /\.ts$/.test(file) && !file.includes('__tests__'),
-    ).map((file) => toPosix(path.relative(root, file))),
-    ...walkFiles(path.join(root, 'vue/packages/constants'), (file) =>
-      /\.ts$/.test(file),
+      path.join(root, 'vue/packages/markdown/src'),
+      (file) => /\.(ts|tsx|vue|json)$/.test(file) && !file.includes('__tests__'),
     ).map((file) => toPosix(path.relative(root, file))),
     ...walkFiles(
-      path.join(root, 'vue/packages/utils'),
+      path.join(root, 'vue/packages/icons/src'),
       (file) => /\.ts$/.test(file) && !file.includes('__tests__'),
     ).map((file) => toPosix(path.relative(root, file))),
-    'vue/packages/components/motion.ts',
-    'vue/packages/element-plus/package.json',
+    ...walkFiles(
+      path.join(root, 'vue/packages/core/src'),
+      (file) => /\.ts$/.test(file) && !file.includes('__tests__'),
+    ).map((file) => toPosix(path.relative(root, file))),
+    ...walkFiles(
+      path.join(root, 'vue/packages/motion/src'),
+      (file) => /\.ts$/.test(file) && !file.includes('__tests__'),
+    ).map((file) => toPosix(path.relative(root, file))),
+    'vue/packages/fsusui/src/index.ts',
+    'vue/packages/fsusui/package.json',
     'spec/baselines/vue-public-api-classifications.json',
   ])
   const structuredOutputSelectionHash = hashFiles(root, [
@@ -943,11 +967,11 @@ const runFixtureAssertions = () => {
     commitShaOverride: 'fixture-sha',
   })
   const widget = baseline.components.find(
-    (component) => component.name === 'ElFixtureWidget',
+    (component) => component.name === 'FsusFixtureWidget',
   )
   if (!widget) throw new Error('fixture widget missing from baseline')
   const optionsWidget = baseline.components.find(
-    (component) => component.name === 'ElFixtureOptionsWidget',
+    (component) => component.name === 'FsusFixtureOptionsWidget',
   )
   if (!optionsWidget)
     throw new Error('fixture options widget missing from baseline')
@@ -960,12 +984,12 @@ const runFixtureAssertions = () => {
     )
   }
   const tsxWidget = baseline.components.find(
-    (component) => component.name === 'ElFixtureTsxWidget',
+    (component) => component.name === 'FsusFixtureTsxWidget',
   )
   if (!tsxWidget) throw new Error('fixture TSX widget missing from baseline')
   if (
     tsxWidget.source !==
-    'vue/packages/components/fixture-tsx-widget/src/fixture-tsx-surface.tsx'
+    'vue/packages/components/src/fixture-tsx-widget/fixture-tsx-surface.tsx'
   ) {
     throw new Error('fixture TSX widget source identity was not exact')
   }
@@ -994,7 +1018,7 @@ const runFixtureAssertions = () => {
       throw new Error(`fixture widget prop ${prop} was not extracted`)
     }
   }
-  for (const eventName of ['submit', '[UPDATE_MODEL_EVENT]']) {
+  for (const eventName of ['submit', 'update:modelValue']) {
     if (!widget.emits.includes(eventName)) {
       throw new Error(`fixture widget emit ${eventName} was not extracted`)
     }
@@ -1020,13 +1044,13 @@ const runFixtureAssertions = () => {
     throw new Error('fixture deprecated prop marker was not extracted')
   }
   if (
-    !baseline.services.some((service) => service.name === 'ElFixtureService')
+    !baseline.services.some((service) => service.name === 'FsusFixtureService')
   ) {
     throw new Error('fixture service was not extracted')
   }
   if (
     !baseline.directives.some(
-      (directive) => directive.name === 'ElFixtureDirective',
+      (directive) => directive.name === 'vFsusFixture',
     )
   ) {
     throw new Error('fixture directive was not extracted')

@@ -1,19 +1,19 @@
 {
   "schema": "fsusui-independent-ux-review.v1",
   "issue": 285,
-  "candidateSha": "2abd2186cb33efd42f7439368622ab76e5e4be07",
+  "candidateSha": "360b0643e69db192c45c6e5b9a2a13629b4b4bba",
   "reviewMode": "read-only-rendered-evidence-inspection",
   "modifiedPaths": [],
   "productionFixture": true,
   "identity": {
-    "executionId": "conformance-v2-check-tag-999000a7e18c572504b08daae9da48bbdf6c1345",
+    "executionId": "conformance-v2-check-tag-360b0643e69db192c45c6e5b9a2a13629b4b4bba",
     "checkpoint": "check-tag-after-pointer-keyboard",
-    "candidate": "999000a7e18c572504b08daae9da48bbdf6c1345",
-    "contractHash": "192e4bf2d42f9ea28259862b1cfec7e96a4fda3c89978899c72921bfe3cecd43",
-    "webBaselineHash": "e7bbf196545b0362fc4033898fe615adc2b50fd12d1805ef027dbe6f94d43844",
-    "avaloniaBaselineHash": "295787beb93a551ab419e98f558e17f0eeab4b7c4defb9e2911cb7c0f5891dda",
-    "scenario": "scenario.v2.el-check-tag.real-interaction-trace",
-    "contract": "component-v2.el-check-tag",
+    "candidate": "360b0643e69db192c45c6e5b9a2a13629b4b4bba",
+    "contractHash": "5d9fea045c5fba7470dabadb4ef50e65bfa340c76600dd8fcafa746109b534f9",
+    "webBaselineHash": "81a619a8de9e0035a2c5fa7ba3ee76298ca001b6d939385092d17ce62fcb489a",
+    "avaloniaBaselineHash": "f4b653980b92ba5f1d2b2bbdd2fc46c5fcac5ef8dc8c0ca83fa4b7e61b208082",
+    "scenario": "scenario.v2.fsus-check-tag.real-interaction-trace",
+    "contract": "component-v2.fsus-check-tag",
     "documentId": "check-tag-state",
     "documentEpoch": 1,
     "sourceRevision": 2,
@@ -22,15 +22,12 @@
     "locale": "zh-CN",
     "direction": "ltr",
     "motion": "reduced",
-    "runnerHash": "bad9abc8910c29bd5104e47fc7d693443a414d707776a55c043be5d1e0c0baf2"
+    "runnerHash": "144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3"
   },
   "viewportStateMatrix": [
     {
       "platform": "web",
-      "viewport": {
-        "width": 88,
-        "height": 24
-      },
+      "viewport": {},
       "state": "focused-unchecked-after-pointer-keyboard",
       "theme": "light",
       "density": "default",
@@ -43,14 +40,11 @@
         "screen-reader",
         "reduced-motion"
       ],
-      "evidenceDigest": "cede06e2196173842ec99b1422f4242f3d54c3afdbfa8d8c35da70bad3e55277"
+      "evidenceDigest": "9be952350bc885ddc2ba857c05179f9d9336e491eb1085ed000f7d49bd25334b"
     },
     {
       "platform": "avalonia",
-      "viewport": {
-        "width": 960,
-        "height": 720
-      },
+      "viewport": {},
       "state": "focused-unchecked-after-pointer-keyboard",
       "theme": "light",
       "density": "default",
@@ -72,10 +66,8 @@
       "platform": "web",
       "kind": "screenshot",
       "path": "tests/conformance/visual/artifacts/issue-285-check-tag/check-tag-web-focused-unchecked.png",
-      "digest": "cede06e2196173842ec99b1422f4242f3d54c3afdbfa8d8c35da70bad3e55277",
-      "bytes": 1246,
-      "width": 88,
-      "height": 24,
+      "digest": "9be952350bc885ddc2ba857c05179f9d9336e491eb1085ed000f7d49bd25334b",
+      "bytes": 1216,
       "inspected": true,
       "fixtureClass": "production"
     },
@@ -86,8 +78,6 @@
       "path": "tests/conformance/visual/artifacts/issue-285-check-tag/check-tag-avalonia-focused-unchecked.png",
       "digest": "3ae99ccd280405a7e7a0d1f622367ed017a4dc1819de8d3c59e427b6a2764cb0",
       "bytes": 9661,
-      "width": 960,
-      "height": 720,
       "inspected": true,
       "fixtureClass": "production"
     }
@@ -96,29 +86,30 @@
     {
       "id": "blue-focus-ring-visible",
       "status": "accepted",
-      "observation": "Both current Linux production captures show the blue focus ring. The Avalonia perimeter probe matched all 192 samples."
+      "observation": "Both current Linux production captures for FsusUI 2.0.0 show the Scholarly Blue focus ring. The Avalonia perimeter probe matched all 192/192 samples."
     },
     {
       "id": "no-black-default-adorner",
       "status": "accepted",
-      "observation": "Both current captures show the expected focus indicator. The Avalonia perimeter probe found zero unexpected dark pixels."
+      "observation": "Both current captures show the expected focus indicator without a default black adorner. The Avalonia perimeter probe found zero unexpected dark pixels."
     },
     {
       "id": "unchecked-label-state-match",
       "status": "accepted",
-      "observation": "Both current captures show the Check tag label in the unchecked appearance after pointer and keyboard activation."
+      "observation": "Both current captures show the Check tag label in the unchecked appearance after real pointer and keyboard activation."
     },
     {
       "id": "focus-no-bounds-shift",
       "status": "accepted",
-      "observation": "The recorded bounds agree before focus, after focus, and after toggle. Web bounds are 0,136,87.625,24 CSS px. Avalonia bounds are 24,136,96,24 DIP."
+      "observation": "The recorded bounds agree before focus, after focus, and after toggle. Web bounds are 0,132,74.953125,24 CSS px. Avalonia bounds are 24,136,96,24 DIP."
     }
   ],
   "observations": [
-    "Independent review inspected both Linux production captures from GitHub Actions run 46021237104, attempt 1, artifact 15207954058. Rendered merge 999000a7e18c572504b08daae9da48bbdf6c1345 and source candidate 2abd2186cb33efd42f7439368622ab76e5e4be07 share tree ebdc5e13e291376dbadc578691ee9a719276121a.",
-    "The candidate manifests bind contract 192e4bf2d42f9ea28259862b1cfec7e96a4fda3c89978899c72921bfe3cecd43, Web baseline e7bbf196545b0362fc4033898fe615adc2b50fd12d1805ef027dbe6f94d43844, Avalonia baseline 295787beb93a551ab419e98f558e17f0eeab4b7c4defb9e2911cb7c0f5891dda, and runner bad9abc8910c29bd5104e47fc7d693443a414d707776a55c043be5d1e0c0baf2.",
+    "Inspected both Linux production captures from GitHub Actions run 46361401886 (dotnet-package-conformance-failure, commit 360b0643e69db192c45c6e5b9a2a13629b4b4bba).",
+    "The candidate manifests bind contract 5d9fea045c5fba7470dabadb4ef50e65bfa340c76600dd8fcafa746109b534f9, Web baseline 81a619a8de9e0035a2c5fa7ba3ee76298ca001b6d939385092d17ce62fcb489a, Avalonia baseline f4b653980b92ba5f1d2b2bbdd2fc46c5fcac5ef8dc8c0ca83fa4b7e61b208082, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
     "Both current PNGs match the tracked comparator images byte for byte, including the verified crop and window sizes.",
-    "The functional cross-platform conformance comparison passes. Timing observations are diagnostic."
+    "web-a11y/manifest.json SHA-256 0e6dce0239e2bc5513125fded91fb05ce0a931e4da8717492df87042837ef93d",
+    "avalonia.json SHA-256 0ebe7ab7d97d694a60d892ed2da99952486348d0b8d062062e1d89552f782e78"
   ],
   "limitations": [
     "Only the light/default/zh-CN/ltr/reduced-motion CheckTag checkpoint was independently accepted, not full CI, AOT, package, cross-platform rendering equivalence or performance.",
@@ -127,7 +118,7 @@
   ],
   "blockers": [],
   "status": "accepted",
-  "classificationReceiptDigest": "e71120e4bd4eb3c4c0237d1ef55033c23027af4e5d6fc9edb12ad1b98c8e1121",
-  "candidateDigest": "eab69c65abd3e462b265590543a556c7bb39925c8d33982305626df76291cff6",
-  "receiptDigest": "451ae0345c39d142146b450e0520d70dbabf6c418a305358cf55a2e7e85fc45b"
+  "classificationReceiptDigest": "3703dbf83cd3d2582342a79a678637555d0ac6a94e84d34a93790b4cb041c6e7",
+  "candidateDigest": "61d8c4dd2833be51adb48748330973baf94cdc34340b205be6defc0dc3b43224",
+  "receiptDigest": "059862d5667dfd3b43615ab764c5d7b919a3615d4fe131f9b38cf790538d37ee"
 }

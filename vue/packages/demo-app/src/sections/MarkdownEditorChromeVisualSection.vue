@@ -10,7 +10,7 @@
       <p class="chrome-visual-meta">
         编辑器 chrome 变体验收样张 · {{ chrome }} / {{ mode }}
       </p>
-      <el-markdown-editor
+      <fsus-markdown-editor
         v-model="docSource"
         :chrome="chrome"
         :default-mode="mode"
@@ -34,7 +34,7 @@
             }}{{ capability.length ? ` · ${capability.join(' / ')}` : '' }}
           </span>
         </template>
-      </el-markdown-editor>
+      </fsus-markdown-editor>
       <section class="chrome-visual-context">
         <h2>变更摘要</h2>
         <p>
@@ -57,7 +57,7 @@ const SHORT_DOCUMENT = [
   '- Live 模式：语法 marker reveal 与 caret/scroll 稳定性达标。',
   '- Avalonia 端：FsusMarkdownEditor 共享同一 source 事务合同。',
   '',
-  '> 兼容 Element Plus 公共 API，主题 token 保持 `--el-*` 优先。',
+  '> FsusUI 2.0 原生 Pure-ESM 公共 API，主题 token 统一使用 `--fsus-*`。',
   '',
 ].join('\n')
 
@@ -153,7 +153,7 @@ const docSource = computed({
 }
 
 .chrome-visual-meta {
-  color: var(--el-text-color-secondary);
+  color: var(--fsus-color-text-quiet);
   font-size: 13px;
 }
 

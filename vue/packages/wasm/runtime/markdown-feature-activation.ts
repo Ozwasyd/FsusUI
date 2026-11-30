@@ -1,4 +1,4 @@
-import type { MermaidRuntime } from '../markdown-heavy-runtime-loaders'
+import type { KatexRuntime, MermaidRuntime } from '../markdown-heavy-runtime-loaders'
 import type {
   FeatureRenderOutput,
   MarkdownFeatureOutputCommitOptions,
@@ -442,12 +442,12 @@ const createFeatureErrorElement = (
   inline = false,
 ) => {
   const element = document.createElement(inline ? 'span' : 'div')
-  element.className = 'el-markdown-renderer__feature-error'
+  element.className = 'fsus-markdown-renderer__feature-error'
   element.setAttribute('role', 'note')
   element.dataset.markdownFeatureError = kind
 
   const message = document.createElement(inline ? 'span' : 'p')
-  message.className = 'el-markdown-renderer__feature-error-message'
+  message.className = 'fsus-markdown-renderer__feature-error-message'
   message.textContent = formatFeatureErrorMessage(kind, error)
   element.append(message)
 
@@ -524,16 +524,42 @@ const resolveDefaultModule = <T>(module: T | { default?: T }) =>
     ? (module as { default: T }).default
     : (module as T)
 
+export interface MarkdownHeavyRuntimeLoadersOverride {
+  readonly loadKatexRuntime?: () => Promise<KatexRuntime>
+  readonly loadMermaidRuntime?: () => Promise<MermaidRuntime>
+  readonly renderCodeHighlightFeature?: (
+    source: string,
+    language: string,
+    context: MarkdownFeatureRenderContext,
+  ) => Promise<FeatureRenderOutput>
+}
+
+let heavyRuntimeLoadersOverride: MarkdownHeavyRuntimeLoadersOverride | null =
+  null
+
+export const setMarkdownHeavyRuntimeLoadersOverride = (
+  override: MarkdownHeavyRuntimeLoadersOverride | null,
+) => {
+  heavyRuntimeLoadersOverride = override
+}
+
 // Loader caches and optional-runtime setup are needed only by heavy features,
 // never by initial Markdown hydration or the synchronous DOM safety pass.
 const loadMermaidRuntime = async () => {
   const globalMermaid = (globalThis as GlobalMermaidRuntime).mermaid
   if (globalMermaid) return resolveDefaultModule<MermaidRuntime>(globalMermaid)
+  if (heavyRuntimeLoadersOverride?.loadMermaidRuntime) {
+    return heavyRuntimeLoadersOverride.loadMermaidRuntime()
+  }
   return (await import('../markdown-heavy-runtime-loaders')).loadMermaidRuntime()
 }
 
-const loadKatexRuntime = async () =>
-  (await import('../markdown-heavy-runtime-loaders')).loadKatexRuntime()
+const loadKatexRuntime = async () => {
+  if (heavyRuntimeLoadersOverride?.loadKatexRuntime) {
+    return heavyRuntimeLoadersOverride.loadKatexRuntime()
+  }
+  return (await import('../markdown-heavy-runtime-loaders')).loadKatexRuntime()
+}
 
 let markdownMermaidRenderId = 0
 
@@ -547,32 +573,32 @@ const resolveMarkdownFeatureThemeTokens = (
       ? window.getComputedStyle(styleRoot)
       : null
   return Object.freeze({
-    background: getComputedToken(style, '--el-bg-color', '#ffffff'),
-    danger: getComputedToken(style, '--el-color-danger', '#f56c6c'),
+    background: getComputedToken(style, '--fsus-color-surface-base', '#ffffff'),
+    danger: getComputedToken(style, '--fsus-color-status-danger', '#d92d20'),
     edgeLabelBackground: getComputedToken(
       style,
-      '--el-bg-color-overlay',
+      '--fsus-color-surface-overlay',
       '#ffffff',
     ),
-    lineColor: getComputedToken(style, '--el-border-color-darker', '#909399'),
-    mainBackground: getComputedToken(style, '--el-fill-color-light', '#f5f7fa'),
-    nodeBorder: getComputedToken(style, '--el-color-primary', '#409eff'),
+    lineColor: getComputedToken(style, '--fsus-color-border-subtle', '#e4e4e7'),
+    mainBackground: getComputedToken(style, '--fsus-color-fill-light', '#fafafa'),
+    nodeBorder: getComputedToken(style, '--fsus-color-action-primary', '#2a599c'),
     primaryBorderColor: getComputedToken(
       style,
-      '--el-color-primary',
-      '#409eff',
+      '--fsus-color-action-primary',
+      '#2a599c',
     ),
-    primaryColor: getComputedToken(style, '--el-fill-color-light', '#f5f7fa'),
+    primaryColor: getComputedToken(style, '--fsus-color-fill-light', '#fafafa'),
     primaryTextColor: getComputedToken(
       style,
-      '--el-text-color-primary',
-      '#303133',
+      '--fsus-color-text-primary',
+      '#0f0f11',
     ),
-    secondaryColor: getComputedToken(style, '--el-fill-color-blank', '#ffffff'),
+    secondaryColor: getComputedToken(style, '--fsus-color-surface-base', '#ffffff'),
     tertiaryColor: getComputedToken(
       style,
-      '--el-fill-color-lighter',
-      '#fafafa',
+      '--fsus-color-fill-lighter',
+      '#fcfcfc',
     ),
   })
 }
@@ -713,12 +739,18 @@ const renderCodeHighlightFeature = async (
   source: string,
   language: string,
   context: MarkdownFeatureRenderContext,
-): Promise<FeatureRenderOutput> =>
-  (await import('../markdown-heavy-runtime-loaders')).renderCodeHighlightFeature(
-    source,
-    language,
-    context,
-  )
+): Promise<FeatureRenderOutput> => {
+  if (heavyRuntimeLoadersOverride?.renderCodeHighlightFeature) {
+    return heavyRuntimeLoadersOverride.renderCodeHighlightFeature(
+      source,
+      language,
+      context,
+    )
+  }
+  return (
+    await import('../markdown-heavy-runtime-loaders')
+  ).renderCodeHighlightFeature(source, language, context)
+}
 
 interface MarkdownFeatureActivationContext
   extends Omit<MarkdownFeatureRenderContext, 'tokens'> {

@@ -8,25 +8,17 @@ This policy defines public-preview npm publishing and complements
 
 ## Package and registry policy
 
-The only current publishable package is:
+The only active publishable npm package in FsusUI 2.0+ is:
 
 ```text
-@ozwasyd/element-plus
+@ozwasyd/fsusui
 ```
 
-It is the compatibility package for the Element Plus-derived workspace. The
-long-term target is:
-
-```text
-@ozwasyd/fsus-ui
-```
-
-Until that name is approved, `@ozwasyd/element-plus` is the only package that
-may be published. It may remain as a compatibility package only with a
-documented compatibility contract and migration path. Internal packages under
-`vue/internal/*` are never public, and packages containing `workspace:`
-dependencies are not publishable. README install instructions must name the
-active package and registry.
+Legacy Element Plus compatibility package `@ozwasyd/element-plus` is retired as
+of 2.0.0 (see [`docs/migration/v1-to-v2.md`](../../migration/v1-to-v2.md)).
+Internal workspace packages under `@fsusui/*` and `vue/internal/*` are never
+public, and packages containing `workspace:` dependencies are not publishable.
+README install instructions must name the active package and registry.
 
 The GitHub Packages npm registry is canonical:
 
@@ -47,7 +39,7 @@ historical material; active tag-triggered publishing runs through
 - Do not commit tokens, `.npmrc` credentials, or auth headers into the
   repository or candidate tarball, and never print token values in CI logs.
 - GitHub Packages requires a GitHub token with `read:packages` when installing
-  or querying `@ozwasyd/element-plus`, even for public packages.
+  or querying `@ozwasyd/fsusui`, even for public packages.
 
 Historical npmjs.com provenance notes are retained in
 `docs/releases/evidence/npm-public-preview/provenance.md`.
