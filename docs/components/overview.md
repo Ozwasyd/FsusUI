@@ -29,8 +29,7 @@ motion behavior is defined by the [theme token](../theme/tokens.md) and
 | --- | --- |
 | [Input](./input.md) | Single-line and multiline text input. |
 | [InputNumber](./input-number.md) | Numeric input with step and precision controls. |
-| [Select](./select.md) | Single- or multi-option selection. |
-| [Select V2](./select-v2.md) | Virtualized selection for large option sets. |
+| [Select](./select.md) | Single- or multi-option selection with automatic `virtualThreshold` virtualization. |
 | [Radio](./radio.md) | Single-choice controls. |
 | [Checkbox](./checkbox.md) | Multiple-choice controls. |
 | [Cascader](./cascader.md) | Hierarchical option selection. |
@@ -49,12 +48,10 @@ motion behavior is defined by the [theme token](../theme/tokens.md) and
 
 | Component | Purpose |
 | --- | --- |
-| [Table](./table.md) | Structured data with sorting, filtering, selection, and trees. |
-| [Table V2](./table-v2.md) | Virtualized tables for large data sets. |
+| [Table](./table.md) | Structured data with sorting, filtering, selection, responsive mode, trees, and automatic `virtualThreshold` virtualization. |
 | [VirtualList](./virtual-list.md) | Virtual scrolling with optional WASM row estimation. |
 | [Pagination](./pagination.md) | Paginate large result sets. |
-| [Tree](./tree.md) | Expandable hierarchical data. |
-| [Tree V2](./tree-v2.md) | Virtualized hierarchical data. |
+| [Tree](./tree.md) | Expandable hierarchical data with automatic `virtualThreshold` virtualization. |
 | [TreeSelect](./tree-select.md) | Select values from a tree. |
 | [Autocomplete](./autocomplete.md) | Text input with suggestions. |
 | [Avatar](./avatar.md) | User or object avatars. |
@@ -65,7 +62,6 @@ motion behavior is defined by the [theme token](../theme/tokens.md) and
 | [Collapse](./collapse.md) | Collapsible content panels. |
 | [Countdown](./countdown.md) | Countdown values. |
 | [Descriptions](./descriptions.md) | Key-value data descriptions. |
-| [Empty](./empty.md) | Empty-state placeholder. |
 | [Image](./image.md) | Lazy loading, placeholders, errors, and preview entry points. |
 | [ImageViewer](./image-viewer.md) | Full-screen image preview, zoom, and navigation. |
 | [InfiniteScroll](./infinite-scroll.md) | Trigger loading at a scroll boundary. |
@@ -119,5 +115,4 @@ motion behavior is defined by the [theme token](../theme/tokens.md) and
 | [PublicShell](./public-shell.md) | Public-page navigation and responsive shell layout. |
 | [Settings Primitives](./settings-primitives.md) | Settings sections, resource lists, and confirmations. |
 | [SiteHeader](./site-header.md) | Site header and primary navigation surface. |
-| [TaskPageHeader](./task-page-header.md) | Canonical heading grammar for task surfaces. |
 | [ConfigProvider](./config-provider.md) | Global locale, size, z-index, theme, and runtime configuration. |

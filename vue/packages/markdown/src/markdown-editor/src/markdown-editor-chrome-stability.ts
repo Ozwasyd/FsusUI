@@ -106,8 +106,10 @@ export const evaluateMarkdownEditorChromeStabilityMutations = (sources: {
 }) => {
   const rootVif = /<section\b[^>]*\bv-if\b/.test(sources.vue)
   const live = resolveMarkdownEditorChromeGeometry('framed', 'live')
-  const previewTag = sources.vue.match(/<el-markdown-renderer[\s\S]{0,280}>/)?.[0] ?? ''
-  const previewRule = sources.scss.match(/e\(preview\)\s*\{[^}]+\}/g) ?? []
+  const previewTag =
+    sources.vue.match(/<(?:FsusMarkdownRenderer|fsus-markdown-renderer)\b[\s\S]{0,280}>/)?.[0] ?? ''
+  const previewRule =
+    sources.scss.match(/(?:&__preview|\.fsus-markdown-editor__preview)\s*\{[^}]+\}/g) ?? []
   const previewCard =
     /\bcard\b/.test(previewTag) ||
     previewRule.some((rule) => /box-shadow:\s+(?!none\b)/.test(rule))

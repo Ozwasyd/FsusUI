@@ -8,9 +8,11 @@ Starting in **2.0.0**, FsusUI drops Element Plus compatibility completely in
 favor of 100% native `Fsus*` components, `<fsus-*>` tags, `.fsus-*` classes,
 `data-*` state attributes, and single-layer `--fsus-*` design tokens.
 
-> FsusUI 2.0 is under active stabilization on the `next` branch. Use documented
-> entry points only; internal workspace packages (`@fsusui/*`), build scripts,
-> and test fixtures are not public API.
+> **2.0.0 Release Scope**: `@ozwasyd/fsusui` (Web/Vue 3.5+) is published as a
+> stable 2.0.0 release. Cross-platform Avalonia/.NET NuGet packages remain in
+> Preview (`docs/releases/policy/nuget.md`). Use documented entry points only;
+> internal workspace packages (`@fsusui/*`), build scripts, and test fixtures are
+> not public API.
 
 ## Architecture Highlights (2.0.0)
 

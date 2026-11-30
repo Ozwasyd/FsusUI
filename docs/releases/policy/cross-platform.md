@@ -13,7 +13,7 @@ shared spec or token semantics.
 | --- | --- |
 | Spec | `spec/` documents and contract files |
 | Token schema version | `spec/tokens/tokens.json` |
-| Web package | npm workflow for `@ozwasyd/element-plus` |
+| Web package | npm workflow for `@ozwasyd/fsusui` |
 | Avalonia packages | NuGet metadata under `dotnet/` |
 | Component contract | `spec/components/` |
 | Contract V2 | `spec/components/contracts/v2/contract-v2.json` |

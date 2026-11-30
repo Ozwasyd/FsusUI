@@ -1,5 +1,45 @@
 # @ozwasyd/fsusui
 
+## 2.0.0
+
+### Major Changes
+
+- **BREAKING**: Permanently retired Element Plus compatibility (`@ozwasyd/element-plus`, `El*`, `.el-*`, `--el-*`, CommonJS `lib/`, and legacy UMD bundles). See [`docs/migration/v1-to-v2.md`](../../docs/migration/v1-to-v2.md) for the complete v1 → v2 migration checklist.
+- **Native Pure-ESM Vue 3.5+ Component System**: Rebuilt `@ozwasyd/fsusui` as a standalone pure-ESM (`ES2022+`) library with 100% native `Fsus*` components, `<fsus-*>` tags, `.fsus-*` classes, `data-*` state attributes, single-layer `@layer fsus.*` canonical `--fsus-*` tokens, and `@floating-ui/dom` as the sole published runtime dependency.
+- **Decoupled Subpaths & Zero-Dep Runtimes**:
+  - `@ozwasyd/fsusui/icons`: Lean inline-SVG icon registry with `FsusIcon`, `registerFsusIcon`, `registerFsusIcons`, and `createFsusIcon`.
+  - `@ozwasyd/fsusui/motion`: Unified zero-dependency motion runtime (WAAPI, damped spring physics, FLIP, scroll reveal, view transitions) without `gsap` or `motion-dom`.
+  - `@ozwasyd/fsusui/markdown` & `@ozwasyd/fsusui/wasm`: Decoupled Markdown rendering/editing and WASM acceleration with `katex`, `mermaid`, and `shiki` isolated as optional `peerDependencies`.
+  - Native `Date` + `Intl.DateTimeFormat` date/time pickers without `dayjs`; built-in `zhCN` / `en` locales + `defineFsusLocale()` via `@ozwasyd/fsusui/locale`.
+- **Component Consolidations**: Unified `FsusTable`, `FsusSelect`, and `FsusTree` with automatic `virtualThreshold` virtualization, plus unified `FsusTooltip`/`FsusPopover`, `FsusEmptyState`, and `FsusPageHeader`.
+- **Release Scope**: `2.0.0` promotes the Web/Vue `@ozwasyd/fsusui` package (`latest` dist-tag) to stable GA; `@ozwasyd/fsusui/wasm` and `@ozwasyd/fsusui/render-pipeline` remain experimental APIs, and Avalonia/.NET NuGet packages remain in Preview.
+
+### Features & Improvements
+
+- **Motion & Overlay Polish (#1165, #1171, #1172)**:
+  - Wired canonical `--fsus-motion-*` enter/leave transitions into `FsusDrawer` (placement-aware slide + scrim fade), `FsusDialog`, `FsusDropdown`, `FsusPopover`, `FsusTooltip`, `FsusSelect`, `FsusAutocomplete`, `FsusCascader`, and all form pickers (`FsusColorPicker`, `FsusDatePicker`, `FsusTimePicker`, `FsusTimeSelect`, `FsusTreeSelect`), with single rotating `.fsus-select__chevron` indicators and `1ms` / `transform: none` collapse under `prefers-reduced-motion: reduce` and `FsusConfigProvider` motion modes (`reduced` / `disabled`).
+  - Added sliding active indicator (`.fsus-tabs__indicator`) and compositor-only pane enter transitions to `FsusTabs`.
+- **Layout, Table & Primitive Ergonomics (#1153, #1158, #1160, #1161, #1167, #1168, #1170)**:
+  - Decomposed `FsusTable` internals into column/row models, state, and rendering (`#1153`), and added narrow-viewport `responsive="auto" | "scroll" | "stack"` support with `@container` stacking, `data-label` cell headers, and keyboard-focusable horizontal scroll regions (`#1161`).
+  - Added orthogonal `tone?: FsusTone` support and isolated variant hover states / anchor underline resets on `FsusButton` and `FsusButtonGroup` (`#1160`).
+  - Shipped complete `--fsus-*` styles for all exported primitives, `FsusRadioButton`, and `FsusCheckboxButton` (`#1158`, `#1170`); added `maxWidth` on `FsusSiteHeader` / `FsusPublicShell` (`#1167`), `borderless` mode on `FsusResourceList`, flex-grow toolbar start, and structured `title`/`description` props on empty-selection primitives (`#1168`).
+- **Application Isolation & Packaging (#1143, #1148, #1151, #1152, #1157)**:
+  - Isolated `createFsusUI()` configuration (`FSUS_CONFIG_KEY`) and `FsusMessage` (`useFsusMessage`, `createFsusMessageService`, `installFsusMessage`, `FSUS_MESSAGE_KEY`) per Vue app instance with `AppContext` propagation and automatic `app.onUnmount()` teardown (`#1151`, `#1152`).
+  - Bundled compiled ESM Markdown renderer/parser workers (`dist/workers/*`), rewrote packaged `import.meta.url` WASM targets (`#1143`, `#1148`), and bridged consumer-bundled optional Markdown loaders (`katex`, `mermaid`, `shiki`) into the isolated rendering frame (`#1157`).
+  - Included `LICENSE` and `NOTICE` in the published npm package tarball alongside `README.md`.
+
+### Bug Fixes
+
+- **Zero `--el-*` GA Closeout**: Replaced residual `--el-*` CSS custom properties in the WASM Mermaid SVG renderer (`markdown_mermaid.cpp`, fixing dark-mode SVG theming) and `FsusMarkdownEditor` live viewport composable (`use-editor-live-viewport.ts`) with canonical `--fsus-*` tokens, updated `markdown-editor-chrome-stability.ts` for native `FsusMarkdownRenderer` / `.fsus-markdown-editor__preview` selectors, removed orphan V1 `_public-shell.scss`, and restored the `governance:motion` adoption fixture.
+- **Tokens & Themes (#1169)**: Re-emitted canonical token aliases inside dark mode, density (`compact` / `spacious`), and motion (`reduced` / `disabled`) selector blocks so subtree overrides inherit accurately.
+- **Forms, Selection & Primitives (#1144–#1146, #1154, #1162, #1163, #1166)**:
+  - Fixed Vue SSR safety for closed Teleports in `FsusSelect`, `FsusCascader`, `FsusDropdown`, and form popups (`#1144`); made `FsusSelect` single-root with initial/SSR slot `<FsusOption>` label extraction (`#1166`).
+  - Wired `FsusFormItem` ARIA linkage (`id`, `aria-labelledby`, `aria-describedby`, `aria-invalid`, Space-to-open) to `FsusSelect` (`#1145`), forwarded native attributes & typed `id` on `FsusInput` (`#1146`, `#1154`), and added unique `FsusTabs` ARIA tab/panel IDs (`#1149`).
+  - Fixed `FsusTag` / `FsusCheckTag` intrinsic width in flex-column/grid layouts (`#1162`), `FsusConversationContextBar` empty-title gap and alignment (`#1163`), and `FsusCopyableDetail` clipboard availability guards with localized `role="status"` announcements (`#1150`).
+- **Overlays & Markdown Editor (#1155, #1156, #1159, #1164)**:
+  - Linked `FsusMessageBox` `role="alertdialog"` to title/body via `aria-labelledby` / `aria-describedby` (`#1155`) and enforced LIFO top-overlay Escape & focus-trap isolation (`#1156`).
+  - Bound `FsusMarkdownEditor` locale to `FsusConfigProvider` (`#1159`), matched toolbar overflow measurement probes to live command button geometry, and shipped complete canonical `--fsus-*` editor sub-element styles (`#1164`).
+
 ## 2.0.0-preview.2
 
 ### Major Changes

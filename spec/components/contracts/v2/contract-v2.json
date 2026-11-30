@@ -10,8 +10,8 @@
   "baselines": {
     "web": {
       "path": "spec/baselines/vue-current.json",
-      "hash": "9953f311d58fd71fca2ed19017f36bd4d2d01fe09c5a056d9f9064f648115876",
-      "packageVersion": "2.0.0-preview.7"
+      "hash": "81a619a8de9e0035a2c5fa7ba3ee76298ca001b6d939385092d17ce62fcb489a",
+      "packageVersion": "2.0.0"
     },
     "avalonia": {
       "path": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",

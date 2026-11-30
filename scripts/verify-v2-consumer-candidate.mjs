@@ -260,16 +260,21 @@ app.mount('#md-app')
   writeFileSync(
     path.join(tempRoot, 'verify-runtime.mjs'),
     `import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createApp, createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 
 const pkgPath = fileURLToPath(import.meta.resolve('@ozwasyd/fsusui/package.json'))
+const pkgDir = path.dirname(pkgPath)
 const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
 assert.equal(pkg.name, '@ozwasyd/fsusui')
 assert.equal(pkg.type, 'module')
 assert.deepEqual(Object.keys(pkg.dependencies ?? {}), ['@floating-ui/dom'])
+for (const rootDoc of ['README.md', 'LICENSE', 'NOTICE']) {
+  assert.ok(existsSync(path.join(pkgDir, rootDoc)), \`Published package missing \${rootDoc}\`)
+}
 
 const main = await import('@ozwasyd/fsusui')
 for (const name of [
@@ -382,7 +387,13 @@ const cssPath = fileURLToPath(import.meta.resolve('@ozwasyd/fsusui/styles/fsus.c
 const css = readFileSync(cssPath, 'utf8')
 assert.ok(css.includes('--fsus-'), 'fsus.css must expose canonical --fsus-* tokens')
 assert.ok(!css.includes('--el-'), 'fsus.css must contain zero --el-* variables')
-console.log('[v2-consumer] runtime ESM + WASM + SSR + policy + CSS contract passed')
+const mdCssPath = fileURLToPath(import.meta.resolve('@ozwasyd/fsusui/styles/markdown.css'))
+const mdCss = readFileSync(mdCssPath, 'utf8')
+assert.ok(!mdCss.includes('--el-'), 'markdown.css must contain zero --el-* variables')
+const mdEntryPath = fileURLToPath(import.meta.resolve('@ozwasyd/fsusui/markdown'))
+const mdEntry = readFileSync(mdEntryPath, 'utf8')
+assert.ok(!mdEntry.includes('--el-'), 'markdown.mjs must contain zero --el-* variables')
+console.log('[v2-consumer] runtime ESM + WASM + SSR + policy + CSS + license/notice contract passed')
 `,
   )
 

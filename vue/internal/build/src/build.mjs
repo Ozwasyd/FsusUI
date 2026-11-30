@@ -266,8 +266,11 @@ async function buildPureEsm() {
     `${JSON.stringify(manifest, null, 2)}\n`,
     'utf8',
   )
-  if (fs.existsSync(path.join(repoRoot, 'README.md'))) {
-    fs.copyFileSync(path.join(repoRoot, 'README.md'), path.join(outRoot, 'README.md'))
+  for (const rootDoc of ['README.md', 'LICENSE', 'NOTICE']) {
+    const srcDoc = path.join(repoRoot, rootDoc)
+    if (fs.existsSync(srcDoc)) {
+      fs.copyFileSync(srcDoc, path.join(outRoot, rootDoc))
+    }
   }
 
   // Emit clean single-copy .d.ts via vue-tsc if tsconfig.dts.json exists

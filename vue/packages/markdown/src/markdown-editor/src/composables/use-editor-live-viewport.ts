@@ -332,11 +332,11 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
       stickyToolbarHeight: toolbarRef.value?.getBoundingClientRect().height,
       safeAreaInsetBottom: cssLength(
         textarea,
-        '--el-markdown-editor-safe-area-inset-bottom',
+        '--fsus-safe-area-inset-bottom',
       ),
       safeAreaInsetTop: cssLength(
         textarea,
-        '--el-markdown-editor-safe-area-inset-top',
+        '--fsus-safe-area-inset-top',
       ),
       sourceAnchorY: sourceAnchorY(textarea, lineHeight),
       reducedMotion: reducedMotionRequested(),
@@ -553,7 +553,7 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
   const editorStyle = computed<Record<string, string> | undefined>(() =>
     visualViewportHeight.value > 0
       ? {
-          '--el-markdown-editor-visual-viewport-height': `${visualViewportHeight.value}px`,
+          '--fsus-markdown-editor-visual-viewport-height': `${visualViewportHeight.value}px`,
         }
       : undefined,
   )

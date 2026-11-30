@@ -14,7 +14,7 @@ operations are summarized here and detailed in the [engineering handoff](../engi
 | Item | Current contract |
 | --- | --- |
 | Registry | GitHub Packages npm registry (`https://npm.pkg.github.com/`) |
-| Package | `@ozwasyd/element-plus` (prepared from `vue/packages/element-plus`) |
+| Package | `@ozwasyd/fsusui` (prepared from `vue/packages/fsusui`) |
 | Trigger | `vX.Y.Z` or `vX.Y.Z-*` tag |
 | `verify:pr-fast` | PR affected typecheck/unit, lint, governance, and package smoke |
 | `verify:full` | Full local quality chain plus `build:demo` |
@@ -91,8 +91,8 @@ Capacity planning clamps `FSUS_CI_CPU_LIMIT`, `FSUS_CI_MEMORY_LIMIT_MB`, and
 `availableParallelism()`. Coverage planning accepts
 `FSUSUI_COVERAGE_KNOWN_SECONDS`; explicit shard/worker requests remain capped.
 
-Package smoke checks `public-shell-critical.css`, `dist/fsus.css`, and
-`el-fsus-theme.css` separately from the consumer first-screen closure.
+Package smoke checks `dist/styles/fsus.css`, `dist/styles/markdown.css`, and
+granular `dist/styles/*.css` separately from the consumer first-screen closure.
 
 See [`docs/engineering-handoff.md`](../engineering-handoff.md) for the local
 commands, cache paths, capacity fixtures, .NET lanes, and coverage merge rules.
@@ -122,7 +122,7 @@ type, package, or visual impact are explicitly marked “changeset not needed”
 Breaking changes use a major changeset beginning with `BREAKING:` and update
 the relevant migration or API-stability page.
 
-Candidate checks must inspect `dist/element-plus/package.json`, `npm pack
+Candidate checks must inspect `dist/fsusui/package.json`, `npm pack
 --dry-run`/`pnpm pack --dry-run` output, and package contents. Reject
 `workspace:` dependencies, private registry URLs, secrets, `.npmrc`, source
 maps, debug WASM, unrewritten `.worker.ts` URLs, or a consumer that fails
@@ -206,7 +206,7 @@ immutable candidate and readiness evidence.
 | Failure | Required response |
 | --- | --- |
 | Quality gate | Do not publish; reproduce the failing gate and rerun `pnpm verify:release`. |
-| Candidate preparation | Inspect `scripts/prepare-npm-package.mjs`, workspace dependency projection, metadata, and `dist/element-plus`. |
+| Candidate preparation | Inspect `scripts/prepare-npm-package.mjs`, workspace dependency projection, metadata, and `dist/fsusui`. |
 | Published manifest error | Do not mutate the published package; ship a new patch and document the replacement. |
 
 ## 7. Maintainer boundary

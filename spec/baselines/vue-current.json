@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
   "source": {
-    "commitSha": "dfbecc31626b204d7f5dff52f94afe75c7180a34",
+    "commitSha": "1908e419361e682189a38adf1fd6fe910e78a30c",
     "packageName": "@ozwasyd/fsusui",
-    "packageVersion": "2.0.0-preview.7",
+    "packageVersion": "2.0.0",
     "tokenHash": "cf8616635feef2f6e2f7c28bc97284daa49b6e501bdd1d42f2233da3561dd87c",
     "iconHash": "bec3e857ccc2a9bea03119d1d841f251dd21befd858577acb36715eb8d0ebf10",
     "toolVersion": "avalonia-vue-public-api-baseline@1.4.0+vue-semantic-baseline@1.4.0",
-    "inputTreeHash": "d3978c9f84e35771f0cedc2c8e6f63a8634de2c61a0004f58b52727cfafb9e3d",
+    "inputTreeHash": "1a4a9ce9c0933ad8352bd653d428ec246261675d7f3b7aefdda8eab0cf8f9e70",
     "compilerOptionsHash": "393ec83d1c8008acc01219c012f8fc4ae5334bc747ce3d33ca85efbe25323328",
     "dependencyVersionHash": "79ca1004d5204ee4ddc2de6b1d63f0946d36a42283d113ce8ad01ac4adaa7d27",
     "structuredOutputSelectionHash": "e05c18ef90e2aef167e0ecfbd021f172f1ba6e9851bc11981badd77b21df41bc",
     "contractSchemaVersion": "2.0.0",
-    "outputHash": "80f2fa2a3ecb7dc3313126bb5f6dfc877fac6c3a735161f384ab259ccd6d70a7"
+    "outputHash": "dc0eff5bb902318ad108e140b57be5b6debf1617c780e24b3f2ca1748cd08b4c"
   },
   "summary": {
     "componentModules": 59,
@@ -21,7 +21,7 @@
     "directives": 3,
     "services": 4,
     "plugins": 2,
-    "cssVariables": 224,
+    "cssVariables": 221,
     "deprecatedApis": 1,
     "componentCountByClassification": {
       "portable": 79,
@@ -22970,11 +22970,6 @@
       "classification": "portable"
     },
     {
-      "name": "--fsus-bottom-tab-height",
-      "files": ["vue/packages/theme/src/mixins/_public-shell.scss"],
-      "classification": "portable"
-    },
-    {
       "name": "--fsus-brush-surface-base",
       "files": ["vue/packages/theme/src/generated/tokens.css"],
       "classification": "portable"
@@ -24000,7 +23995,6 @@
         "vue/packages/theme/src/components/data-nav.scss",
         "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/components/overlays.scss",
-        "vue/packages/theme/src/mixins/_public-shell.scss",
         "vue/packages/theme/src/tokens.scss"
       ],
       "classification": "portable"
@@ -24036,16 +24030,6 @@
       "classification": "portable"
     },
     {
-      "name": "--fsus-public-shell-action-height",
-      "files": ["vue/packages/theme/src/mixins/_public-shell.scss"],
-      "classification": "portable"
-    },
-    {
-      "name": "--fsus-public-shell-mobile-action-height",
-      "files": ["vue/packages/theme/src/mixins/_public-shell.scss"],
-      "classification": "portable"
-    },
-    {
       "name": "--fsus-radius-active-panel",
       "files": ["vue/packages/theme/src/base.scss"],
       "classification": "portable"
@@ -24059,8 +24043,7 @@
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/generated/tokens.scss",
-        "vue/packages/theme/src/markdown.scss",
-        "vue/packages/theme/src/mixins/_public-shell.scss"
+        "vue/packages/theme/src/markdown.scss"
       ],
       "classification": "portable"
     },
@@ -24150,8 +24133,7 @@
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/generated/tokens.scss",
-        "vue/packages/theme/src/markdown.scss",
-        "vue/packages/theme/src/mixins/_public-shell.scss"
+        "vue/packages/theme/src/markdown.scss"
       ],
       "classification": "portable"
     },
@@ -24228,8 +24210,7 @@
       "name": "--fsus-scholarly-blue",
       "files": [
         "vue/packages/theme/src/generated/tokens.css",
-        "vue/packages/theme/src/generated/tokens.scss",
-        "vue/packages/theme/src/mixins/_public-shell.scss"
+        "vue/packages/theme/src/generated/tokens.scss"
       ],
       "classification": "portable"
     },
@@ -24249,8 +24230,7 @@
         "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
-        "vue/packages/theme/src/markdown.scss",
-        "vue/packages/theme/src/mixins/_public-shell.scss"
+        "vue/packages/theme/src/markdown.scss"
       ],
       "classification": "portable"
     },
@@ -24310,8 +24290,7 @@
         "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
-        "vue/packages/theme/src/markdown.scss",
-        "vue/packages/theme/src/mixins/_public-shell.scss"
+        "vue/packages/theme/src/markdown.scss"
       ],
       "classification": "portable"
     },
@@ -24323,8 +24302,7 @@
         "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
-        "vue/packages/theme/src/markdown.scss",
-        "vue/packages/theme/src/mixins/_public-shell.scss"
+        "vue/packages/theme/src/markdown.scss"
       ],
       "classification": "portable"
     },
@@ -24336,8 +24314,7 @@
         "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
-        "vue/packages/theme/src/markdown.scss",
-        "vue/packages/theme/src/mixins/_public-shell.scss"
+        "vue/packages/theme/src/markdown.scss"
       ],
       "classification": "portable"
     },
@@ -24349,8 +24326,7 @@
         "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
-        "vue/packages/theme/src/markdown.scss",
-        "vue/packages/theme/src/mixins/_public-shell.scss"
+        "vue/packages/theme/src/markdown.scss"
       ],
       "classification": "portable"
     },
@@ -24374,8 +24350,7 @@
         "vue/packages/theme/src/components/forms.scss",
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
-        "vue/packages/theme/src/markdown.scss",
-        "vue/packages/theme/src/mixins/_public-shell.scss"
+        "vue/packages/theme/src/markdown.scss"
       ],
       "classification": "portable"
     },
@@ -24496,7 +24471,6 @@
         "vue/packages/theme/src/components/overlays.scss",
         "vue/packages/theme/src/generated/tokens.css",
         "vue/packages/theme/src/generated/tokens.scss",
-        "vue/packages/theme/src/mixins/_public-shell.scss",
         "vue/packages/theme/src/tokens.scss"
       ],
       "classification": "portable"
