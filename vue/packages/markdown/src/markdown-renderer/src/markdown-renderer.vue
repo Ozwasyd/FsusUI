@@ -291,6 +291,18 @@ let heavyLifecycleProjectionNodeIds: Partial<
 > = {}
 let heavyProjectionTrackerPromise: Promise<MarkdownHeavyFeatureProjectionTracker> | null =
   null
+type HeavyFeatureIdentityResolverFn = (input: {
+  readonly element: HTMLElement
+  readonly kind: MarkdownHeavyFeatureKind
+  readonly theme: 'dark' | 'light'
+  readonly tokens: Readonly<MarkdownFeatureThemeTokens>
+}) => MarkdownHeavyFeatureIdentity | null
+let cachedHeavyIdentityResolver: {
+  result: MarkdownSafeRenderResult
+  promise: Promise<HeavyFeatureIdentityResolverFn>
+} | null = null
+let cachedIsolatedRenderFactoryPromise: Promise<MarkdownHeavyFeatureIsolatedRenderFactory> | null =
+  null
 
 const loadHeavyProjectionTracker = () =>
   (heavyProjectionTrackerPromise ??=
@@ -410,13 +422,18 @@ const recordCommitDuration = (startedAt: number) => {
   )
 }
 
+const OVERFLOW_SCROLL_RE = /(?:auto|scroll|overlay)/
+
 const findScrollContainer = (element: HTMLElement | null) => {
   let current = element
 
   while (current) {
+    const inlineOverflowY = current.style.overflowY
+    if (inlineOverflowY && OVERFLOW_SCROLL_RE.test(inlineOverflowY)) {
+      return current
+    }
     const style = window.getComputedStyle(current)
-    const scrollableY = /(auto|scroll|overlay)/.test(style.overflowY)
-    if (scrollableY) {
+    if (OVERFLOW_SCROLL_RE.test(style.overflowY)) {
       return current
     }
     current = current.parentElement
@@ -572,6 +589,7 @@ const setChunkUnitTemplateRef = (
   const element = target instanceof Element ? target : null
   virtualWindow.setUnitRef(key, element)
   const previous = chunkActivationElements.get(key)
+  if (previous === element && element instanceof HTMLElement) return
   if (previous && previous !== element) {
     activationObserver?.unobserve(previous)
     heavyLifecycle.unmountRoot(previous)
@@ -664,16 +682,47 @@ const isFiniteNonNegative = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
 
 // Wasm emits UTF-8 byte offsets; JS string.length is UTF-16 code units.
-const utf8ByteLength = (value: string) =>
-  new TextEncoder().encode(value).byteLength
+const utf8ByteLength = (value: string) => {
+  let bytes = 0
+  const len = value.length
+  for (let i = 0; i < len; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 0x80) {
+      bytes += 1
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < len &&
+      value.charCodeAt(i + 1) >= 0xdc00 &&
+      value.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      bytes += 4
+      i += 1
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
 const unboundBaseUrl = (value: string | null | undefined) => value || null
 
 const deepSealBrokerValue = <T,>(value: T): T => {
   if (typeof value !== 'object' || value === null || Object.isFrozen(value)) {
     return value
   }
-  for (const nested of Object.values(value)) {
-    deepSealBrokerValue(nested)
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      deepSealBrokerValue(value[i])
+    }
+  } else {
+    const record = value as Record<string, unknown>
+    for (const key in record) {
+      if (Object.prototype.hasOwnProperty.call(record, key)) {
+        deepSealBrokerValue(record[key])
+      }
+    }
   }
   return Object.freeze(value)
 }
@@ -881,6 +930,7 @@ const resetFeatureActivation = () => {
   activationObserver?.disconnect()
   activationObserver = null
   activeChunkResult = null
+  cachedHeavyIdentityResolver = null
   activationDurationMs = 0
   rootEl.value?.removeAttribute('data-fsus-markdown-activation-ms')
   activatedChunkKeys.clear()
@@ -896,7 +946,7 @@ const resetFeatureActivation = () => {
 
 const createHeavyFeatureIdentityResolver = async (
   result: MarkdownSafeRenderResult,
-) => {
+): Promise<HeavyFeatureIdentityResolverFn> => {
   const documentKey = heavyDocumentContext?.documentKey() ?? localDocumentKey
   const documentEpoch = heavyDocumentContext?.documentEpoch() ?? 0
   const revision =
@@ -915,6 +965,24 @@ const createHeavyFeatureIdentityResolver = async (
     'chunks' in result && Array.isArray(result.chunks)
       ? (result.chunks as readonly MarkdownRenderChunk[])
       : []
+  const chunkCount = resultChunks.length
+  const unitIndexByKey = new Map<string, number>()
+  const prefixCode = new Int32Array(chunkCount)
+  const prefixLatex = new Int32Array(chunkCount)
+  const prefixMermaid = new Int32Array(chunkCount)
+  let codeCount = 0
+  let latexCount = 0
+  let mermaidCount = 0
+  for (let i = 0; i < chunkCount; i += 1) {
+    const chunk = resultChunks[i]!
+    unitIndexByKey.set(chunk.key, i)
+    prefixCode[i] = codeCount
+    prefixLatex[i] = latexCount
+    prefixMermaid[i] = mermaidCount
+    if (chunk.kind === 'code') codeCount += 1
+    else if (chunk.kind === 'latex') latexCount += 1
+    else if (chunk.kind === 'mermaid') mermaidCount += 1
+  }
   const nodeIds = projection?.nodeIds
   heavyLifecycleProjectionNodeIds = nodeIds ?? {}
   const cursors: Record<MarkdownHeavyFeatureKind, number> = {
@@ -932,17 +1000,19 @@ const createHeavyFeatureIdentityResolver = async (
     const unitKey = input.element.closest<HTMLElement>(
       '[data-fsus-render-unit-key]',
     )?.dataset.fsusRenderUnitKey
-    const unitIndex = unitKey
-      ? resultChunks.findIndex((chunk) => chunk.key === unitKey)
-      : -1
-    const chunkKind = input.kind === 'code-highlight' ? 'code' : input.kind
-    const index =
-      unitIndex >= 0
-        ? resultChunks
-            .slice(0, unitIndex)
-            .filter((chunk) => chunk.kind === chunkKind).length
-        : cursors[input.kind]
-    if (unitIndex < 0) cursors[input.kind] += 1
+    const unitIndex = unitKey !== undefined ? (unitIndexByKey.get(unitKey) ?? -1) : -1
+    let index: number
+    if (unitIndex >= 0) {
+      index =
+        input.kind === 'code-highlight'
+          ? prefixCode[unitIndex]!
+          : input.kind === 'latex'
+            ? prefixLatex[unitIndex]!
+            : prefixMermaid[unitIndex]!
+    } else {
+      index = cursors[input.kind]
+      cursors[input.kind] += 1
+    }
     const nodeId = nodeIds?.[input.kind]?.[index]
     if (!nodeId) return null
     const config =
@@ -988,35 +1058,45 @@ const createHeavyFeatureIdentityResolver = async (
   }
 }
 
+const getHeavyFeatureIdentityResolver = (result: MarkdownSafeRenderResult) => {
+  if (cachedHeavyIdentityResolver?.result === result) {
+    return cachedHeavyIdentityResolver.promise
+  }
+  const promise = createHeavyFeatureIdentityResolver(result)
+  cachedHeavyIdentityResolver = { result, promise }
+  return promise
+}
+
 const createHeavyFeatureIsolatedRenderFactory =
-  async (): Promise<MarkdownHeavyFeatureIsolatedRenderFactory> => {
-    const [
-      { createLazyMarkdownHeavyFeatureIsolatedRender },
-      { scheduleMarkdownHeavyFeatureFrameContinue },
-    ] = await Promise.all([
+  (): Promise<MarkdownHeavyFeatureIsolatedRenderFactory> =>
+    (cachedIsolatedRenderFactoryPromise ??= Promise.all([
       import('@fsusui/wasm/markdown-heavy-feature-isolated-lazy'),
       import('@fsusui/wasm/markdown-heavy-feature-frame-scheduler'),
-    ])
-    return <T,>(
-      request: Parameters<MarkdownHeavyFeatureIsolatedRenderFactory>[0],
-    ) => {
-      const handle = createLazyMarkdownHeavyFeatureIsolatedRender(
-        request,
-        props.trustedScriptUrlFactory,
-        (key, run, drop) =>
-          scheduleMarkdownHeavyFeatureFrameContinue(
-            frameScheduler,
-            key,
-            run,
-            drop,
-          ),
-      )
-      return Object.freeze({
-        ...handle,
-        promise: handle.promise as Promise<T>,
-      })
-    }
-  }
+    ]).then(
+      ([
+        { createLazyMarkdownHeavyFeatureIsolatedRender },
+        { scheduleMarkdownHeavyFeatureFrameContinue },
+      ]) =>
+        <T,>(
+          request: Parameters<MarkdownHeavyFeatureIsolatedRenderFactory>[0],
+        ) => {
+          const handle = createLazyMarkdownHeavyFeatureIsolatedRender(
+            request,
+            props.trustedScriptUrlFactory,
+            (key, run, drop) =>
+              scheduleMarkdownHeavyFeatureFrameContinue(
+                frameScheduler,
+                key,
+                run,
+                drop,
+              ),
+          )
+          return Object.freeze({
+            ...handle,
+            promise: handle.promise as Promise<T>,
+          })
+        },
+    ))
 
 const activateRenderedFeatures = async (
   result: MarkdownSafeRenderResult,
@@ -1033,7 +1113,7 @@ const activateRenderedFeatures = async (
   // Theme changes must invalidate pending imports and activation too.
   setHeavyFeatureThemeListener(heavyFeaturesEnabled)
   const resolveHeavyFeatureIdentity = heavyFeaturesEnabled
-    ? await createHeavyFeatureIdentityResolver(result)
+    ? await getHeavyFeatureIdentityResolver(result)
     : () => null
   if (signal?.aborted) return
   const isolatedRenderFactory = heavyFeaturesEnabled
@@ -1328,6 +1408,7 @@ onBeforeUnmount(() => {
   activationObserver?.disconnect()
   activationObserver = null
   activeChunkResult = null
+  cachedHeavyIdentityResolver = null
   activatedChunkKeys.clear()
   chunkActivationElements.clear()
   currentTaskId += 1

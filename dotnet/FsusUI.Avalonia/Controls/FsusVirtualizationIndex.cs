@@ -1,3 +1,6 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+
 namespace FsusUI.Avalonia.Controls;
 
 internal sealed class FsusVariableSizeIndex
@@ -20,7 +23,16 @@ internal sealed class FsusVariableSizeIndex
 
     count = itemCount;
     estimatedSize = estimate;
-    tree = new double[count + 1];
+    var required = count + 1;
+    if (tree.Length < required)
+    {
+      tree = new double[required];
+    }
+    else
+    {
+      Array.Clear(tree, 0, required);
+    }
+
     foreach (var (index, size) in measurements)
     {
       if (index >= 0 && index < count)
@@ -45,9 +57,10 @@ internal sealed class FsusVariableSizeIndex
     var bounded = Math.Clamp(exclusiveIndex, 0, count);
     var deviation = 0d;
     var steps = 0;
+    var localTree = tree;
     for (var cursor = bounded; cursor > 0; cursor -= cursor & -cursor)
     {
-      deviation += tree[cursor];
+      deviation += localTree[cursor];
       steps++;
     }
 
@@ -66,15 +79,18 @@ internal sealed class FsusVariableSizeIndex
     var target = Math.Max(0d, offset);
     var index = 0;
     var deviation = 0d;
-    var bit = HighestPowerOfTwoAtMost(count);
+    var bit = 1 << BitOperations.Log2((uint)count);
     var steps = 0;
+    var localTree = tree;
+    var est = estimatedSize;
+    var localCount = count;
     while (bit != 0)
     {
       var candidate = index + bit;
-      if (candidate <= count)
+      if (candidate <= localCount)
       {
-        var candidateDeviation = deviation + tree[candidate];
-        var candidateSize = candidate * estimatedSize + candidateDeviation;
+        var candidateDeviation = deviation + localTree[candidate];
+        var candidateSize = candidate * est + candidateDeviation;
         if (candidateSize <= target)
         {
           index = candidate;
@@ -87,27 +103,19 @@ internal sealed class FsusVariableSizeIndex
     }
 
     LastLookupSteps = steps;
-    return Math.Clamp(index, 0, count - 1);
+    return Math.Clamp(index, 0, localCount - 1);
   }
 
   public double TotalSize => PrefixSize(count);
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   private void Add(int index, double delta)
   {
-    for (var cursor = index + 1; cursor <= count; cursor += cursor & -cursor)
+    var localTree = tree;
+    var localCount = count;
+    for (var cursor = index + 1; cursor <= localCount; cursor += cursor & -cursor)
     {
-      tree[cursor] += delta;
+      localTree[cursor] += delta;
     }
-  }
-
-  private static int HighestPowerOfTwoAtMost(int value)
-  {
-    var result = 1;
-    while (result <= value / 2)
-    {
-      result <<= 1;
-    }
-
-    return result;
   }
 }

@@ -76,13 +76,22 @@ const rangesOverlap = (
   right: { readonly start: number; readonly end: number },
 ) => left.start < right.end && right.start < left.end
 
-const matchRegexAt = (source: string, start: number, end: number, pattern: string) => {
-  let regex: RegExp
+const REPLACE_TOKEN_RE = /\$(\$|&|`|'|<([^>]+)>|(\d{1,3}))/g
+
+const compileStickyRegex = (pattern: string): RegExp | null => {
   try {
-    regex = new RegExp(pattern, 'gmu')
+    return new RegExp(pattern, 'myu')
   } catch {
     return null
   }
+}
+
+const matchCompiledRegexAt = (
+  source: string,
+  start: number,
+  end: number,
+  regex: RegExp,
+) => {
   regex.lastIndex = start
   const match = regex.exec(source)
   if (!match || match.index !== start || match.index + match[0].length !== end) {
@@ -91,69 +100,148 @@ const matchRegexAt = (source: string, start: number, end: number, pattern: strin
   return match
 }
 
-const sliceMatchesQuery = (
-  source: string,
-  range: { readonly start: number; readonly end: number },
-  query: MarkdownSearchQuery,
-) => {
-  const slice = source.slice(range.start, range.end)
-  if (query.mode === 'regex') {
-    return matchRegexAt(source, range.start, range.end, query.text) !== null
+const isAsciiStr = (value: string): boolean => {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) > 0x7f) return false
   }
-  if (query.mode === 'plain-case') return slice === query.text
-  return slice.toLocaleLowerCase('en-US') === query.text.toLocaleLowerCase('en-US')
+  return true
 }
 
-const expandRegexReplacement = (source: string, match: RegExpExecArray, replacement: string) =>
-  replacement.replace(/\$(\$|&|`|'|<([^>]+)>|(\d{1,3}))/g, (whole, token: string, name?: string, digits?: string) => {
-    if (token === '$') return '$'
-    if (token === '&') return match[0] ?? ''
-    if (token === '`') return source.slice(0, match.index)
-    if (token === "'") return source.slice(match.index + (match[0]?.length ?? 0))
-    if (typeof name === 'string' && name.length > 0) {
-      if (match.groups && Object.prototype.hasOwnProperty.call(match.groups, name)) {
-        return match.groups[name] ?? ''
-      }
-      return whole
-    }
-    if (digits) {
-      const index = Number(digits)
-      if (index > 0 && index < match.length && match[index] != null) return match[index]!
-      if (digits.length === 2) {
-        const first = Number(digits[0])
-        if (first > 0 && first < match.length && match[first] != null) {
-          return `${match[first]}${digits[1]}`
-        }
-      }
-      return whole
-    }
-    return whole
-  })
-
-const replacementFor = (
+const asciiEqualsIgnoreCaseAt = (
   source: string,
-  range: { readonly start: number; readonly end: number },
-  replacement: string,
-  query: MarkdownSearchQuery,
-) => {
-  if (query.mode !== 'regex') return replacement
-  const match = matchRegexAt(source, range.start, range.end, query.text)
-  if (!match) return null
-  return expandRegexReplacement(source, match, replacement)
+  start: number,
+  lowerAscii: string,
+): boolean => {
+  const len = lowerAscii.length
+  for (let i = 0; i < len; i += 1) {
+    let code = source.charCodeAt(start + i)
+    if (code >= 65 && code <= 90) code += 32
+    if (code !== lowerAscii.charCodeAt(i)) return false
+  }
+  return true
 }
 
-const resolveInsert = (
-  document: MarkdownReplaceDocument,
+const expandRegexReplacement = (
+  source: string,
+  match: RegExpExecArray,
+  replacement: string,
+) => {
+  if (!replacement.includes('$')) return replacement
+  return replacement.replace(
+    REPLACE_TOKEN_RE,
+    (whole, token: string, name?: string, digits?: string) => {
+      if (token === '$') return '$'
+      if (token === '&') return match[0] ?? ''
+      if (token === '`') return source.slice(0, match.index)
+      if (token === "'") return source.slice(match.index + (match[0]?.length ?? 0))
+      if (typeof name === 'string' && name.length > 0) {
+        if (
+          match.groups &&
+          Object.prototype.hasOwnProperty.call(match.groups, name)
+        ) {
+          return match.groups[name] ?? ''
+        }
+        return whole
+      }
+      if (digits) {
+        const index = Number(digits)
+        if (index > 0 && index < match.length && match[index] != null)
+          return match[index]!
+        if (digits.length === 2) {
+          const first = Number(digits[0])
+          if (first > 0 && first < match.length && match[first] != null) {
+            return `${match[first]}${digits[1]}`
+          }
+        }
+        return whole
+      }
+      return whole
+    },
+  )
+}
+
+interface PreparedQueryMatcher {
+  readonly mode: MarkdownSearchQuery['mode']
+  readonly text: string
+  readonly lowerText: string
+  readonly asciiLower: boolean
+  readonly regex: RegExp | null
+}
+
+const prepareQueryMatcher = (query: MarkdownSearchQuery): PreparedQueryMatcher => {
+  if (query.mode === 'regex') {
+    return {
+      mode: 'regex',
+      text: query.text,
+      lowerText: '',
+      asciiLower: false,
+      regex: compileStickyRegex(query.text),
+    }
+  }
+  if (query.mode === 'plain-case') {
+    return {
+      mode: 'plain-case',
+      text: query.text,
+      lowerText: '',
+      asciiLower: false,
+      regex: null,
+    }
+  }
+  const lowerText = query.text.toLocaleLowerCase('en-US')
+  return {
+    mode: query.mode,
+    text: query.text,
+    lowerText,
+    asciiLower: isAsciiStr(lowerText),
+    regex: null,
+  }
+}
+
+let lastResolvedInsert = ''
+
+const resolveInsertPrepared = (
+  source: string,
+  identity: ReturnType<typeof identityOf>,
+  matcher: PreparedQueryMatcher,
   match: MarkdownSearchMatch,
   replacement: string,
-): MarkdownReplaceRejection | { readonly insert: string } => {
-  if (!isMarkdownSearchMatchCurrent(match, identityOf(document))) return 'stale'
-  if (match.range.start === match.range.end) return 'zero-length'
-  if (match.range.start < 0 || match.range.end > document.source.length) return 'stale'
-  if (!sliceMatchesQuery(document.source, match.range, document.query)) return 'stale'
-  const insert = replacementFor(document.source, match.range, replacement, document.query)
-  if (insert === null) return 'stale'
-  return { insert }
+): MarkdownReplaceRejection | null => {
+  if (!isMarkdownSearchMatchCurrent(match, identity)) return 'stale'
+  const { start, end } = match.range
+  if (start === end) return 'zero-length'
+  if (start < 0 || end > source.length) return 'stale'
+  if (matcher.mode === 'regex') {
+    if (!matcher.regex) return 'stale'
+    const execMatch = matchCompiledRegexAt(source, start, end, matcher.regex)
+    if (!execMatch) return 'stale'
+    lastResolvedInsert = expandRegexReplacement(source, execMatch, replacement)
+    return null
+  }
+  if (matcher.mode === 'plain-case') {
+    if (
+      end - start !== matcher.text.length ||
+      !source.startsWith(matcher.text, start)
+    ) {
+      return 'stale'
+    }
+    lastResolvedInsert = replacement
+    return null
+  }
+  if (matcher.asciiLower) {
+    if (
+      end - start !== matcher.lowerText.length ||
+      !asciiEqualsIgnoreCaseAt(source, start, matcher.lowerText)
+    ) {
+      return 'stale'
+    }
+    lastResolvedInsert = replacement
+    return null
+  }
+  if (source.slice(start, end).toLocaleLowerCase('en-US') !== matcher.lowerText) {
+    return 'stale'
+  }
+  lastResolvedInsert = replacement
+  return null
 }
 
 const remapRanges = (
@@ -164,9 +252,11 @@ const remapRanges = (
 ) => {
   const delta = insertLength - (to - from)
   const remaining: { start: number; end: number }[] = []
-  for (const range of ranges) {
-    if (range.end <= from) remaining.push({ start: range.start, end: range.end })
-    else if (range.start >= to) {
+  for (let i = 0; i < ranges.length; i += 1) {
+    const range = ranges[i]!
+    if (range.end <= from) {
+      remaining.push({ start: range.start, end: range.end })
+    } else if (range.start >= to) {
       remaining.push({ start: range.start + delta, end: range.end + delta })
     }
   }
@@ -175,13 +265,17 @@ const remapRanges = (
 
 const freezePlan = (plan: MarkdownReplacePlan): MarkdownReplacePlan =>
   Object.freeze({
-    changes: Object.freeze(plan.changes.map((change) => Object.freeze({ ...change }))),
+    changes: Object.freeze(plan.changes),
     history: 'separate',
     origin: 'command',
     selection: Object.freeze({ ...plan.selection }),
     focusReturn: 'editor',
     currentIndex: plan.currentIndex,
-    remainingRanges: Object.freeze(plan.remainingRanges.map((range) => Object.freeze({ ...range }))),
+    remainingRanges: Object.freeze(
+      plan.remainingRanges.map((range) =>
+        Object.isFrozen(range) ? range : Object.freeze({ ...range }),
+      ),
+    ),
   })
 
 export const planMarkdownReplaceCurrent = (
@@ -191,12 +285,21 @@ export const planMarkdownReplaceCurrent = (
 ): MarkdownReplaceResult => {
   const blocked = gate(document)
   if (blocked) return reject(blocked)
-  const resolved = resolveInsert(document, match, replacement)
-  if (typeof resolved === 'string') return reject(resolved)
-  const insert = resolved.insert
+  const matcher = prepareQueryMatcher(document.query)
+  const rejection = resolveInsertPrepared(
+    document.source,
+    identityOf(document),
+    matcher,
+    match,
+    replacement,
+  )
+  if (rejection !== null) return reject(rejection)
+  const insert = lastResolvedInsert
   const selectionStart = match.range.start + insert.length
   return freezePlan({
-    changes: [{ from: match.range.start, to: match.range.end, insert }],
+    changes: [
+      Object.freeze({ from: match.range.start, to: match.range.end, insert }),
+    ],
     history: 'separate',
     origin: 'command',
     selection: { start: selectionStart, end: selectionStart, direction: 'none' },
@@ -217,14 +320,24 @@ export const planMarkdownReplaceCurrentInSet = (
   const planned = planMarkdownReplaceCurrent(document, current, replacement)
   if (!isMarkdownReplacePlan(planned)) return planned
   const change = planned.changes[0]!
-  const survivors = matches.filter((_, index) => index !== currentIndex)
+  const survivorRanges: { readonly start: number; readonly end: number }[] = []
+  for (let i = 0; i < matches.length; i += 1) {
+    if (i !== currentIndex) survivorRanges.push(matches[i]!.range)
+  }
   const remaining = remapRanges(
-    survivors.map((match) => match.range),
+    survivorRanges,
     change.from,
     change.to,
     change.insert.length,
   )
-  const nextIndex = remaining.findIndex((range) => range.start >= change.from + change.insert.length)
+  const targetOffset = change.from + change.insert.length
+  let nextIndex = -1
+  for (let i = 0; i < remaining.length; i += 1) {
+    if (remaining[i]!.start >= targetOffset) {
+      nextIndex = i
+      break
+    }
+  }
   return freezePlan({
     ...planned,
     currentIndex: remaining.length === 0 ? null : nextIndex === -1 ? 0 : nextIndex,
@@ -239,25 +352,50 @@ export const planMarkdownReplaceAll = (
 ): MarkdownReplaceResult => {
   const blocked = gate(document)
   if (blocked) return reject(blocked)
-  if (matches.length === 0) return reject('empty')
-  const ordered = [...matches].sort((left, right) => left.range.start - right.range.start)
-  for (let index = 1; index < ordered.length; index += 1) {
+  const count = matches.length
+  if (count === 0) return reject('empty')
+
+  let sorted = true
+  for (let i = 1; i < count; i += 1) {
+    if (matches[i - 1]!.range.start > matches[i]!.range.start) {
+      sorted = false
+      break
+    }
+  }
+  const ordered = sorted
+    ? matches
+    : [...matches].sort((left, right) => left.range.start - right.range.start)
+
+  for (let index = 1; index < count; index += 1) {
     if (rangesOverlap(ordered[index - 1]!.range, ordered[index]!.range)) {
       return reject('overlap')
     }
   }
-  const changes: MarkdownReplaceChange[] = []
-  for (const match of ordered) {
-    const resolved = resolveInsert(document, match, replacement)
-    if (typeof resolved === 'string') return reject(resolved)
-    changes.push({ from: match.range.start, to: match.range.end, insert: resolved.insert })
-  }
+
+  const identity = identityOf(document)
+  const matcher = prepareQueryMatcher(document.query)
+  const source = document.source
+  const changes: MarkdownReplaceChange[] = new Array(count)
   let delta = 0
   let lastEnd = 0
-  for (const change of changes) {
-    lastEnd = change.from + delta + change.insert.length
-    delta += change.insert.length - (change.to - change.from)
+  for (let i = 0; i < count; i += 1) {
+    const match = ordered[i]!
+    const rejection = resolveInsertPrepared(
+      source,
+      identity,
+      matcher,
+      match,
+      replacement,
+    )
+    if (rejection !== null) return reject(rejection)
+    const insert = lastResolvedInsert
+    const from = match.range.start
+    const to = match.range.end
+    changes[i] = Object.freeze({ from, to, insert })
+    lastEnd = from + delta + insert.length
+    delta += insert.length - (to - from)
   }
+
   return freezePlan({
     changes,
     history: 'separate',
@@ -269,13 +407,40 @@ export const planMarkdownReplaceAll = (
   })
 }
 
-export const applyMarkdownReplacePlan = (source: string, plan: MarkdownReplacePlan) => {
-  let next = source
-  const ordered = [...plan.changes].sort((left, right) => right.from - left.from)
-  for (const change of ordered) {
-    next = `${next.slice(0, change.from)}${change.insert}${next.slice(change.to)}`
+export const applyMarkdownReplacePlan = (
+  source: string,
+  plan: MarkdownReplacePlan,
+) => {
+  const changes = plan.changes
+  const count = changes.length
+  if (count === 0) return source
+  if (count === 1) {
+    const c = changes[0]!
+    return `${source.slice(0, c.from)}${c.insert}${source.slice(c.to)}`
   }
-  return next
+  let sortedAsc = true
+  for (let i = 1; i < count; i += 1) {
+    if (changes[i - 1]!.from > changes[i]!.from) {
+      sortedAsc = false
+      break
+    }
+  }
+  const ordered = sortedAsc
+    ? changes
+    : [...changes].sort((left, right) => left.from - right.from)
+
+  // Single O(N + M) ascending sweep instead of O(M * N) repeated string reconstruction
+  const parts: string[] = new Array(count * 2 + 1)
+  let cursor = 0
+  let p = 0
+  for (let i = 0; i < count; i += 1) {
+    const change = ordered[i]!
+    parts[p++] = source.slice(cursor, change.from)
+    parts[p++] = change.insert
+    cursor = change.to
+  }
+  parts[p] = source.slice(cursor)
+  return parts.join('')
 }
 
 export type MarkdownReplaceMutationKind =

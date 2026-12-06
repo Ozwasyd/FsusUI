@@ -96,6 +96,8 @@ const clampBoundary = (source: string, offset: number): number => {
 
 const FENCE_OPEN_WITH_LANG_RE =
   /^([ \t]*(?:`{3,}|~{3,}|:{3,}))([ \t]*)(\S(?:.*\S)?)[ \t]*$/
+const TASK_CHECKBOX_RE = /\[[ xX]\]/
+const TASK_CHECKED_RE = /\[[xX]\]/
 
 const collectBlockSpans = (
   source: string,
@@ -152,7 +154,7 @@ const collectBlockSpans = (
       for (let index = 0; index < sortedMarkers.length; index += 1) {
         const markerRange = sortedMarkers[index]!
         const markerText = source.slice(markerRange.start, markerRange.end)
-        const isTaskCheckbox = /\[[ xX]\]/.test(markerText)
+        const isTaskCheckbox = TASK_CHECKBOX_RE.test(markerText)
         pushSpan(
           markerRange.start,
           markerRange.end,
@@ -160,7 +162,7 @@ const collectBlockSpans = (
           true,
           20,
         )
-        if (/\[[xX]\]/.test(markerText)) {
+        if (TASK_CHECKED_RE.test(markerText)) {
           const limit =
             sortedMarkers[index + 1]?.start ?? node.rawRange.end
           for (const contentRange of node.rawContentRanges) {
@@ -427,17 +429,24 @@ export const createMarkdownLiveVisualSegments = (
   }
 
   if (projection && projection.nodes.length > 0) {
-    let activeSet: Set<string> | null = null
+    let activeSet: ReadonlySet<string> | null = null
     if (
       source.length > MARKDOWN_LIVE_VISUAL_WINDOW_THRESHOLD &&
       activeNodeIds != null
     ) {
-      activeSet =
-        activeNodeIds instanceof Set
-          ? new Set(activeNodeIds)
-          : new Set(activeNodeIds)
-      if (reveal && reveal.state !== 'inactive' && reveal.target) {
-        activeSet.add(reveal.target.nodeId)
+      const revealNodeId =
+        reveal && reveal.state !== 'inactive' && reveal.target
+          ? reveal.target.nodeId
+          : null
+      if (
+        activeNodeIds instanceof Set &&
+        (revealNodeId === null || activeNodeIds.has(revealNodeId))
+      ) {
+        activeSet = activeNodeIds
+      } else {
+        const nextSet = new Set(activeNodeIds)
+        if (revealNodeId !== null) nextSet.add(revealNodeId)
+        activeSet = nextSet
       }
     }
 

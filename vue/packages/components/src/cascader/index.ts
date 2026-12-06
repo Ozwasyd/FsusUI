@@ -294,32 +294,54 @@ export const FsusCascader = defineComponent({
       props.multiple ? '' : formatPathLabel(props.modelValue as FsusCascaderPath),
     )
 
-    // Flatten all selectable paths for filterable search
-    const flatSuggestions = computed(() => {
-      const q = query.value.trim().toLowerCase()
-      if (!props.filterable || !q) return []
-      const out: Array<{ path: FsusCascaderPath; label: string; disabled: boolean }> = []
+    // Pre-flatten all selectable paths once per options/checkStrictly/separator change
+    const allFlattenedEntries = computed(() => {
+      if (!props.filterable) return []
+      const out: Array<{
+        path: FsusCascaderPath
+        label: string
+        lowerLabel: string
+        disabled: boolean
+      }> = []
       const walk = (
         opts: FsusCascaderOption[],
         pPath: FsusCascaderPath,
         pLabels: string[],
         parentDisabled: boolean,
       ) => {
-        for (const opt of opts) {
+        for (let i = 0; i < opts.length; i += 1) {
+          const opt = opts[i]!
           const nextPath = [...pPath, opt.value]
           const nextLabels = [...pLabels, opt.label]
           const isDis = parentDisabled || Boolean(opt.disabled)
           const hasKids = Boolean(opt.children?.length)
           if (props.checkStrictly || !hasKids) {
             const fullLabel = nextLabels.join(props.separator)
-            if (fullLabel.toLowerCase().includes(q)) {
-              out.push({ path: nextPath, label: fullLabel, disabled: isDis })
-            }
+            out.push({
+              path: nextPath,
+              label: fullLabel,
+              lowerLabel: fullLabel.toLowerCase(),
+              disabled: isDis,
+            })
           }
           if (hasKids) walk(opt.children!, nextPath, nextLabels, isDis)
         }
       }
       walk(props.options, [], [], false)
+      return out
+    })
+
+    const flatSuggestions = computed(() => {
+      const q = query.value.trim().toLowerCase()
+      if (!props.filterable || !q) return []
+      const entries = allFlattenedEntries.value
+      const out: Array<{ path: FsusCascaderPath; label: string; disabled: boolean }> = []
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!
+        if (entry.lowerLabel.includes(q)) {
+          out.push(entry)
+        }
+      }
       return out
     })
 

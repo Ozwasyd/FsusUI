@@ -1,6 +1,23 @@
 export type FsusDateInput = Date | string | number | null | undefined
 
-const pad2 = (n: number) => String(Math.trunc(n)).padStart(2, '0')
+const pad2 = (n: number) => {
+  const v = Math.trunc(n)
+  return v >= 0 && v < 10 ? `0${v}` : String(v)
+}
+
+const ISO_WEEK_RE = /^(\d{4})-?W(\d{1,2})$/i
+const YEAR_ONLY_RE = /^(\d{4})$/
+const YEAR_MONTH_RE = /^(\d{4})-(\d{1,2})$/
+const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{1,2})-(\d{1,2})$/
+const ISO_DATETIME_RE =
+  /^(\d{4})-(\d{1,2})-(\d{1,2})[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/
+const PARSE_WEEK_RE = /(\d{4})\D+W?(\d{1,2})/i
+const FORMAT_TOKEN_RE =
+  /\[([^\]]+)\]|YYYY|YY|MM|M|DD|D|HH|H|mm|m|ss|s|WW/g
+const PARSE_TIME_RE = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/
+
+const dayKey = (d: Date) =>
+  d.getFullYear() * 10000 + d.getMonth() * 100 + d.getDate()
 
 export const isValidDate = (value: unknown): value is Date =>
   value instanceof Date && !Number.isNaN(value.getTime())
@@ -50,21 +67,21 @@ export const toDate = (input: FsusDateInput): Date | null => {
     return isValidDate(d) ? d : null
   }
   const trimmed = input.trim()
-  const isoWeek = /^(\d{4})-?W(\d{1,2})$/i.exec(trimmed)
+  const isoWeek = ISO_WEEK_RE.exec(trimmed)
   if (isoWeek) {
     const w = Number(isoWeek[2])
     if (w >= 1 && w <= 53) return dateFromISOWeek(Number(isoWeek[1]), w)
   }
-  const yearOnly = /^(\d{4})$/.exec(trimmed)
+  const yearOnly = YEAR_ONLY_RE.exec(trimmed)
   if (yearOnly) {
     return new Date(Number(yearOnly[1]), 0, 1)
   }
-  const yearMonth = /^(\d{4})-(\d{1,2})$/.exec(trimmed)
+  const yearMonth = YEAR_MONTH_RE.exec(trimmed)
   if (yearMonth) {
     const m = Number(yearMonth[2])
     if (m >= 1 && m <= 12) return new Date(Number(yearMonth[1]), m - 1, 1)
   }
-  const isoDateOnly = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed)
+  const isoDateOnly = ISO_DATE_ONLY_RE.exec(trimmed)
   if (isoDateOnly) {
     const y = Number(isoDateOnly[1])
     const m = Number(isoDateOnly[2])
@@ -73,8 +90,7 @@ export const toDate = (input: FsusDateInput): Date | null => {
     if (d.getFullYear() === y && d.getMonth() === m - 1 && d.getDate() === day) return d
     return null
   }
-  const isoDateTime =
-    /^(\d{4})-(\d{1,2})-(\d{1,2})[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/.exec(trimmed)
+  const isoDateTime = ISO_DATETIME_RE.exec(trimmed)
   if (isoDateTime) {
     const y = Number(isoDateTime[1])
     const m = Number(isoDateTime[2])
@@ -95,14 +111,14 @@ export const parseDateByFormat = (input: string, format = 'YYYY-MM-DD'): Date | 
   const trimmed = input.trim()
   if (!trimmed) return null
   if (format.includes('WW')) {
-    const m = /(\d{4})\D+W?(\d{1,2})/i.exec(trimmed)
+    const m = PARSE_WEEK_RE.exec(trimmed)
     if (m) {
       const w = Number(m[2])
       if (w >= 1 && w <= 53) return dateFromISOWeek(Number(m[1]), w)
     }
   }
   // Support slash-delimited dates as well
-  const normalized = trimmed.replace(/\//g, '-')
+  const normalized = trimmed.includes('/') ? trimmed.replace(/\//g, '-') : trimmed
   return toDate(normalized)
 }
 
@@ -154,42 +170,65 @@ export const isSameYear = (a: Date | null, b: Date | null): boolean =>
   Boolean(a && b && a.getFullYear() === b.getFullYear())
 
 export const isBeforeDay = (a: Date, b: Date): boolean =>
-  startOfDay(a).getTime() < startOfDay(b).getTime()
+  dayKey(a) < dayKey(b)
 
 export const isAfterDay = (a: Date, b: Date): boolean =>
-  startOfDay(a).getTime() > startOfDay(b).getTime()
+  dayKey(a) > dayKey(b)
 
 export const isBetweenDays = (target: Date, start: Date | null, end: Date | null): boolean => {
   if (!start || !end) return false
-  const t = startOfDay(target).getTime()
-  const s = startOfDay(start).getTime()
-  const e = startOfDay(end).getTime()
-  const lo = Math.min(s, e)
-  const hi = Math.max(s, e)
-  return t >= lo && t <= hi
+  const t = dayKey(target)
+  const s = dayKey(start)
+  const e = dayKey(end)
+  return s <= e ? t >= s && t <= e : t >= e && t <= s
 }
 
 export const formatDate = (input: FsusDateInput, format = 'YYYY-MM-DD'): string => {
-  const d = toDate(input)
+  const d =
+    input instanceof Date ? (isValidDate(input) ? input : null) : toDate(input)
   if (!d) return ''
-  const tokens: Record<string, string> = {
-    YYYY: String(d.getFullYear()),
-    YY: String(d.getFullYear()).slice(-2),
-    MM: pad2(d.getMonth() + 1),
-    M: String(d.getMonth() + 1),
-    DD: pad2(d.getDate()),
-    D: String(d.getDate()),
-    HH: pad2(d.getHours()),
-    H: String(d.getHours()),
-    mm: pad2(d.getMinutes()),
-    m: String(d.getMinutes()),
-    ss: pad2(d.getSeconds()),
-    s: String(d.getSeconds()),
-    WW: pad2(getISOWeekNumber(d)),
+  if (format === 'YYYY-MM-DD') {
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
   }
+  if (format === 'YYYY-MM-DD HH:mm:ss') {
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+  }
+  let cachedIsoWeek: string | undefined
   return format.replace(
-    /\[([^\]]+)\]|YYYY|YY|MM|M|DD|D|HH|H|mm|m|ss|s|WW/g,
-    (match, literal: string | undefined) => (literal !== undefined ? literal : tokens[match]!),
+    FORMAT_TOKEN_RE,
+    (match, literal: string | undefined) => {
+      if (literal !== undefined) return literal
+      switch (match) {
+        case 'YYYY':
+          return String(d.getFullYear())
+        case 'YY':
+          return String(d.getFullYear()).slice(-2)
+        case 'MM':
+          return pad2(d.getMonth() + 1)
+        case 'M':
+          return String(d.getMonth() + 1)
+        case 'DD':
+          return pad2(d.getDate())
+        case 'D':
+          return String(d.getDate())
+        case 'HH':
+          return pad2(d.getHours())
+        case 'H':
+          return String(d.getHours())
+        case 'mm':
+          return pad2(d.getMinutes())
+        case 'm':
+          return String(d.getMinutes())
+        case 'ss':
+          return pad2(d.getSeconds())
+        case 's':
+          return String(d.getSeconds())
+        case 'WW':
+          return (cachedIsoWeek ??= pad2(getISOWeekNumber(d)))
+        default:
+          return match
+      }
+    },
   )
 }
 
@@ -197,7 +236,7 @@ export const parseTime = (
   input: string | null | undefined,
 ): { hours: number; minutes: number; seconds: number } | null => {
   if (!input) return null
-  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(input.trim())
+  const match = PARSE_TIME_RE.exec(input.trim())
   if (!match) return null
   const hours = Number(match[1])
   const minutes = Number(match[2])
@@ -228,33 +267,58 @@ export const getMonthGrid = (
   const first = new Date(year, monthIndex, 1)
   const firstWeekday = first.getDay()
   const leading = (firstWeekday - weekStart + 7) % 7
-  const start = addDays(first, -leading)
-  const cells: CalendarCell[] = []
+  const todayYear = today.getFullYear()
+  const todayMonth = today.getMonth()
+  const todayDate = today.getDate()
+  const startDayOffset = 1 - leading
+  const cells: CalendarCell[] = new Array(42)
   for (let i = 0; i < 42; i++) {
-    const date = addDays(start, i)
-    cells.push({
+    const date = new Date(year, monthIndex, startDayOffset + i)
+    const y = date.getFullYear()
+    const m = date.getMonth()
+    const day = date.getDate()
+    cells[i] = {
       date,
-      day: date.getDate(),
-      isCurrentMonth: date.getMonth() === monthIndex && date.getFullYear() === year,
-      isToday: isSameDay(date, today),
-      key: formatDate(date, 'YYYY-MM-DD'),
-    })
+      day,
+      isCurrentMonth: m === monthIndex && y === year,
+      isToday: y === todayYear && m === todayMonth && day === todayDate,
+      key: `${y}-${pad2(m + 1)}-${pad2(day)}`,
+    }
   }
   return cells
 }
 
+const WEEKDAY_NAMES_CACHE = new Map<string, readonly string[]>()
+const MONTH_NAMES_CACHE = new Map<string, readonly string[]>()
+
 export const getWeekdayNames = (locale = 'zh-CN', weekStart: 0 | 1 = 1): string[] => {
-  const fmt = new Intl.DateTimeFormat(locale, { weekday: 'short' })
-  // 2024-01-07 is Sunday
-  const names: string[] = []
-  for (let i = 0; i < 7; i++) {
-    const dayOffset = (weekStart + i) % 7
-    names.push(fmt.format(new Date(2024, 0, 7 + dayOffset)))
+  const key = `${locale}:${weekStart}`
+  let cached = WEEKDAY_NAMES_CACHE.get(key)
+  if (!cached) {
+    const fmt = new Intl.DateTimeFormat(locale, { weekday: 'short' })
+    const names: string[] = new Array(7)
+    for (let i = 0; i < 7; i++) {
+      const dayOffset = (weekStart + i) % 7
+      names[i] = fmt.format(new Date(2024, 0, 7 + dayOffset))
+    }
+    if (WEEKDAY_NAMES_CACHE.size >= 64) WEEKDAY_NAMES_CACHE.clear()
+    WEEKDAY_NAMES_CACHE.set(key, names)
+    cached = names
   }
-  return names
+  return [...cached]
 }
 
 export const getMonthNames = (locale = 'zh-CN'): string[] => {
-  const fmt = new Intl.DateTimeFormat(locale, { month: 'short' })
-  return Array.from({ length: 12 }, (_, m) => fmt.format(new Date(2024, m, 1)))
+  let cached = MONTH_NAMES_CACHE.get(locale)
+  if (!cached) {
+    const fmt = new Intl.DateTimeFormat(locale, { month: 'short' })
+    const names: string[] = new Array(12)
+    for (let m = 0; m < 12; m++) {
+      names[m] = fmt.format(new Date(2024, m, 1))
+    }
+    if (MONTH_NAMES_CACHE.size >= 64) MONTH_NAMES_CACHE.clear()
+    MONTH_NAMES_CACHE.set(locale, names)
+    cached = names
+  }
+  return [...cached]
 }

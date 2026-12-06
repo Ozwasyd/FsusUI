@@ -66,6 +66,37 @@ const resolveWorkspacePlugin = () => ({
   },
 })
 
+const PURE_FACTORY_RE =
+  /(^|[^\w$.])(defineComponent|createFsusIcon|createStaticFsusIcon|createFsusUI)\s*\(/g
+
+const pureAnnotationsPlugin = () => ({
+  name: 'fsusui-pure-annotations',
+  transform(code, id) {
+    const cleanId = id.split('?')[0]
+    if (!/\.(?:ts|tsx|mts|vue|mjs|js)$/.test(cleanId)) return null
+    if (
+      !code.includes('defineComponent(') &&
+      !code.includes('createFsusIcon(') &&
+      !code.includes('createStaticFsusIcon(') &&
+      !code.includes('createFsusUI(')
+    ) {
+      return null
+    }
+    const next = code.replace(PURE_FACTORY_RE, (match, prefix, fn, offset, full) => {
+      const before = full.slice(Math.max(0, offset - 20), offset + prefix.length)
+      if (
+        /\/\*#__PURE__\*\/\s*$/.test(before) ||
+        /\bfunction\s+$/.test(before) ||
+        /\bimport\b/.test(before)
+      ) {
+        return match
+      }
+      return `${prefix}/*#__PURE__*/ ${fn}(`
+    })
+    return next === code ? null : { code: next, map: null }
+  },
+})
+
 const esbuildTsPlugin = () => ({
   name: 'fsusui-esbuild-ts',
   async transform(code, id) {
@@ -120,6 +151,7 @@ async function buildPureEsm() {
       resolveWorkspacePlugin(),
       vue({ isProduction: true }),
       esbuildTsPlugin(),
+      pureAnnotationsPlugin(),
     ],
   })
 

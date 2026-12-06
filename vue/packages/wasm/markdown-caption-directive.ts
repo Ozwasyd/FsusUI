@@ -134,9 +134,12 @@ const splitLines = (source: string) => {
   return lines
 }
 
+const EMPTY_CAPTION_NODES: readonly MarkdownCaptionNode[] = Object.freeze([])
+
 export const collectMarkdownCaptionNodes = (
   source: string,
 ): readonly MarkdownCaptionNode[] => {
+  if (!source.includes('::caption[')) return EMPTY_CAPTION_NODES
   const lines = splitLines(source)
   const captions: MarkdownCaptionNode[] = []
   const claimedMedia = new Set<number>()

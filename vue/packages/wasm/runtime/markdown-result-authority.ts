@@ -135,12 +135,21 @@ export interface MarkdownRuntimeProfile {
 const markdownRuntimeAuthority = new WeakSet<object>()
 
 const deepSealMarkdownRuntimeValue = <T>(value: T): T => {
-  if (Object(value) !== value || Object.isFrozen(value)) {
+  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) {
     return value
   }
-  Object.values(value as Record<string, unknown>).forEach(
-    deepSealMarkdownRuntimeValue,
-  )
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      deepSealMarkdownRuntimeValue(value[i])
+    }
+  } else {
+    const record = value as Record<string, unknown>
+    for (const key in record) {
+      if (Object.prototype.hasOwnProperty.call(record, key)) {
+        deepSealMarkdownRuntimeValue(record[key])
+      }
+    }
+  }
   return Object.freeze(value)
 }
 

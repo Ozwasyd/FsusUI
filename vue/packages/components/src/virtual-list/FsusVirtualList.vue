@@ -24,29 +24,40 @@ const scrollTop = ref(0)
 const viewportHeight = computed(() => (typeof height === 'number' ? height : 320))
 const totalHeight = computed(() => items.length * itemHeight)
 
-const startIndex = computed(() =>
-  Math.max(0, Math.floor(scrollTop.value / itemHeight) - overscan),
-)
-const endIndex = computed(() =>
-  Math.min(
+const visibleRange = computed<{ start: number; end: number }>((previous) => {
+  const start = Math.max(0, Math.floor(scrollTop.value / itemHeight) - overscan)
+  const end = Math.min(
     items.length,
     Math.ceil((scrollTop.value + viewportHeight.value) / itemHeight) + overscan,
-  ),
-)
+  )
+  if (previous && previous.start === start && previous.end === end) {
+    return previous
+  }
+  return { start, end }
+})
 
-const visibleItems = computed(() =>
-  items.slice(startIndex.value, endIndex.value).map((item, offset) => ({
-    item,
-    index: startIndex.value + offset,
-    key:
-      keyField && item && typeof item === 'object' && keyField in (item as Record<string, unknown>)
-        ? String((item as Record<string, unknown>)[keyField])
-        : startIndex.value + offset,
-  })),
-)
+const visibleItems = computed(() => {
+  const { start, end } = visibleRange.value
+  const count = end - start
+  const out = new Array<{ item: T; index: number; key: string | number }>(count)
+  for (let offset = 0; offset < count; offset += 1) {
+    const index = start + offset
+    const item = items[index] as T
+    out[offset] = {
+      item,
+      index,
+      key:
+        keyField && item && typeof item === 'object' && keyField in (item as Record<string, unknown>)
+          ? String((item as Record<string, unknown>)[keyField])
+          : index,
+    }
+  }
+  return out
+})
 
 const onScroll = (event: Event) => {
-  scrollTop.value = (event.target as HTMLElement).scrollTop
+  const nextTop = (event.target as HTMLElement).scrollTop
+  if (scrollTop.value !== nextTop) scrollTop.value = nextTop
 }
 
 const scrollToIndex = (index: number) => {

@@ -448,7 +448,7 @@ interface CompiledFeatureOutputPolicy {
   readonly elements: ReadonlyMap<string, ReadonlySet<string>>
   readonly namespace: FeatureNamespace
   readonly namespaceElements?: Readonly<
-    Record<FeatureNamespace, readonly string[]>
+    Record<FeatureNamespace, ReadonlySet<string>>
   >
   readonly styleProperties: ReadonlySet<string>
   readonly urlAttributes: Readonly<Record<string, 'local-fragment'>>
@@ -490,7 +490,19 @@ const compileFeatureOutputPolicy = (
     }),
     elements: compileStringSetMap(policy.elements, true),
     namespace: policy.namespace,
-    namespaceElements: policy.namespaceElements,
+    namespaceElements: policy.namespaceElements
+      ? Object.freeze({
+          'http://www.w3.org/1998/Math/MathML': compileStringSet(
+            policy.namespaceElements['http://www.w3.org/1998/Math/MathML'],
+          ),
+          'http://www.w3.org/1999/xhtml': compileStringSet(
+            policy.namespaceElements['http://www.w3.org/1999/xhtml'],
+          ),
+          'http://www.w3.org/2000/svg': compileStringSet(
+            policy.namespaceElements['http://www.w3.org/2000/svg'],
+          ),
+        })
+      : undefined,
     styleProperties: compileStringSet(policy.styleProperties),
     urlAttributes: policy.urlAttributes,
   })
@@ -515,8 +527,24 @@ const hasForbiddenControlCharacter = (value: string) => {
   }
   return false
 }
+const FORBIDDEN_CSS_SYNTAX_RE = /[\\{}]|\/\*|\*\//u
+const CSS_FUNC_NAME_RE = /([A-Za-z][\w-]*)\s*\(/gu
+const MAX_WIDTH_PX_RE = /^(\d+(?:\.\d+)?)px$/u
+const LOCAL_FRAG_WS_RE = /[\s\u0085\u00a0]/u
+const LOCAL_FRAG_URL_PREFIX_RE = /^url\(/iu
+const LOCAL_FRAG_URL_RE = /^url\(['"]?#[A-Za-z_][\w:.-]*['"]?\)$/u
+const LOCAL_FRAG_HASH_RE = /^#[A-Za-z_][\w:.-]*$/u
+const ROOT_SCOPE_FORBIDDEN_RE = /[+~]|:has\s*\(|:host(?:-context)?\b/iu
+const ROOT_SCOPE_BOUNDARY_RE = /[\s.:>#]/u
+const MERMAID_CSS_FORBIDDEN_RE = /\\|\/\*|\*\//u
+const ATTR_FORBIDDEN_PUNCT_RE = /[\\{};]/u
+const ATTR_FORBIDDEN_VALUE_RE =
+  /(?:url|image|image-set|cross-fade|element|expression|behavior|-moz-binding)\s*\(|(?:javascript|vbscript|data|https?)\s*:|^\/\//iu
+const EXTRACT_LOCAL_FRAG_RE = /^url\(['"]?(#[A-Za-z_][\w:.-]*)['"]?\)$/u
+const MERMAID_ROOT_ID_RE = /^fsus-markdown-mermaid-[A-Za-z0-9_-]+$/u
+
 const hasForbiddenCssSyntax = (value: string) =>
-  hasForbiddenControlCharacter(value) || /[\\{}]|\/\*|\*\//u.test(value)
+  hasForbiddenControlCharacter(value) || FORBIDDEN_CSS_SYNTAX_RE.test(value)
 const forbiddenCssValuePattern =
   /(?:url|image|image-set|cross-fade|element|expression|behavior|-moz-binding)\s*\(|@|(?:javascript|vbscript|data)\s*:/iu
 const forbiddenLayoutCssProperties = new Set([
@@ -563,8 +591,10 @@ const isSafeCssValue = (value: string) => {
   ) {
     return false
   }
-
-  for (const match of value.matchAll(/([A-Za-z][\w-]*)\s*\(/gu)) {
+  if (!value.includes('(')) return true
+  CSS_FUNC_NAME_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = CSS_FUNC_NAME_RE.exec(value))) {
     if (!allowedCssFunctions.has(match[1]!.toLowerCase())) return false
   }
   return true
@@ -579,46 +609,69 @@ const isSafeCssDeclaration = (property: string, value: string) => {
     return false
   }
   if (property !== 'max-width') return true
-  const match = /^(\d+(?:\.\d+)?)px$/u.exec(value)
+  const match = MAX_WIDTH_PX_RE.exec(value)
   return match !== null && Number(match[1]) <= 4096
 }
+
+const sanitizeStyleCaches = new WeakMap<
+  ReadonlySet<string>,
+  Map<string, string>
+>()
+const MAX_STYLE_CACHE_ENTRIES = 512
 
 const sanitizeStyle = (
   value: string,
   allowedProperties: ReadonlySet<string>,
 ) => {
-  const declarations: string[] = []
+  if (allowedProperties.size === 0 || value.length === 0) return ''
+  let cache = sanitizeStyleCaches.get(allowedProperties)
+  if (!cache) {
+    cache = new Map()
+    sanitizeStyleCaches.set(allowedProperties, cache)
+  }
+  const cached = cache.get(value)
+  if (cached !== undefined) return cached
 
-  for (const declaration of value.split(';')) {
-    const separator = declaration.indexOf(':')
-    if (separator <= 0) continue
-    const property = declaration.slice(0, separator).trim().toLowerCase()
-    const propertyValue = declaration.slice(separator + 1).trim()
-    if (
-      !allowedProperties.has(property) ||
-      !propertyValue ||
-      !isSafeCssDeclaration(property, propertyValue)
-    ) {
-      continue
+  const declarations: string[] = []
+  let start = 0
+  const len = value.length
+  while (start <= len) {
+    const semi = value.indexOf(';', start)
+    const end = semi === -1 ? len : semi
+    const separator = value.indexOf(':', start)
+    if (separator > start && separator < end) {
+      const property = value.slice(start, separator).trim().toLowerCase()
+      if (allowedProperties.has(property)) {
+        const propertyValue = value.slice(separator + 1, end).trim()
+        if (propertyValue && isSafeCssDeclaration(property, propertyValue)) {
+          declarations.push(`${property}:${propertyValue}`)
+        }
+      }
     }
-    declarations.push(`${property}:${propertyValue}`)
+    if (semi === -1) break
+    start = semi + 1
   }
 
-  return declarations.join(';')
+  const result = declarations.join(';')
+  if (cache.size >= MAX_STYLE_CACHE_ENTRIES) {
+    cache.clear()
+  }
+  cache.set(value, result)
+  return result
 }
 
 const isLocalFragmentReference = (value: string) => {
   const normalized = value.trim()
   if (
     hasForbiddenCssSyntax(normalized) ||
-    /[\s\u0085\u00a0]/u.test(normalized)
+    LOCAL_FRAG_WS_RE.test(normalized)
   ) {
     return false
   }
-  if (/^url\(/iu.test(normalized)) {
-    return /^url\(['"]?#[A-Za-z_][\w:.-]*['"]?\)$/u.test(normalized)
+  if (LOCAL_FRAG_URL_PREFIX_RE.test(normalized)) {
+    return LOCAL_FRAG_URL_RE.test(normalized)
   }
-  return /^#[A-Za-z_][\w:.-]*$/u.test(normalized)
+  return LOCAL_FRAG_HASH_RE.test(normalized)
 }
 
 const findCssBlockEnd = (css: string, openingBrace: number) => {
@@ -646,7 +699,7 @@ const findCssBlockEnd = (css: string, openingBrace: number) => {
 const isRootScopedSelectorList = (selectorList: string, rootId: string) => {
   if (
     hasForbiddenCssSyntax(selectorList) ||
-    /[+~]|:has\s*\(|:host(?:-context)?\b/iu.test(selectorList)
+    ROOT_SCOPE_FORBIDDEN_RE.test(selectorList)
   ) {
     return false
   }
@@ -657,7 +710,9 @@ const isRootScopedSelectorList = (selectorList: string, rootId: string) => {
     if (!normalized.startsWith(rootSelector)) return false
     const boundary = normalized[rootSelector.length]
     return (
-      boundary === undefined || boundary === '[' || /[\s.:>#]/u.test(boundary)
+      boundary === undefined ||
+      boundary === '[' ||
+      ROOT_SCOPE_BOUNDARY_RE.test(boundary)
     )
   })
 }
@@ -669,7 +724,7 @@ const sanitizeMermaidStyleSheet = (
 ) => {
   if (
     hasForbiddenControlCharacter(css) ||
-    /\\|\/\*|\*\//u.test(css) ||
+    MERMAID_CSS_FORBIDDEN_RE.test(css) ||
     css.includes('</')
   ) {
     return ''
@@ -678,7 +733,7 @@ const sanitizeMermaidStyleSheet = (
   const rules: string[] = []
   let cursor = 0
   while (cursor < css.length) {
-    while (cursor < css.length && /\s/u.test(css[cursor]!)) cursor += 1
+    while (cursor < css.length && css.charCodeAt(cursor) <= 32) cursor += 1
     if (cursor >= css.length) break
 
     const openingBrace = css.indexOf('{', cursor)
@@ -721,7 +776,7 @@ const isAllowedElementNamespace = (
   ) {
     return false
   }
-  return policy.namespaceElements[namespace].includes(element.localName)
+  return policy.namespaceElements[namespace].has(element.localName)
 }
 
 const sanitizeClassTokens = (
@@ -734,18 +789,26 @@ const sanitizeClassTokens = (
     ? classPolicy.root
     : classPolicy.elements.get(element.localName)
   const forbiddenPrefixes = classPolicy.descendantForbiddenPrefixes
+  const classList = element.classList
 
-  for (const token of Array.from(element.classList)) {
-    const normalized = token.toLowerCase()
-    const forbidden =
-      !isRoot &&
-      forbiddenPrefixes.some((prefix) => normalized.startsWith(prefix))
+  for (let i = classList.length - 1; i >= 0; i -= 1) {
+    const token = classList[i]!
+    let forbidden = false
+    if (!isRoot && forbiddenPrefixes.length > 0) {
+      const normalized = token.toLowerCase()
+      for (let p = 0; p < forbiddenPrefixes.length; p += 1) {
+        if (normalized.startsWith(forbiddenPrefixes[p]!)) {
+          forbidden = true
+          break
+        }
+      }
+    }
     const keep = exactTokens
       ? exactTokens.has(token)
       : classPolicy.preserveUnlistedDescendants && !forbidden
-    if (!keep) element.classList.remove(token)
+    if (!keep) classList.remove(token)
   }
-  if (element.classList.length === 0) {
+  if (classList.length === 0) {
     element.removeAttribute('class')
   }
 }
@@ -767,9 +830,12 @@ const sanitizeElement = (
     return
   }
 
-  for (const attribute of Array.from(element.attributes)) {
+  const attributes = element.attributes
+  for (let i = attributes.length - 1; i >= 0; i -= 1) {
+    const attribute = attributes[i]!
     const name = attribute.name.toLowerCase()
-    const value = attribute.value.trim()
+    const rawValue = attribute.value
+    const value = rawValue.trim()
     const hasUnknownNamespace =
       attribute.namespaceURI !== null &&
       attribute.namespaceURI !== 'http://www.w3.org/2000/xmlns/'
@@ -801,8 +867,11 @@ const sanitizeElement = (
 
     if (name === 'style') {
       const style = sanitizeStyle(value, policy.styleProperties)
-      if (style) element.setAttribute('style', style)
-      else element.removeAttributeNode(attribute)
+      if (style) {
+        if (style !== rawValue) element.setAttribute('style', style)
+      } else {
+        element.removeAttributeNode(attribute)
+      }
       continue
     }
 
@@ -816,10 +885,8 @@ const sanitizeElement = (
 
     if (
       hasForbiddenControlCharacter(value) ||
-      /[\\{};]/u.test(value) ||
-      /(?:url|image|image-set|cross-fade|element|expression|behavior|-moz-binding)\s*\(|(?:javascript|vbscript|data|https?)\s*:|^\/\//iu.test(
-        value,
-      )
+      ATTR_FORBIDDEN_PUNCT_RE.test(value) ||
+      ATTR_FORBIDDEN_VALUE_RE.test(value)
     ) {
       element.removeAttributeNode(attribute)
     }
@@ -834,20 +901,24 @@ const sanitizeFeatureOutput = (
   fragment: DocumentFragment,
   policy: CompiledFeatureOutputPolicy,
 ) => {
-  for (const element of Array.from(fragment.querySelectorAll('*')).reverse()) {
+  const elements = fragment.querySelectorAll('*')
+  for (let i = elements.length - 1; i >= 0; i -= 1) {
+    const element = elements[i]!
     sanitizeElement(element, policy, element.parentNode === fragment)
   }
   return fragment
 }
 
 const getSingleElementRoot = (fragment: DocumentFragment) => {
-  const roots = Array.from(fragment.children)
-  const hasNonWhitespaceSibling = Array.from(fragment.childNodes).some(
-    (node) =>
-      node.nodeType === Node.TEXT_NODE && Boolean(node.textContent?.trim()),
-  )
-  if (roots.length !== 1 || hasNonWhitespaceSibling) return null
-  return roots[0] ?? null
+  if (fragment.children.length !== 1) return null
+  const childNodes = fragment.childNodes
+  for (let i = 0; i < childNodes.length; i += 1) {
+    const node = childNodes[i]!
+    if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
+      return null
+    }
+  }
+  return fragment.children[0] ?? null
 }
 
 const validateCodeHighlightRoot = (root: Element) => {
@@ -883,7 +954,7 @@ const validateLatexRoot = (root: Element) =>
 
 const extractLocalFragmentId = (value: string) => {
   const normalized = value.trim()
-  const match = /^url\(['"]?(#[A-Za-z_][\w:.-]*)['"]?\)$/u.exec(normalized)
+  const match = EXTRACT_LOCAL_FRAG_RE.exec(normalized)
   return (match?.[1] ?? normalized).slice(1)
 }
 
@@ -893,7 +964,7 @@ const sanitizeMermaidRoot = (
   nonce?: string | null,
 ) => {
   if (
-    !/^fsus-markdown-mermaid-[A-Za-z0-9_-]+$/u.test(rootId) ||
+    !MERMAID_ROOT_ID_RE.test(rootId) ||
     root.namespaceURI !== 'http://www.w3.org/2000/svg' ||
     root.localName !== 'svg' ||
     root.getAttribute('id') !== rootId

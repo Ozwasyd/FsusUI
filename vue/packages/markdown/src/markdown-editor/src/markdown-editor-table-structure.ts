@@ -3,6 +3,7 @@ import {
   createMarkdownTableEntries,
   stabilizeMarkdownEditorProjection,
   type MarkdownDocumentIdentity,
+  type MarkdownStableProjection,
   type MarkdownStableSyntaxNode,
   type MarkdownEditorTableSyntaxRow,
 } from '@fsusui/wasm/markdown-runtime'
@@ -147,37 +148,58 @@ export const resolveMarkdownTableCellAtOffset = (
   source: string,
   documentIdentity: MarkdownDocumentIdentity,
   offset: number,
+  projection?: MarkdownStableProjection,
 ): MarkdownTableCellIdentity | null => {
   // Every supported table spelling contains a pipe in its parser-owned
   // separator row. Avoid rebuilding the full Markdown projection for the
   // overwhelmingly common non-table caret/key path.
   if (!source.includes('|')) return null
-  const table = createTableAuthorities(source, documentIdentity).find(
-    (node) => offset > node.rawRange.start && offset < node.rawRange.end,
-  )
+  const nodes = projection
+    ? projection.nodes
+    : createStableTableProjection(source, documentIdentity).nodes
+  let table: MarkdownStableSyntaxNode | undefined
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!
+    if (
+      node.kind === 'table' &&
+      node.status === 'valid' &&
+      node.table !== undefined &&
+      offset > node.rawRange.start &&
+      offset < node.rawRange.end
+    ) {
+      table = node
+      break
+    }
+  }
   if (!table) return null
   const rows = editableTableRows(table)
-  const row = rows.findIndex(
-    (candidate) =>
-      offset >= candidate.rawRange.start && offset <= candidate.rawRange.end,
-  )
+  let row = -1
+  for (let i = 0; i < rows.length; i += 1) {
+    const candidate = rows[i]!
+    if (offset >= candidate.rawRange.start && offset <= candidate.rawRange.end) {
+      row = i
+      break
+    }
+  }
   if (row < 0) return null
   const ranges = rows[row]!.rawCellRanges
-  const exactColumn = ranges.findIndex(
-    (range) => offset >= range.start && offset <= range.end,
-  )
-  const column =
-    exactColumn >= 0
-      ? exactColumn
-      : ranges
-          .map((range, index) => ({
-            distance: Math.min(
-              Math.abs(offset - range.start),
-              Math.abs(offset - range.end),
-            ),
-            index,
-          }))
-          .sort((left, right) => left.distance - right.distance)[0]?.index ?? -1
+  let column = -1
+  let bestDistance = Infinity
+  for (let i = 0; i < ranges.length; i += 1) {
+    const range = ranges[i]!
+    if (offset >= range.start && offset <= range.end) {
+      column = i
+      break
+    }
+    const distance = Math.min(
+      Math.abs(offset - range.start),
+      Math.abs(offset - range.end),
+    )
+    if (distance < bestDistance) {
+      bestDistance = distance
+      column = i
+    }
+  }
   return column < 0 ? null : cellIdentity(source, table, row, column)
 }
 

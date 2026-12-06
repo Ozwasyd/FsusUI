@@ -113,7 +113,25 @@ public partial class FsusMarkdownEditor : TemplatedControl
   private bool synchronizingDocument;
   private bool synchronizingInput;
   private double lastAppliedContentFloor = double.NaN;
-  private string? lastProjectionRequestKey;
+  private readonly record struct ProjectionRequestKey(
+    string IdentityId,
+    int IdentityEpoch,
+    int Revision,
+    long FeatureRevision,
+    string Value)
+  {
+    public bool Equals(ProjectionRequestKey other) =>
+      IdentityEpoch == other.IdentityEpoch &&
+      Revision == other.Revision &&
+      FeatureRevision == other.FeatureRevision &&
+      string.Equals(IdentityId, other.IdentityId, StringComparison.Ordinal) &&
+      (ReferenceEquals(Value, other.Value) || string.Equals(Value, other.Value, StringComparison.Ordinal));
+
+    public override int GetHashCode() =>
+      HashCode.Combine(IdentityId, IdentityEpoch, Revision, FeatureRevision);
+  }
+
+  private ProjectionRequestKey? lastProjectionRequestKey;
   private int? livePointerAnchor;
   private long scrollRestoreGeneration;
   private FsusMarkdownNativeEventMachine nativeMachine = new();
@@ -621,10 +639,13 @@ public partial class FsusMarkdownEditor : TemplatedControl
     }
     if (Mode != FsusMarkdownEditorMode.Preview && projection.RequiresRefresh)
     {
-      var requestKey =
-        $"{store.Identity.Id}\u001F{store.Identity.Epoch}\u001F{store.Revision}" +
-        $"\u001F{ProjectionFeatureRevision}\u001F{store.Value}";
-      if (!string.Equals(lastProjectionRequestKey, requestKey, StringComparison.Ordinal) &&
+      var requestKey = new ProjectionRequestKey(
+        store.Identity.Id,
+        store.Identity.Epoch,
+        store.Revision,
+        ProjectionFeatureRevision,
+        store.Value);
+      if (lastProjectionRequestKey != requestKey &&
         !nativeMachine.FreezeSmartInput)
       {
         lastProjectionRequestKey = requestKey;

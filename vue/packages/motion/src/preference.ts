@@ -7,20 +7,27 @@ export type MotionPreferenceSnapshot = {
   disabled: boolean
 }
 
-const motionModes = ['system', 'enabled', 'reduced', 'disabled'] as const
+let cachedReducedMedia: MediaQueryList | undefined
+let cachedReducedMatchMedia: typeof window.matchMedia | undefined
 
-export const getRootMotionMode = (): MotionMode =>
-  typeof document === 'undefined' ||
-  !motionModes.includes(
-    document.documentElement.dataset.fsusMotion as MotionMode
-  )
-    ? 'system'
-    : (document.documentElement.dataset.fsusMotion as MotionMode)
+export const getRootMotionMode = (): MotionMode => {
+  if (typeof document === 'undefined') return 'system'
+  const raw = document.documentElement.dataset.fsusMotion
+  return raw === 'enabled' || raw === 'reduced' || raw === 'disabled' || raw === 'system'
+    ? raw
+    : 'system'
+}
 
-export const getPrefersReducedMotion = () =>
-  typeof window !== 'undefined' &&
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(prefers-reduced-motion: reduce)').matches
+export const getPrefersReducedMotion = () => {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false
+  }
+  if (cachedReducedMatchMedia !== window.matchMedia || !cachedReducedMedia) {
+    cachedReducedMatchMedia = window.matchMedia
+    cachedReducedMedia = window.matchMedia('(prefers-reduced-motion: reduce)')
+  }
+  return cachedReducedMedia.matches
+}
 
 // Read the disabled state independently of the reduced-motion preference.
 // A component (or its consumer) can disable motion without the user

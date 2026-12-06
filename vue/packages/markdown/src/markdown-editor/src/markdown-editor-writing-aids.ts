@@ -224,50 +224,57 @@ export const resolveFocusState = (
   }
 
   const exemptNodeIds: string[] = []
+  const exemptNodeSet = new Set<string>()
+  const addExempt = (id: string) => {
+    if (!exemptNodeSet.has(id)) {
+      exemptNodeSet.add(id)
+      exemptNodeIds.push(id)
+    }
+  }
   const ex = input.exemptions
   if (ex) {
-    if (ex.propertyEditorNodeId) exemptNodeIds.push(ex.propertyEditorNodeId)
-    if (ex.screenReaderBrowseTargetId)
-      exemptNodeIds.push(ex.screenReaderBrowseTargetId)
+    if (ex.propertyEditorNodeId) addExempt(ex.propertyEditorNodeId)
+    if (ex.screenReaderBrowseTargetId) addExempt(ex.screenReaderBrowseTargetId)
     if (ex.diagnostics) {
-      for (const d of ex.diagnostics) exemptNodeIds.push(d)
+      for (const d of ex.diagnostics) addExempt(d)
     }
     if (ex.pendingAttachmentIds) {
-      for (const a of ex.pendingAttachmentIds) exemptNodeIds.push(a)
+      for (const a of ex.pendingAttachmentIds) addExempt(a)
     }
     if (ex.atomicNodeIds) {
-      for (const a of ex.atomicNodeIds) exemptNodeIds.push(a)
+      for (const a of ex.atomicNodeIds) addExempt(a)
     }
     if (ex.searchMatches) {
       for (const sm of ex.searchMatches) {
         if (typeof sm === 'string') {
-          exemptNodeIds.push(sm)
+          addExempt(sm)
         } else if (typeof sm === 'number') {
           const matchNode = nodes.find(
             (n) => n.rawRange.start <= sm && sm <= n.rawRange.end,
           )
-          if (matchNode && !exemptNodeIds.includes(matchNode.id)) {
-            exemptNodeIds.push(matchNode.id)
-          }
+          if (matchNode) addExempt(matchNode.id)
         } else if (Array.isArray(sm)) {
-          const matchNodes = nodes.filter((n) =>
-            sm[0] === sm[1]
-              ? n.rawRange.start <= sm[0] && sm[0] <= n.rawRange.end
-              : n.rawRange.end > sm[0] && n.rawRange.start < sm[1],
-          )
-          for (const mn of matchNodes) {
-            if (!exemptNodeIds.includes(mn.id)) exemptNodeIds.push(mn.id)
+          for (let i = 0; i < nodes.length; i += 1) {
+            const n = nodes[i]!
+            const hit =
+              sm[0] === sm[1]
+                ? n.rawRange.start <= sm[0] && sm[0] <= n.rawRange.end
+                : n.rawRange.end > sm[0] && n.rawRange.start < sm[1]
+            if (hit) addExempt(n.id)
           }
         }
       }
     }
   }
 
-  const blocks: MarkdownEditorFocusBlock[] = nodes.map((node) => {
-    const active = activeBlockIds.includes(node.id)
-    const exempt = exemptNodeIds.includes(node.id)
+  const activeBlockSet = new Set(activeBlockIds)
+  const blocks: MarkdownEditorFocusBlock[] = new Array(nodes.length)
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!
+    const active = activeBlockSet.has(node.id)
+    const exempt = exemptNodeSet.has(node.id)
     const dimmed = !active && !exempt
-    return Object.freeze({
+    blocks[i] = Object.freeze({
       id: node.id,
       kind: node.kind,
       sourceRange: Object.freeze([
@@ -278,7 +285,7 @@ export const resolveFocusState = (
       dimmed,
       exempt,
     })
-  })
+  }
 
   return Object.freeze({
     enabled: true,

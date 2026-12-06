@@ -142,10 +142,14 @@ export const useFsusRenderScheduler = (
         flushController.abort()
         scheduledFlushPriority = null
       }
+      let invoked = false
       void scheduler
         .postTask(
           () => {
-            if (!flushController.signal.aborted) flush()
+            if (!flushController.signal.aborted) {
+              invoked = true
+              flush()
+            }
           },
           {
             priority: postTaskPriorityMap[flushPriority],
@@ -153,7 +157,7 @@ export const useFsusRenderScheduler = (
           },
         )
         .catch(() => {
-          if (!flushController.signal.aborted) flush()
+          if (!invoked && !flushController.signal.aborted) flush()
         })
       return
     }

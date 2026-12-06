@@ -1,20 +1,21 @@
 import type { MarkdownRuntimeErrorCode } from '../markdown-runtime-error'
 import { loadEmscriptenModule } from './emscripten'
 import { resolveMarkdownAsset, type MarkdownAssetKind } from './assets'
-import { decodeUtf8, encodeUtf8 } from './utf8'
+import { decodeUtf8, encodeUtf8Into } from './utf8'
 import {
   MARKDOWN_RENDER_PARSER,
   MARKDOWN_RENDERER_VERSION,
   normalizeMarkdownSource,
-  resolveMarkdownSourceIdentity,
+  resolveMarkdownSourceIdentityFromNormalized,
   type MarkdownRenderChunk,
+  type MarkdownRenderChunkKind,
   type MarkdownRenderFeature,
   type MarkdownRenderMetadata,
+  type MarkdownRenderMode,
   type MarkdownRenderPlaceholder,
   type MarkdownRenderRequest,
   type MarkdownRenderTimings,
   type MarkdownSafeHtml,
-  type MarkdownSafeRenderResult,
 } from '../markdown'
 import {
   authorizeMarkdownRuntimeResult,
@@ -28,6 +29,7 @@ import {
 
 type MarkdownModule = {
   HEAPU8: Uint8Array
+  HEAPU32?: Uint32Array
   memory?: WebAssembly.Memory
   _markdown_render?: (
     ptr: number,
@@ -61,9 +63,47 @@ type MarkdownModule = {
   _markdown_get_last_metadata_len?: () => number
   _markdown_alloc_buffer?: (size: number) => number
   _markdown_free_buffer?: (ptr: number) => void
+  // Compact binary side-channel exports (optional for test mocks)
+  _markdown_get_last_features_mask?: () => number
+  _markdown_get_last_meta_ints_ptr?: () => number
+  _markdown_get_last_chunks_meta_ptr?: () => number
+  _markdown_get_last_chunks_meta_len?: () => number
 }
 
 type MarkdownModuleFactoryResult = MarkdownModule & Record<string, unknown>
+
+const FEATURE_ORDER: readonly MarkdownRenderFeature[] = [
+  'code_block',
+  'latex',
+  'mermaid',
+  'table',
+  'image',
+  'heading',
+  'link',
+  'emphasis',
+  'footnote',
+]
+
+const RENDER_MODE_ORDER: readonly MarkdownRenderMode[] = [
+  'article',
+  'about',
+  'preview',
+  'editor',
+]
+
+const CHUNK_KIND_ORDER: readonly MarkdownRenderChunkKind[] = [
+  'heading',
+  'code',
+  'paragraph',
+  'list',
+  'table',
+  'blockquote',
+  'footnotes',
+  'rule',
+  'mermaid',
+  'latex',
+  'generated',
+]
 
 let runtimeModule: MarkdownModuleFactoryResult | null = null
 let runtimePromise: Promise<{
@@ -71,6 +111,11 @@ let runtimePromise: Promise<{
   engine: MarkdownRuntimeKind
 }> | null = null
 let runtimeEngine: MarkdownRuntimeKind = 'UNKNOWN'
+
+// Persistent reusable input buffer per loaded WASM module (zero malloc/free per render)
+let inputBufferModule: MarkdownModuleFactoryResult | null = null
+let inputBufferPtr = 0
+let inputBufferCap = 0
 
 function supportsSimdMarkdown(): boolean {
   try {
@@ -105,6 +150,17 @@ function pickExport<T>(raw: Record<string, unknown>, ...names: string[]): T {
     'invariant',
     `wasm_export_missing:${names[0] ?? 'unknown'}`,
   )
+}
+
+function pickOptionalExport<T>(
+  raw: Record<string, unknown>,
+  name: string,
+): T | undefined {
+  const direct = raw[name]
+  if (direct) return direct as T
+  const underscored = raw[`_${name}`]
+  if (underscored) return underscored as T
+  return undefined
 }
 
 function mapMarkdownErrorCode(
@@ -177,6 +233,17 @@ export async function initMarkdownRuntimeModule(): Promise<{
           bindExport(getter, getter)
         }
       }
+      for (const opt of [
+        'markdown_get_last_features_mask',
+        'markdown_get_last_meta_ints_ptr',
+        'markdown_get_last_chunks_meta_ptr',
+        'markdown_get_last_chunks_meta_len',
+      ]) {
+        const fn = pickOptionalExport(raw, opt)
+        if (fn) {
+          runtimeModule![`_${opt}`] = fn
+        }
+      }
       runtimeEngine = engine
 
       return { module: runtimeModule, engine }
@@ -189,32 +256,19 @@ export async function initMarkdownRuntimeModule(): Promise<{
   return await runtimePromise
 }
 
-function readCString(
-  memory: WebAssembly.Memory,
+function getHeapBuffer(module: MarkdownModuleFactoryResult): ArrayBuffer | null {
+  return (module.memory?.buffer ?? module.HEAPU8?.buffer ?? null) as ArrayBuffer | null
+}
+
+function readCStringFromBuffer(
+  buffer: ArrayBuffer,
   ptr: number,
   len: number,
 ): string {
   if (ptr <= 0 || len <= 0) {
     return ''
   }
-
-  const view = new Uint8Array(memory.buffer, ptr, len)
-  return decodeUtf8(view)
-}
-
-function resolveModuleMemory(
-  module: MarkdownModuleFactoryResult,
-): WebAssembly.Memory | null {
-  if (module.memory) {
-    return module.memory
-  }
-
-  const heapBuffer = module.HEAPU8?.buffer
-  if (!heapBuffer) {
-    return null
-  }
-
-  return { buffer: heapBuffer } as WebAssembly.Memory
+  return decodeUtf8(new Uint8Array(buffer, ptr, len))
 }
 
 function parseStructuredTextFallback(source: string): unknown {
@@ -355,12 +409,12 @@ function parseStructuredText(raw: string): unknown {
 }
 
 function readStructured<T>(
-  memory: WebAssembly.Memory,
+  buffer: ArrayBuffer,
   ptr: number,
   len: number,
   fallback: T,
 ): T {
-  const raw = readCString(memory, ptr, len)
+  const raw = readCStringFromBuffer(buffer, ptr, len)
   if (!raw) {
     return fallback
   }
@@ -370,6 +424,47 @@ function readStructured<T>(
   } catch {
     return fallback
   }
+}
+
+function decodeFeaturesFromMask(mask: number): MarkdownRenderFeature[] {
+  const features: MarkdownRenderFeature[] = []
+  for (let i = 0; i < FEATURE_ORDER.length; i += 1) {
+    if ((mask & (1 << i)) !== 0) {
+      features.push(FEATURE_ORDER[i]!)
+    }
+  }
+  return features
+}
+
+function ensurePersistentInputBuffer(
+  module: MarkdownModuleFactoryResult,
+  alloc: (size: number) => number,
+  free: (ptr: number) => void,
+  requiredBytes: number,
+): number {
+  const minBytes = requiredBytes > 64 ? requiredBytes : 64
+  if (
+    inputBufferModule === module &&
+    inputBufferPtr > 0 &&
+    inputBufferCap >= minBytes
+  ) {
+    return inputBufferPtr
+  }
+  if (inputBufferModule === module && inputBufferPtr > 0) {
+    free(inputBufferPtr)
+    inputBufferPtr = 0
+    inputBufferCap = 0
+  }
+  let cap = 256
+  while (cap < minBytes) cap *= 2
+  const ptr = alloc(cap)
+  if (ptr <= 0) {
+    return 0
+  }
+  inputBufferModule = module
+  inputBufferPtr = ptr
+  inputBufferCap = cap
+  return ptr
 }
 
 const now = () => {
@@ -462,7 +557,9 @@ export async function renderMarkdownPayloadWithRuntime(
   const source = normalizeMarkdownSource(payload.source)
 
   const initStartedAt = now()
-  const { module, engine } = await initMarkdownRuntimeModule()
+  const { module, engine } = runtimeModule
+    ? { module: runtimeModule, engine: runtimeEngine }
+    : await initMarkdownRuntimeModule()
   timings.initMs = now() - initStartedAt
 
   if (!module) {
@@ -512,143 +609,222 @@ export async function renderMarkdownPayloadWithRuntime(
   }
 
   const encodeStartedAt = now()
-  const bytes = encodeUtf8(source)
-  const ptr = alloc(bytes.byteLength)
+  // Worst-case UTF-8 expansion from UTF-16 is 3 bytes per code unit
+  const maxEncodedBytes = source.length * 3
+  const ptr = ensurePersistentInputBuffer(module, alloc, free, maxEncodedBytes)
   if (ptr <= 0) {
     return null
   }
 
-  try {
-    module.HEAPU8.set(bytes, ptr)
-    timings.encodeMs = now() - encodeStartedAt
+  const encodeHeap = getHeapBuffer(module)
+  if (!encodeHeap) {
+    return null
+  }
+  const destView = new Uint8Array(encodeHeap, ptr, inputBufferCap)
+  const writtenBytes = encodeUtf8Into(source, destView)
+  timings.encodeMs = now() - encodeStartedAt
 
-    const renderStartedAt = now()
-    const ok =
-      render === module._markdown_render_profile
-        ? module._markdown_render_profile(
-            ptr,
-            bytes.byteLength,
-            payload.allowLatex === false ? 0 : 1,
-            payload.allowMermaid === false ? 0 : 1,
-            payloadModeToWasmMode(payloadMode),
-            5,
-          )
-        : module._markdown_render?.(
-            ptr,
-            bytes.byteLength,
-            payload.allowLatex === false ? 0 : 1,
-            payload.allowMermaid === false ? 0 : 1,
-            4,
-          )
-    timings.wasmRenderMs = now() - renderStartedAt
-
-    const memory = resolveModuleMemory(module)
-    if (!memory) {
-      return null
-    }
-    if (ok !== 1) {
-      const error = readCString(memory, getErrorPtr(), getErrorLen())
-      if (error) {
-        throw createMarkdownRuntimeError(
-          mapMarkdownErrorCode(getErrorCode(), error),
-          `markdown_wasm_render_failed:${error}`,
+  const renderStartedAt = now()
+  const ok =
+    render === module._markdown_render_profile
+      ? module._markdown_render_profile(
+          ptr,
+          writtenBytes,
+          payload.allowLatex === false ? 0 : 1,
+          payload.allowMermaid === false ? 0 : 1,
+          payloadModeToWasmMode(payloadMode),
+          5,
         )
-      }
-      return null
+      : module._markdown_render?.(
+          ptr,
+          writtenBytes,
+          payload.allowLatex === false ? 0 : 1,
+          payload.allowMermaid === false ? 0 : 1,
+          4,
+        )
+  timings.wasmRenderMs = now() - renderStartedAt
+
+  const heapBuffer = getHeapBuffer(module)
+  if (!heapBuffer) {
+    return null
+  }
+  if (ok !== 1) {
+    const error = readCStringFromBuffer(heapBuffer, getErrorPtr(), getErrorLen())
+    if (error) {
+      throw createMarkdownRuntimeError(
+        mapMarkdownErrorCode(getErrorCode(), error),
+        `markdown_wasm_render_failed:${error}`,
+      )
     }
+    return null
+  }
 
-    const htmlStartedAt = now()
-    const html = readCString(memory, getHtmlPtr(), getHtmlLen())
-    timings.readHtmlMs = now() - htmlStartedAt
+  const htmlStartedAt = now()
+  const htmlPtr = getHtmlPtr()
+  const htmlLen = getHtmlLen()
+  const html = readCStringFromBuffer(heapBuffer, htmlPtr, htmlLen)
+  timings.readHtmlMs = now() - htmlStartedAt
 
-    const metadataStartedAt = now()
-    const rendererVersion =
-      readCString(memory, getRendererVersionPtr(), getRendererVersionLen()) ||
-      MARKDOWN_RENDERER_VERSION
-    timings.readMetadataMs = now() - metadataStartedAt
+  const metadataStartedAt = now()
+  const rendererVersion =
+    readCStringFromBuffer(
+      heapBuffer,
+      getRendererVersionPtr(),
+      getRendererVersionLen(),
+    ) || MARKDOWN_RENDERER_VERSION
+  timings.readMetadataMs = now() - metadataStartedAt
 
-    const renderResultBase = () => ({
+  const sourceIdentity = resolveMarkdownSourceIdentityFromNormalized(
+    source,
+    payload,
+  )
+
+  if (payloadMode === 'html-only') {
+    return authorizeMarkdownRuntimeResult({
       html: html as MarkdownSafeHtml,
       parser: MARKDOWN_RENDER_PARSER,
       rawSource: payload.source,
       normalizedSource: source,
-      sourceIdentity: resolveMarkdownSourceIdentity(payload),
+      sourceIdentity,
+      engine,
+      rendererVersion,
+      timings: finalizeTimings(timings, startedAt),
     })
-    if (payloadMode === 'html-only') {
-      return authorizeMarkdownRuntimeResult({
-        ...renderResultBase(),
-        engine,
-        rendererVersion,
-        timings: finalizeTimings(timings, startedAt),
-      })
+  }
+
+  const featuresStartedAt = now()
+  const features: MarkdownRenderFeature[] = module._markdown_get_last_features_mask
+    ? decodeFeaturesFromMask(module._markdown_get_last_features_mask())
+    : readStructured<MarkdownRenderFeature[]>(
+        heapBuffer,
+        getFeaturesPtr(),
+        getFeaturesLen(),
+        [],
+      )
+  timings.readFeaturesMs = now() - featuresStartedAt
+
+  const metadataReadStartedAt = now()
+  let metadata: MarkdownRenderMetadata
+  if (module._markdown_get_last_meta_ints_ptr) {
+    const metaPtr = module._markdown_get_last_meta_ints_ptr()
+    const metaInts = new Uint32Array(heapBuffer, metaPtr, 8)
+    metadata = {
+      mode: RENDER_MODE_ORDER[metaInts[0]!] ?? 'article',
+      baseUrl: '',
+      allowLatex: metaInts[1] !== 0,
+      allowMermaid: metaInts[2] !== 0,
+      sourceLength: metaInts[3]!,
+      sourceLineCount: metaInts[4]!,
+      normalizedSourceLength: metaInts[5]!,
+      featureCount: metaInts[6]!,
+      placeholderCount: metaInts[7]!,
+      rendererVersion,
     }
-
-    const featuresStartedAt = now()
-    const features = readStructured<MarkdownSafeRenderResult['features']>(
-      memory,
-      getFeaturesPtr(),
-      getFeaturesLen(),
-      [],
-    )
-    timings.readFeaturesMs = now() - featuresStartedAt
-
-    const metadataReadStartedAt = now()
-    const metadata = readStructured<MarkdownRenderMetadata>(
-      memory,
+  } else {
+    metadata = readStructured<MarkdownRenderMetadata>(
+      heapBuffer,
       getMetadataPtr(),
       getMetadataLen(),
       buildDefaultMetadata(payload, source, features, 0, rendererVersion),
     )
-    timings.readMetadataMs += now() - metadataReadStartedAt
+  }
+  timings.readMetadataMs += now() - metadataReadStartedAt
 
-    if (payloadMode === 'summary') {
-      return authorizeMarkdownRuntimeResult({
-        ...renderResultBase(),
-        engine,
-        features,
-        metadata,
-        rendererVersion,
-        timings: finalizeTimings(timings, startedAt),
-      })
-    }
-
-    const placeholdersStartedAt = now()
-    const placeholders = readStructured<MarkdownRenderPlaceholder[]>(
-      memory,
-      getPlaceholdersPtr(),
-      getPlaceholdersLen(),
-      [],
-    )
-    timings.readPlaceholdersMs = now() - placeholdersStartedAt
-
-    const safeResult = {
-      ...renderResultBase(),
+  if (payloadMode === 'summary') {
+    return authorizeMarkdownRuntimeResult({
+      html: html as MarkdownSafeHtml,
+      parser: MARKDOWN_RENDER_PARSER,
+      rawSource: payload.source,
+      normalizedSource: source,
+      sourceIdentity,
+      engine,
       features,
-      placeholders,
-      rendererVersion,
       metadata,
-    }
-    if (payloadMode === 'chunks') {
-      const chunks = readStructured<MarkdownRenderChunk[]>(
-        memory,
+      rendererVersion,
+      timings: finalizeTimings(timings, startedAt),
+    })
+  }
+
+  const placeholdersStartedAt = now()
+  const placeholders =
+    payloadMode === 'chunks'
+      ? ([] as MarkdownRenderPlaceholder[])
+      : readStructured<MarkdownRenderPlaceholder[]>(
+          heapBuffer,
+          getPlaceholdersPtr(),
+          getPlaceholdersLen(),
+          [],
+        )
+  timings.readPlaceholdersMs = now() - placeholdersStartedAt
+
+  if (payloadMode === 'chunks') {
+    let chunks: MarkdownRenderChunk[]
+    if (
+      module._markdown_get_last_chunks_meta_ptr &&
+      module._markdown_get_last_chunks_meta_len
+    ) {
+      const metaLen = module._markdown_get_last_chunks_meta_len()
+      const chunkCount = metaLen >>> 2
+      chunks = new Array<MarkdownRenderChunk>(chunkCount)
+      if (chunkCount > 0) {
+        const metaPtr = module._markdown_get_last_chunks_meta_ptr()
+        const meta = new Uint32Array(heapBuffer, metaPtr, metaLen)
+        const htmlIsAscii = html.length === htmlLen
+        for (let i = 0; i < chunkCount; i += 1) {
+          const base = i << 2
+          const kindCode = meta[base]!
+          const estimatedSize = meta[base + 1]!
+          const start = meta[base + 2]!
+          const end = meta[base + 3]!
+          const chunkHtml = htmlIsAscii
+            ? html.slice(start, end)
+            : readCStringFromBuffer(heapBuffer, htmlPtr + start, end - start)
+          chunks[i] = {
+            key: `md-${i}-${start}`,
+            kind: CHUNK_KIND_ORDER[kindCode] ?? 'generated',
+            html: chunkHtml as MarkdownSafeHtml,
+            estimatedSize,
+            htmlStartOffset: start,
+            htmlEndOffset: end,
+          }
+        }
+      }
+    } else {
+      chunks = readStructured<MarkdownRenderChunk[]>(
+        heapBuffer,
         getChunksPtr(),
         getChunksLen(),
         [],
       )
-      return authorizeMarkdownRuntimeResult({
-        ...safeResult,
-        chunks,
-        engine,
-        timings: finalizeTimings(timings, startedAt),
-      })
     }
 
     return authorizeMarkdownRuntimeResult({
-      ...safeResult,
+      html: html as MarkdownSafeHtml,
+      parser: MARKDOWN_RENDER_PARSER,
+      rawSource: payload.source,
+      normalizedSource: source,
+      sourceIdentity,
+      features,
+      placeholders,
+      rendererVersion,
+      metadata,
+      chunks,
       engine,
       timings: finalizeTimings(timings, startedAt),
     })
-  } finally {
-    free(ptr)
   }
+
+  return authorizeMarkdownRuntimeResult({
+    html: html as MarkdownSafeHtml,
+    parser: MARKDOWN_RENDER_PARSER,
+    rawSource: payload.source,
+    normalizedSource: source,
+    sourceIdentity,
+    features,
+    placeholders,
+    rendererVersion,
+    metadata,
+    engine,
+    timings: finalizeTimings(timings, startedAt),
+  })
 }

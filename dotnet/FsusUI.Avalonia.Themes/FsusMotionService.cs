@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Avalonia.Animation.Easings;
 
 namespace FsusUI.Avalonia.Themes;
@@ -83,6 +84,77 @@ public sealed class FsusMotionModeChangedEventArgs : EventArgs
 public sealed class FsusMotionService
 {
   private const int MaxStaggerIndex = 19;
+  private const int PresetCount = 5;
+  private const int ModeCount = 3;
+  private const int PhaseCount = 2;
+
+  private static readonly PresetContract ControlFeedbackContract = new(
+    FsusTokens.MotionDurationControlFastTimeSpan,
+    FsusTokens.MotionDurationControlFastName,
+    FsusTokens.MotionEasingStandardEasing,
+    FsusTokens.MotionEasingStandardName,
+    new FsusMotionVisualState(0.96d, FsusMotionTransform.Terminal),
+    FsusMotionVisualState.Terminal,
+    true);
+
+  private static readonly PresetContract PanelEnterContract = new(
+    FsusTokens.MotionDurationPanelTimeSpan,
+    FsusTokens.MotionDurationPanelName,
+    FsusTokens.MotionEasingEmphasizedEasing,
+    FsusTokens.MotionEasingEmphasizedName,
+    new FsusMotionVisualState(
+      0d,
+      FsusMotionTransform.TranslateY(FsusTokens.MotionDistanceMediumDouble)),
+    new FsusMotionVisualState(
+      0d,
+      FsusMotionTransform.TranslateY(FsusTokens.MotionDistanceMediumDouble)),
+    true);
+
+  private static readonly PresetContract OverlayTransitionContract = new(
+    FsusTokens.MotionDurationPanelTimeSpan,
+    FsusTokens.MotionDurationPanelName,
+    FsusTokens.MotionEasingEmphasizedEasing,
+    FsusTokens.MotionEasingEmphasizedName,
+    new FsusMotionVisualState(
+      0d,
+      FsusMotionTransform.TranslateY(FsusTokens.MotionDistanceSmallDouble)),
+    new FsusMotionVisualState(0d, FsusMotionTransform.Terminal),
+    true);
+
+  private static readonly PresetContract ListItemAppearanceContract = new(
+    FsusTokens.MotionDurationControlTimeSpan,
+    FsusTokens.MotionDurationControlName,
+    FsusTokens.MotionEasingStandardEasing,
+    FsusTokens.MotionEasingStandardName,
+    new FsusMotionVisualState(
+      0d,
+      FsusMotionTransform.TranslateY(FsusTokens.MotionDistanceSmallDouble)),
+    new FsusMotionVisualState(
+      0d,
+      FsusMotionTransform.TranslateY(FsusTokens.MotionDistanceSmallDouble)),
+    true);
+
+  private static readonly PresetContract ActionRowSafeContract = new(
+    FsusTokens.MotionDurationControlFastTimeSpan,
+    FsusTokens.MotionDurationControlFastName,
+    FsusTokens.MotionEasingStandardEasing,
+    FsusTokens.MotionEasingStandardName,
+    new FsusMotionVisualState(0.98d, FsusMotionTransform.Terminal),
+    new FsusMotionVisualState(0.98d, FsusMotionTransform.Terminal),
+    true);
+
+  private static readonly PresetContract[] PresetContracts =
+  [
+    ControlFeedbackContract,
+    PanelEnterContract,
+    OverlayTransitionContract,
+    ListItemAppearanceContract,
+    ActionRowSafeContract,
+  ];
+
+  // Cached immutable plans for zero-allocation resolution on standard presets/modes/phases.
+  private static readonly FsusMotionPlan[] BasePlanCache = BuildBasePlanCache();
+  private static readonly FsusMotionPlan[] StaggeredListPlans = BuildStaggeredListPlans();
 
   public FsusMotionService(
     FsusMotionMode mode = FsusMotionMode.System,
@@ -126,31 +198,96 @@ public sealed class FsusMotionService
         currentEffectiveMode));
   }
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public FsusMotionPlan Resolve(FsusMotionPreset preset) =>
-    Resolve(new FsusMotionRequest(preset));
+    ResolveCore(preset, FsusMotionPhase.Enter, 0);
 
   public FsusMotionPlan Resolve(FsusMotionRequest request)
   {
     ArgumentNullException.ThrowIfNull(request);
+    return ResolveCore(request.Preset, request.Phase, request.Index);
+  }
 
-    var contract = GetPresetContract(request.Preset);
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private FsusMotionPlan ResolveCore(FsusMotionPreset preset, FsusMotionPhase phase, int index)
+  {
+    var mode = ResolveEffectiveMode();
+    var presetIndex = (uint)preset;
+    var phaseIndex = (uint)phase;
+    if (presetIndex < PresetCount && phaseIndex < PhaseCount)
+    {
+      if (preset == FsusMotionPreset.ListItemAppearance && mode == FsusResolvedMotionMode.Enabled)
+      {
+        var clamped = Math.Clamp(index, 0, MaxStaggerIndex);
+        return StaggeredListPlans[((int)phaseIndex * (MaxStaggerIndex + 1)) + clamped];
+      }
+      return BasePlanCache[(((int)presetIndex * ModeCount) + (int)mode) * PhaseCount + (int)phaseIndex];
+    }
+
+    return BuildPlan(preset, phase, mode, index);
+  }
+
+  private static FsusMotionPlan[] BuildBasePlanCache()
+  {
+    var cache = new FsusMotionPlan[PresetCount * ModeCount * PhaseCount];
+    for (var preset = 0; preset < PresetCount; preset += 1)
+    {
+      for (var mode = 0; mode < ModeCount; mode += 1)
+      {
+        for (var phase = 0; phase < PhaseCount; phase += 1)
+        {
+          cache[((preset * ModeCount) + mode) * PhaseCount + phase] = BuildPlan(
+            (FsusMotionPreset)preset,
+            (FsusMotionPhase)phase,
+            (FsusResolvedMotionMode)mode,
+            0);
+        }
+      }
+    }
+    return cache;
+  }
+
+  private static FsusMotionPlan[] BuildStaggeredListPlans()
+  {
+    var count = MaxStaggerIndex + 1;
+    var cache = new FsusMotionPlan[PhaseCount * count];
+    for (var phase = 0; phase < PhaseCount; phase += 1)
+    {
+      for (var index = 0; index < count; index += 1)
+      {
+        cache[(phase * count) + index] = BuildPlan(
+          FsusMotionPreset.ListItemAppearance,
+          (FsusMotionPhase)phase,
+          FsusResolvedMotionMode.Enabled,
+          index);
+      }
+    }
+    return cache;
+  }
+
+  private static FsusMotionPlan BuildPlan(
+    FsusMotionPreset preset,
+    FsusMotionPhase phase,
+    FsusResolvedMotionMode mode,
+    int index)
+  {
+    var contract = GetPresetContract(preset);
     var terminal = FsusMotionVisualState.Terminal;
-    var mode = EffectiveMode;
     var usePresetMotion = mode == FsusResolvedMotionMode.Enabled;
-    var leaving = request.Phase == FsusMotionPhase.Leave;
+    var leaving = phase == FsusMotionPhase.Leave;
     var duration = mode switch
     {
       FsusResolvedMotionMode.Disabled => TimeSpan.Zero,
       FsusResolvedMotionMode.Reduced => TimeSpan.FromMilliseconds(1),
       _ => contract.Duration,
     };
-    var delay = usePresetMotion && request.Preset == FsusMotionPreset.ListItemAppearance
-      ? FsusTokens.MotionStaggerDefaultTimeSpan * Math.Clamp(request.Index, 0, MaxStaggerIndex)
+    var delay = usePresetMotion && preset == FsusMotionPreset.ListItemAppearance
+      ? FsusTokens.MotionStaggerDefaultTimeSpan * Math.Clamp(index, 0, MaxStaggerIndex)
       : TimeSpan.Zero;
 
     return new FsusMotionPlan(
-      request.Preset,
-      request.Phase,
+      preset,
+      phase,
       mode,
       duration,
       delay,
@@ -164,6 +301,7 @@ public sealed class FsusMotionService
       contract.PreservesFocus);
   }
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   private FsusResolvedMotionMode ResolveEffectiveMode() =>
     RequestedMode switch
     {
@@ -173,64 +311,16 @@ public sealed class FsusMotionService
       _ => FsusResolvedMotionMode.Enabled,
     };
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   private static FsusMotionMode NormalizeMode(FsusMotionMode mode) =>
-    Enum.IsDefined(typeof(FsusMotionMode), mode) ? mode : FsusMotionMode.System;
+    Enum.IsDefined(mode) ? mode : FsusMotionMode.System;
 
-  private static PresetContract GetPresetContract(FsusMotionPreset preset) =>
-    preset switch
-    {
-      FsusMotionPreset.ControlFeedback => new PresetContract(
-        FsusTokens.MotionDurationControlFastTimeSpan,
-        FsusTokens.MotionDurationControlFastName,
-        FsusTokens.MotionEasingStandardEasing,
-        FsusTokens.MotionEasingStandardName,
-        new FsusMotionVisualState(0.96d, FsusMotionTransform.Terminal),
-        FsusMotionVisualState.Terminal,
-        true),
-      FsusMotionPreset.PanelEnter => new PresetContract(
-        FsusTokens.MotionDurationPanelTimeSpan,
-        FsusTokens.MotionDurationPanelName,
-        FsusTokens.MotionEasingEmphasizedEasing,
-        FsusTokens.MotionEasingEmphasizedName,
-        new FsusMotionVisualState(
-          0d,
-          FsusMotionTransform.TranslateY(FsusTokens.MotionDistanceMediumDouble)),
-        new FsusMotionVisualState(
-          0d,
-          FsusMotionTransform.TranslateY(FsusTokens.MotionDistanceMediumDouble)),
-        true),
-      FsusMotionPreset.OverlayTransition => new PresetContract(
-        FsusTokens.MotionDurationPanelTimeSpan,
-        FsusTokens.MotionDurationPanelName,
-        FsusTokens.MotionEasingEmphasizedEasing,
-        FsusTokens.MotionEasingEmphasizedName,
-        new FsusMotionVisualState(
-          0d,
-          FsusMotionTransform.TranslateY(FsusTokens.MotionDistanceSmallDouble)),
-        new FsusMotionVisualState(0d, FsusMotionTransform.Terminal),
-        true),
-      FsusMotionPreset.ListItemAppearance => new PresetContract(
-        FsusTokens.MotionDurationControlTimeSpan,
-        FsusTokens.MotionDurationControlName,
-        FsusTokens.MotionEasingStandardEasing,
-        FsusTokens.MotionEasingStandardName,
-        new FsusMotionVisualState(
-          0d,
-          FsusMotionTransform.TranslateY(FsusTokens.MotionDistanceSmallDouble)),
-        new FsusMotionVisualState(
-          0d,
-          FsusMotionTransform.TranslateY(FsusTokens.MotionDistanceSmallDouble)),
-        true),
-      FsusMotionPreset.ActionRowSafe => new PresetContract(
-        FsusTokens.MotionDurationControlFastTimeSpan,
-        FsusTokens.MotionDurationControlFastName,
-        FsusTokens.MotionEasingStandardEasing,
-        FsusTokens.MotionEasingStandardName,
-        new FsusMotionVisualState(0.98d, FsusMotionTransform.Terminal),
-        new FsusMotionVisualState(0.98d, FsusMotionTransform.Terminal),
-        true),
-      _ => GetPresetContract(FsusMotionPreset.ControlFeedback),
-    };
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static PresetContract GetPresetContract(FsusMotionPreset preset)
+  {
+    var index = (uint)preset;
+    return index < PresetCount ? PresetContracts[index] : ControlFeedbackContract;
+  }
 
   private sealed record PresetContract(
     TimeSpan Duration,

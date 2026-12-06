@@ -120,71 +120,138 @@ const readNumber = (style: CSSStyleDeclaration, token: string, fallback: number)
   return Number.isFinite(parsed) ? parsed : fallback
 }
 
+const motionRuntimeEqual = (a: FsusMotionRuntime, b: FsusMotionRuntime) =>
+  a.mode === b.mode &&
+  a.preset === b.preset &&
+  a.enabled === b.enabled &&
+  a.reduced === b.reduced &&
+  a.disabled === b.disabled &&
+  a.controlFastMs === b.controlFastMs &&
+  a.controlMs === b.controlMs &&
+  a.dragBlurPx === b.dragBlurPx &&
+  a.dragMaxOffsetPx === b.dragMaxOffsetPx &&
+  a.dragScaleDelta === b.dragScaleDelta &&
+  a.dragTrailOpacity === b.dragTrailOpacity &&
+  a.scrollMaxOffsetPx === b.scrollMaxOffsetPx &&
+  a.scrollIdleMs === b.scrollIdleMs &&
+  a.scrollSettleMs === b.scrollSettleMs &&
+  a.scrollTrailOpacity === b.scrollTrailOpacity &&
+  a.spring.damping === b.spring.damping &&
+  a.spring.mass === b.spring.mass &&
+  a.spring.stiffness === b.spring.stiffness
+
 export const getFsusMotionRuntime = (): FsusMotionRuntime => {
   if (typeof document === 'undefined' || typeof window === 'undefined') return defaultRuntime
   const root = document.documentElement
-  const style = getComputedStyle(root)
-  const configured = root.dataset.fsusMotion as FsusMotionRuntimeMode | undefined
+  const configured = root.dataset.fsusMotion as
+    | FsusMotionRuntimeMode
+    | 'system'
+    | undefined
   const mode: FsusMotionRuntimeMode =
-    configured ??
-    (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'reduced' : 'enabled')
+    configured === 'enabled' || configured === 'reduced' || configured === 'disabled'
+      ? configured
+      : window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        ? 'reduced'
+        : 'enabled'
   const preset = (root.dataset.fsusMotionPreset as FsusMotionPresetMode | undefined) ?? 'standard'
   const enabled = mode === 'enabled'
+  if (!enabled) {
+    return {
+      controlFastMs: 1,
+      controlMs: 1,
+      disabled: mode === 'disabled',
+      dragBlurPx: 0,
+      dragMaxOffsetPx: 0,
+      dragScaleDelta: 0,
+      dragTrailOpacity: 0,
+      enabled: false,
+      mode,
+      preset,
+      reduced: true,
+      scrollMaxOffsetPx: 0,
+      scrollIdleMs: 1,
+      scrollSettleMs: 1,
+      scrollTrailOpacity: 0,
+      spring: { damping: 1, mass: 1, stiffness: 1000 },
+    }
+  }
+  const style = getComputedStyle(root)
   const sp = presetSpring[preset] ?? defaultRuntime.spring
 
   return {
-    controlFastMs: enabled ? readMs(style, '--fsus-motion-control-fast', 140) : 1,
-    controlMs: enabled ? readMs(style, '--fsus-motion-control', 220) : 1,
-    disabled: mode === 'disabled',
-    dragBlurPx: enabled ? readNumber(style, '--fsus-motion-drag-blur', 0) : 0,
-    dragMaxOffsetPx: enabled ? readNumber(style, '--fsus-motion-drag-max-offset', 3) : 0,
-    dragScaleDelta: enabled ? readNumber(style, '--fsus-motion-drag-scale', 0) : 0,
-    dragTrailOpacity: enabled ? readNumber(style, '--fsus-motion-drag-trail-opacity', 0) : 0,
-    enabled,
+    controlFastMs: readMs(style, '--fsus-motion-control-fast', 140),
+    controlMs: readMs(style, '--fsus-motion-control', 220),
+    disabled: false,
+    dragBlurPx: readNumber(style, '--fsus-motion-drag-blur', 0),
+    dragMaxOffsetPx: readNumber(style, '--fsus-motion-drag-max-offset', 3),
+    dragScaleDelta: readNumber(style, '--fsus-motion-drag-scale', 0),
+    dragTrailOpacity: readNumber(style, '--fsus-motion-drag-trail-opacity', 0),
+    enabled: true,
     mode,
     preset,
-    reduced: mode === 'reduced' || mode === 'disabled',
-    scrollMaxOffsetPx: enabled ? readNumber(style, '--fsus-motion-scroll-max-offset', 3) : 0,
-    scrollIdleMs: enabled ? readMs(style, '--fsus-motion-scroll-idle', 110) : 1,
-    scrollSettleMs: enabled ? readMs(style, '--fsus-motion-scroll-settle', 100) : 1,
-    scrollTrailOpacity: enabled ? readNumber(style, '--fsus-motion-scroll-trail-opacity', 0) : 0,
+    reduced: false,
+    scrollMaxOffsetPx: readNumber(style, '--fsus-motion-scroll-max-offset', 3),
+    scrollIdleMs: readMs(style, '--fsus-motion-scroll-idle', 110),
+    scrollSettleMs: readMs(style, '--fsus-motion-scroll-settle', 100),
+    scrollTrailOpacity: readNumber(style, '--fsus-motion-scroll-trail-opacity', 0),
     spring: {
-      damping: enabled ? readNumber(style, '--fsus-motion-spring-damping', sp.damping) : 1,
-      mass: enabled ? readNumber(style, '--fsus-motion-spring-mass', sp.mass) : 1,
-      stiffness: enabled ? readNumber(style, '--fsus-motion-spring-stiffness', sp.stiffness) : 1000,
+      damping: readNumber(style, '--fsus-motion-spring-damping', sp.damping),
+      mass: readNumber(style, '--fsus-motion-spring-mass', sp.mass),
+      stiffness: readNumber(style, '--fsus-motion-spring-stiffness', sp.stiffness),
     },
   }
 }
 
-export const useFsusMotionRuntime = (): ComputedRef<FsusMotionRuntime> => {
-  const runtime = ref(getFsusMotionRuntime())
-  let cleanupMedia: (() => void) | undefined
-  let observer: MutationObserver | undefined
-  const refresh = () => {
-    runtime.value = getFsusMotionRuntime()
-  }
+// Single shared ref-counted MutationObserver + matchMedia across all mounted components
+const sharedMotionRuntime = /*#__PURE__*/ shallowRef<FsusMotionRuntime>(defaultRuntime)
+let sharedMotionRuntimeConsumers = 0
+let sharedMotionObserver: MutationObserver | undefined
+let sharedMotionMediaCleanup: (() => void) | undefined
 
-  onMounted(() => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return
+const refreshSharedMotionRuntime = () => {
+  const next = getFsusMotionRuntime()
+  if (!motionRuntimeEqual(sharedMotionRuntime.value, next)) {
+    sharedMotionRuntime.value = next
+  }
+}
+
+const retainSharedMotionRuntime = () => {
+  sharedMotionRuntimeConsumers += 1
+  if (sharedMotionRuntimeConsumers === 1 && typeof window !== 'undefined' && typeof document !== 'undefined') {
+    refreshSharedMotionRuntime()
     const media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
     if (media?.addEventListener) {
-      media.addEventListener('change', refresh)
-      cleanupMedia = () => media.removeEventListener('change', refresh)
+      media.addEventListener('change', refreshSharedMotionRuntime)
+      sharedMotionMediaCleanup = () => media.removeEventListener('change', refreshSharedMotionRuntime)
     }
-    observer = new MutationObserver(refresh)
-    observer.observe(document.documentElement, {
+    sharedMotionObserver = new MutationObserver(refreshSharedMotionRuntime)
+    sharedMotionObserver.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['data-fsus-motion', 'data-fsus-motion-preset', 'style'],
     })
-    refresh()
-  })
+  } else {
+    refreshSharedMotionRuntime()
+  }
+}
 
-  onBeforeUnmount(() => {
-    cleanupMedia?.()
-    observer?.disconnect()
-  })
+const releaseSharedMotionRuntime = () => {
+  sharedMotionRuntimeConsumers = Math.max(0, sharedMotionRuntimeConsumers - 1)
+  if (sharedMotionRuntimeConsumers === 0) {
+    sharedMotionMediaCleanup?.()
+    sharedMotionMediaCleanup = undefined
+    sharedMotionObserver?.disconnect()
+    sharedMotionObserver = undefined
+  }
+}
 
-  return computed(() => runtime.value)
+export const useFsusMotionRuntime = (): ComputedRef<FsusMotionRuntime> => {
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    refreshSharedMotionRuntime()
+  }
+  onMounted(retainSharedMotionRuntime)
+  onBeforeUnmount(releaseSharedMotionRuntime)
+
+  return computed(() => sharedMotionRuntime.value)
 }
 
 export const useFsusReducedMotion = () => {
@@ -234,7 +301,7 @@ export const createFsusSpring = (
   }
 
   const step = (now: number) => {
-    const dt = Math.min((now - lastTime) / 1000, 0.064)
+    const dt = Math.max(0, Math.min((now - lastTime) / 1000, 0.064))
     lastTime = now
     const displacement = current - target
     const springForce = -stiffness * displacement

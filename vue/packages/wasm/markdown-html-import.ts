@@ -179,25 +179,43 @@ const isControlChar = (code: number) =>
 
 const DANGEROUS_SCHEME =
   /^(?:javascript|vbscript|data:text\/html|data:image\/svg)/i
+const URL_CHAR_REF_RE = /&(#x?[0-9a-f]+|colon|tab|newline);/gi
+const SCHEME_PREFIX_RE = /^[a-z][a-z0-9+.-]*:/i
+const ALLOWED_SCHEME_RE = /^(?:https?:|mailto:)/i
+const CSS_URL_RE = /url\s*\(/i
+const CSS_EXPRESSION_RE = /expression\s*\(/i
+const ATTR_RE =
+  /([a-z_:][\w:.-]*)(?:\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+)))?/gi
+const CLOSE_TAG_STICKY_RE = /<\/([a-z][\w:-]*)\s*>/iy
+const OPEN_TAG_STICKY_RE = /<([a-z][\w:-]*)\b([^>]*?)(\/?)>/iy
+const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g
+const HTML_ESCAPE_RE = /[&<>"']/g
+const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+}
+const EMPTY_FROZEN_ATTRS: Readonly<Record<string, string>> = Object.freeze({})
 
-const decodeUrlCharacterReferences = (value: string) =>
-  value.replace(
-    /&(#x?[0-9a-f]+|colon|tab|newline);/gi,
-    (whole, body: string) => {
-      const normalized = body.toLowerCase()
-      if (normalized === 'colon') return ':'
-      if (normalized === 'tab') return '\t'
-      if (normalized === 'newline') return '\n'
-      const hex = normalized.startsWith('#x')
-      const digits = normalized.slice(hex ? 2 : 1)
-      const code = Number.parseInt(digits, hex ? 16 : 10)
-      return Number.isFinite(code) ? String.fromCodePoint(code) : whole
-    },
-  )
+const decodeUrlCharacterReferences = (value: string) => {
+  if (!value.includes('&')) return value
+  return value.replace(URL_CHAR_REF_RE, (whole, body: string) => {
+    const normalized = body.toLowerCase()
+    if (normalized === 'colon') return ':'
+    if (normalized === 'tab') return '\t'
+    if (normalized === 'newline') return '\n'
+    const hex = normalized.startsWith('#x')
+    const digits = normalized.slice(hex ? 2 : 1)
+    const code = Number.parseInt(digits, hex ? 16 : 10)
+    return Number.isFinite(code) ? String.fromCodePoint(code) : whole
+  })
+}
 
 type OpenElement = {
   tag: string
-  attrs: Record<string, string>
+  attrs: Readonly<Record<string, string>>
   children: MarkdownHtmlImportNode[]
 }
 
@@ -209,38 +227,37 @@ const finding = (
   Object.freeze({ kind, code, ...(detail ? { detail } : {}) })
 
 const stripControl = (value: string, findings: MarkdownHtmlImportFinding[]) => {
-  let cleaned = ''
-  let removed = false
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index)
-    if (isControlChar(code)) {
-      removed = true
-      continue
+  const len = value.length
+  let firstBad = -1
+  for (let i = 0; i < len; i += 1) {
+    if (isControlChar(value.charCodeAt(i))) {
+      firstBad = i
+      break
     }
-    cleaned += value[index]
   }
-  if (!removed) return value
+  if (firstBad === -1) return value
+  let cleaned = value.slice(0, firstBad)
+  for (let i = firstBad + 1; i < len; i += 1) {
+    const code = value.charCodeAt(i)
+    if (!isControlChar(code)) cleaned += value[i]
+  }
   findings.push(finding('removed', 'control-character'))
   return cleaned
 }
 
 const isSafeUrl = (value: string) => {
   const trimmed = decodeUrlCharacterReferences(value).trim()
-  const schemeProbe = [...trimmed]
-    .filter((char) => {
-      const code = char.charCodeAt(0)
-      return code > 32 && code !== 127
-    })
-    .join('')
   if (trimmed.length === 0) return false
+  let schemeProbe = ''
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i)
+    if (code > 32 && code !== 127) schemeProbe += trimmed[i]
+  }
   if (DANGEROUS_SCHEME.test(schemeProbe)) return false
-  if (
-    /^[a-z][a-z0-9+.-]*:/i.test(schemeProbe) &&
-    !/^(https?:|mailto:)/i.test(schemeProbe)
-  ) {
+  if (SCHEME_PREFIX_RE.test(schemeProbe) && !ALLOWED_SCHEME_RE.test(schemeProbe)) {
     return false
   }
-  return !/url\s*\(/i.test(trimmed)
+  return !CSS_URL_RE.test(trimmed)
 }
 
 const parseAttrs = (
@@ -248,13 +265,23 @@ const parseAttrs = (
   findings: MarkdownHtmlImportFinding[],
   budget: MarkdownHtmlImportBudget,
   stats: { attributes: number },
-) => {
+): Readonly<Record<string, string>> => {
+  if (raw.length === 0) return EMPTY_FROZEN_ATTRS
+  let hasNonSpace = false
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw.charCodeAt(i) > 32) {
+      hasNonSpace = true
+      break
+    }
+  }
+  if (!hasNonSpace) return EMPTY_FROZEN_ATTRS
+
   const attrs: Record<string, string> = {}
-  const attrRe =
-    /([a-z_:][\w:.-]*)(?:\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+)))?/gi
+  let hasAny = false
+  ATTR_RE.lastIndex = 0
   let match: RegExpExecArray | null
   let seen = 0
-  while ((match = attrRe.exec(raw))) {
+  while ((match = ATTR_RE.exec(raw))) {
     stats.attributes += 1
     seen += 1
     if (seen > budget.maxAttributes) {
@@ -281,13 +308,13 @@ const parseAttrs = (
     }
     if (name === 'style') {
       findings.push(
-        /url\s*\(/i.test(value) || /expression\s*\(/i.test(value)
+        CSS_URL_RE.test(value) || CSS_EXPRESSION_RE.test(value)
           ? finding('blocked', 'css-url')
           : finding('removed', 'attr:style'),
       )
       continue
     }
-    if (/url\s*\(/i.test(value) || /expression\s*\(/i.test(value)) {
+    if (CSS_URL_RE.test(value) || CSS_EXPRESSION_RE.test(value)) {
       findings.push(finding('blocked', 'css-url'))
       continue
     }
@@ -300,40 +327,54 @@ const parseAttrs = (
       continue
     }
     attrs[name] = value
+    hasAny = true
   }
-  return attrs
+  return hasAny ? Object.freeze(attrs) : EMPTY_FROZEN_ATTRS
 }
 
 const skipUntil = (html: string, from: number, endTag: string) => {
-  const close = new RegExp(`</${endTag}\\s*>`, 'i')
-  const match = close.exec(html.slice(from))
-  return match ? from + match.index + match[0].length : html.length
+  const close = new RegExp(`</${endTag}\\s*>`, 'gi')
+  close.lastIndex = from
+  const match = close.exec(html)
+  return match ? match.index + match[0].length : html.length
 }
 
-const utf8Bytes = (value: string | undefined) =>
-  value ? new TextEncoder().encode(value).byteLength : 0
+const utf8Bytes = (value: string | undefined): number => {
+  if (!value) return 0
+  const len = value.length
+  let bytes = 0
+  for (let i = 0; i < len; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x7f) {
+      bytes += 1
+    } else if (code <= 0x7ff) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4
+      i += 1
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
 
 const serializeNode = (node: MarkdownHtmlImportNode): string => {
   if (node.type === 'text') {
-    return node.value.replace(
-      /[&<>"']/g,
-      (char) =>
-        ({
-          '&': '&amp;',
-          '<': '&lt;',
-          '>': '&gt;',
-          '"': '&quot;',
-          "'": '&#39;',
-        })[char] ?? char,
-    )
+    return node.value.replace(HTML_ESCAPE_RE, (char) => HTML_ESCAPE_MAP[char] ?? char)
   }
-  const attrs = Object.entries(node.attrs)
-    .map(([name, value]) => ` ${name}="${value.replace(/"/g, '&quot;')}"`)
-    .join('')
+  let attrs = ''
+  for (const [name, value] of Object.entries(node.attrs)) {
+    attrs += ` ${name}="${value.includes('"') ? value.replace(/"/g, '&quot;') : value}"`
+  }
   if (VOID_TAGS.has(node.tag) && node.children.length === 0) {
     return `<${node.tag}${attrs}>`
   }
-  return `<${node.tag}${attrs}>${node.children.map(serializeNode).join('')}</${node.tag}>`
+  let inner = ''
+  for (let i = 0; i < node.children.length; i += 1) {
+    inner += serializeNode(node.children[i]!)
+  }
+  return `<${node.tag}${attrs}>${inner}</${node.tag}>`
 }
 
 export const importMarkdownClipboardSnapshot = (
@@ -388,50 +429,159 @@ export const importMarkdownClipboardSnapshot = (
   if (html.length === 0 && !snapshot.plain && !snapshot.markdown)
     return fail('empty')
 
-  const root: OpenElement = { tag: '#root', attrs: {}, children: [] }
+  const root: OpenElement = { tag: '#root', attrs: EMPTY_FROZEN_ATTRS, children: [] }
   const stack: OpenElement[] = [root]
   let index = 0
-  const source = html.replace(/<!--[\s\S]*?-->/g, '')
+  const source = html.includes('<!--') ? html.replace(HTML_COMMENT_RE, '') : html
+  const sourceLen = source.length
+  const customClock = options.now !== undefined
+  const now = options.now ?? Date.now
+  const attrStats = { attributes: 0 }
+  let iter = 0
 
-  while (index < source.length) {
-    if (options.task?.cancelled || options.signal?.aborted)
+  while (index < sourceLen) {
+    if (options.task?.cancelled || options.signal?.aborted) {
+      attributes = attrStats.attributes
       return fail('cancelled')
-    const elapsed = (options.now ?? Date.now)() - started
-    if (elapsed > budget.maxMs) return fail('budget-time')
-    if (source.startsWith('<!', index) || source.startsWith('<?', index)) {
-      const end = source.indexOf('>', index)
-      index = end === -1 ? source.length : end + 1
-      findings.push(finding('removed', 'declaration'))
-      continue
     }
+    if (customClock || (iter & 63) === 0) {
+      if (now() - started > budget.maxMs) {
+        attributes = attrStats.attributes
+        return fail('budget-time')
+      }
+    }
+    iter += 1
 
-    if (source[index] !== '<') {
+    const ch = source.charCodeAt(index)
+    if (ch !== 60 /* '<' */) {
       const next = source.indexOf('<', index)
-      const raw = source.slice(index, next === -1 ? source.length : next)
-      index = next === -1 ? source.length : next
+      const endPos = next === -1 ? sourceLen : next
+      const raw = source.slice(index, endPos)
+      index = endPos
       const value = stripControl(raw, findings)
       if (value.length > 0) {
         nodes += 1
-        if (nodes > budget.maxNodes) return fail('budget-nodes')
+        if (nodes > budget.maxNodes) {
+          attributes = attrStats.attributes
+          return fail('budget-nodes')
+        }
         stack[stack.length - 1]!.children.push({ type: 'text', value })
       }
       continue
     }
 
-    const close = source.startsWith('</', index)
-    const tagMatch = close
-      ? /^<\/([a-z][\w:-]*)\s*>/i.exec(source.slice(index))
-      : /^<([a-z][\w:-]*)\b([^>]*?)(\/?)>/i.exec(source.slice(index))
-    if (!tagMatch) {
-      nodes += 1
-      if (nodes > budget.maxNodes) return fail('budget-nodes')
-      stack[stack.length - 1]!.children.push({ type: 'text', value: '<' })
-      index += 1
+    const nextCh = index + 1 < sourceLen ? source.charCodeAt(index + 1) : 0
+    if (nextCh === 33 /* '!' */ || nextCh === 63 /* '?' */) {
+      const end = source.indexOf('>', index)
+      index = end === -1 ? sourceLen : end + 1
+      findings.push(finding('removed', 'declaration'))
       continue
     }
 
-    const tag = tagMatch[1]!.toLowerCase()
-    index += tagMatch[0].length
+    const close = nextCh === 47 /* '/' */
+    let tag = ''
+    let rawAttrs = ''
+    let selfClosing = false
+    let tagEndPos = -1
+
+    // Direct charCode tag scanner (avoids RegExp exec + captures on hot HTML loops)
+    const nameStart = close ? index + 2 : index + 1
+    if (nameStart < sourceLen) {
+      const c0 = source.charCodeAt(nameStart)
+      if ((c0 >= 97 && c0 <= 122) || (c0 >= 65 && c0 <= 90)) {
+        let p = nameStart + 1
+        while (p < sourceLen) {
+          const c = source.charCodeAt(p)
+          if (
+            (c >= 97 && c <= 122) ||
+            (c >= 65 && c <= 90) ||
+            (c >= 48 && c <= 57) ||
+            c === 95 ||
+            c === 45 ||
+            c === 58
+          ) {
+            p += 1
+          } else {
+            break
+          }
+        }
+        if (close) {
+          let q = p
+          while (
+            q < sourceLen &&
+            (source.charCodeAt(q) === 32 ||
+              source.charCodeAt(q) === 9 ||
+              source.charCodeAt(q) === 10 ||
+              source.charCodeAt(q) === 13)
+          ) {
+            q += 1
+          }
+          if (q < sourceLen && source.charCodeAt(q) === 62 /* '>' */) {
+            tag = source.slice(nameStart, p).toLowerCase()
+            tagEndPos = q + 1
+          }
+        } else if (p < sourceLen) {
+          const afterName = source.charCodeAt(p)
+          if (afterName === 62 /* '>' */) {
+            tag = source.slice(nameStart, p).toLowerCase()
+            tagEndPos = p + 1
+          } else if (
+            afterName === 47 /* '/' */ &&
+            p + 1 < sourceLen &&
+            source.charCodeAt(p + 1) === 62
+          ) {
+            tag = source.slice(nameStart, p).toLowerCase()
+            selfClosing = true
+            tagEndPos = p + 2
+          } else if (
+            afterName === 32 ||
+            afterName === 9 ||
+            afterName === 10 ||
+            afterName === 13 ||
+            afterName === 47
+          ) {
+            const gt = source.indexOf('>', p)
+            if (gt !== -1) {
+              tag = source.slice(nameStart, p).toLowerCase()
+              if (gt > p && source.charCodeAt(gt - 1) === 47 /* '/' */) {
+                selfClosing = true
+                rawAttrs = source.slice(p, gt - 1)
+              } else {
+                rawAttrs = source.slice(p, gt)
+              }
+              tagEndPos = gt + 1
+            }
+          }
+        }
+      }
+    }
+
+    if (tagEndPos === -1) {
+      let tagMatch: RegExpExecArray | null
+      if (close) {
+        CLOSE_TAG_STICKY_RE.lastIndex = index
+        tagMatch = CLOSE_TAG_STICKY_RE.exec(source)
+      } else {
+        OPEN_TAG_STICKY_RE.lastIndex = index
+        tagMatch = OPEN_TAG_STICKY_RE.exec(source)
+      }
+      if (!tagMatch) {
+        nodes += 1
+        if (nodes > budget.maxNodes) {
+          attributes = attrStats.attributes
+          return fail('budget-nodes')
+        }
+        stack[stack.length - 1]!.children.push({ type: 'text', value: '<' })
+        index += 1
+        continue
+      }
+      tag = tagMatch[1]!.toLowerCase()
+      rawAttrs = close ? '' : (tagMatch[2] ?? '')
+      selfClosing = !close && tagMatch[3] === '/'
+      tagEndPos = index + tagMatch[0].length
+    }
+
+    index = tagEndPos
 
     if (close) {
       for (let depth = stack.length - 1; depth > 0; depth -= 1) {
@@ -445,7 +595,7 @@ export const importMarkdownClipboardSnapshot = (
 
     if (FORBIDDEN_TAGS.has(tag)) {
       findings.push(finding('blocked', `tag:${tag}`))
-      if (!VOID_TAGS.has(tag) && tagMatch[3] !== '/') {
+      if (!VOID_TAGS.has(tag) && !selfClosing) {
         index = skipUntil(source, index, tag)
       }
       continue
@@ -453,39 +603,54 @@ export const importMarkdownClipboardSnapshot = (
 
     if (tag === 'td' || tag === 'th') {
       tableCells += 1
-      if (tableCells > budget.maxTableCells) return fail('budget-table-cells')
+      if (tableCells > budget.maxTableCells) {
+        attributes = attrStats.attributes
+        return fail('budget-table-cells')
+      }
     }
     if (tag === 'img') {
       images += 1
-      if (images > budget.maxImages) return fail('budget-images')
+      if (images > budget.maxImages) {
+        attributes = attrStats.attributes
+        return fail('budget-images')
+      }
     }
 
     const depth = stack.length
-    if (depth > budget.maxDepth) return fail('budget-depth')
-    maxDepth = Math.max(maxDepth, depth)
+    if (depth > budget.maxDepth) {
+      attributes = attrStats.attributes
+      return fail('budget-depth')
+    }
+    if (depth > maxDepth) maxDepth = depth
     nodes += 1
-    if (nodes > budget.maxNodes) return fail('budget-nodes')
+    if (nodes > budget.maxNodes) {
+      attributes = attrStats.attributes
+      return fail('budget-nodes')
+    }
 
-    const attrStats = { attributes }
-    const attrs = parseAttrs(tagMatch[2] ?? '', findings, budget, attrStats)
-    attributes = attrStats.attributes
+    const attrs =
+      rawAttrs.length === 0
+        ? EMPTY_FROZEN_ATTRS
+        : parseAttrs(rawAttrs, findings, budget, attrStats)
     if (!ALLOWED_TAGS.has(tag)) {
       findings.push(finding('unsupported', `tag:${tag}`))
       continue
     }
 
-    const element: OpenElement = { tag, attrs, children: [] }
+    const children: MarkdownHtmlImportNode[] = []
+    const element: OpenElement = { tag, attrs, children }
     const node: MarkdownHtmlImportNode = {
       type: 'element',
       tag,
-      attrs: Object.freeze({ ...attrs }),
-      children: element.children,
+      attrs,
+      children,
     }
     stack[stack.length - 1]!.children.push(node)
-    if (!VOID_TAGS.has(tag) && tagMatch[3] !== '/') {
+    if (!VOID_TAGS.has(tag) && !selfClosing) {
       stack.push(element)
     }
   }
+  attributes = attrStats.attributes
 
   if (snapshot.plain && root.children.length === 0) {
     nodes += 1

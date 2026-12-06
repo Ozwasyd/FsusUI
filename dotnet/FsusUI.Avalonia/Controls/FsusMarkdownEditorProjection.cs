@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace FsusUI.Avalonia.Controls;
@@ -65,16 +66,17 @@ public sealed class FsusMarkdownProjectionRequestedEventArgs(
 /// </summary>
 public sealed class FsusMarkdownSourceCoordinateMap
 {
-  private readonly int[] rawToNormalized;
-  private readonly int[] normalizedToRawBefore;
-  private readonly int[] normalizedToRawAfter;
+  // Null arrays denote an identity mapping (no leading BOM and no CR/CRLF).
+  private readonly int[]? rawToNormalized;
+  private readonly int[]? normalizedToRawBefore;
+  private readonly int[]? normalizedToRawAfter;
 
   private FsusMarkdownSourceCoordinateMap(
     string rawSource,
     string normalizedSource,
-    int[] rawToNormalized,
-    int[] normalizedToRawBefore,
-    int[] normalizedToRawAfter)
+    int[]? rawToNormalized,
+    int[]? normalizedToRawBefore,
+    int[]? normalizedToRawAfter)
   {
     RawSource = rawSource;
     NormalizedSource = normalizedSource;
@@ -90,14 +92,29 @@ public sealed class FsusMarkdownSourceCoordinateMap
   public static FsusMarkdownSourceCoordinateMap Create(string rawSource)
   {
     ArgumentNullException.ThrowIfNull(rawSource);
-    var normalized = new StringBuilder(rawSource.Length);
-    var rawToNormalized = new int[rawSource.Length + 1];
-    var normalizedBefore = new List<int> { 0 };
-    var normalizedAfter = new List<int> { 0 };
+
+    var len = rawSource.Length;
+    var hasBom = len > 0 && rawSource[0] == '\uFEFF';
+    var firstCr = rawSource.IndexOf('\r');
+
+    // Fast path: no leading BOM and no '\r' -> raw and normalized coordinates are identical.
+    if (!hasBom && firstCr < 0)
+    {
+      return new(rawSource, rawSource, null, null, null);
+    }
+
+    var rawToNormalized = new int[len + 1];
+    // Normalized length is at most rawSource.Length.
+    var normalizedChars = new char[len];
+    var normalizedBefore = new int[len + 1];
+    var normalizedAfter = new int[len + 1];
+
     var raw = 0;
     var normalizedOffset = 0;
+    normalizedBefore[0] = 0;
+    normalizedAfter[0] = 0;
 
-    if (rawSource.Length > 0 && rawSource[0] == '\uFEFF')
+    if (hasBom)
     {
       rawToNormalized[0] = 0;
       rawToNormalized[1] = 0;
@@ -105,54 +122,65 @@ public sealed class FsusMarkdownSourceCoordinateMap
       raw = 1;
     }
 
-    while (raw < rawSource.Length)
+    while (raw < len)
     {
       rawToNormalized[raw] = normalizedOffset;
-      var rawLength = rawSource[raw] == '\r' &&
-        raw + 1 < rawSource.Length &&
-        rawSource[raw + 1] == '\n'
-        ? 2
-        : 1;
-      var value = rawSource[raw] == '\r' ? '\n' : rawSource[raw];
-      normalized.Append(value);
-      for (var index = 1; index < rawLength; index += 1)
+      var ch = rawSource[raw];
+      if (ch == '\r')
       {
-        rawToNormalized[raw + index] = normalizedOffset;
+        normalizedChars[normalizedOffset] = '\n';
+        var isCrLf = raw + 1 < len && rawSource[raw + 1] == '\n';
+        if (isCrLf)
+        {
+          rawToNormalized[raw + 1] = normalizedOffset;
+          normalizedAfter[normalizedOffset] = raw + 1;
+          raw += 2;
+        }
+        else
+        {
+          raw += 1;
+        }
       }
+      else
+      {
+        normalizedChars[normalizedOffset] = ch;
+        raw += 1;
+      }
+
       normalizedOffset += 1;
-      raw += rawLength;
       rawToNormalized[raw] = normalizedOffset;
-      normalizedBefore.Add(raw);
-      normalizedAfter.Add(raw);
+      normalizedBefore[normalizedOffset] = raw;
+      normalizedAfter[normalizedOffset] = raw;
     }
 
-    for (var offset = 0; offset < rawToNormalized.Length; offset += 1)
-    {
-      var mapped = rawToNormalized[offset];
-      normalizedBefore[mapped] = Math.Min(normalizedBefore[mapped], offset);
-      normalizedAfter[mapped] = Math.Max(normalizedAfter[mapped], offset);
-    }
+    var normLen = normalizedOffset;
+    var trimmedBefore = new int[normLen + 1];
+    var trimmedAfter = new int[normLen + 1];
+    Array.Copy(normalizedBefore, trimmedBefore, normLen + 1);
+    Array.Copy(normalizedAfter, trimmedAfter, normLen + 1);
 
     return new(
       rawSource,
-      normalized.ToString(),
+      new string(normalizedChars, 0, normLen),
       rawToNormalized,
-      normalizedBefore.ToArray(),
-      normalizedAfter.ToArray());
+      trimmedBefore,
+      trimmedAfter);
   }
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public int RawToNormalized(int rawOffset)
   {
-    if (rawOffset < 0 || rawOffset > RawSource.Length)
+    if ((uint)rawOffset > (uint)RawSource.Length)
     {
       throw new ArgumentOutOfRangeException(nameof(rawOffset));
     }
-    return rawToNormalized[rawOffset];
+    return rawToNormalized is null ? rawOffset : rawToNormalized[rawOffset];
   }
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public int NormalizedToRaw(int normalizedOffset, int association)
   {
-    if (normalizedOffset < 0 || normalizedOffset > NormalizedSource.Length)
+    if ((uint)normalizedOffset > (uint)NormalizedSource.Length)
     {
       throw new ArgumentOutOfRangeException(nameof(normalizedOffset));
     }
@@ -160,9 +188,13 @@ public sealed class FsusMarkdownSourceCoordinateMap
     {
       throw new ArgumentOutOfRangeException(nameof(association));
     }
+    if (normalizedToRawBefore is null)
+    {
+      return normalizedOffset;
+    }
     return association < 0
       ? normalizedToRawBefore[normalizedOffset]
-      : normalizedToRawAfter[normalizedOffset];
+      : normalizedToRawAfter![normalizedOffset];
   }
 }
 
@@ -171,49 +203,68 @@ public sealed class FsusMarkdownSourceCoordinateMap
 /// </summary>
 public sealed class FsusMarkdownProjectionMap
 {
-  private readonly IReadOnlyList<Entry> entries;
+  private readonly Entry[] entries;
   private readonly int sourceLength;
+  private readonly bool hasHiddenEntries;
 
   internal FsusMarkdownProjectionMap(string source, IReadOnlyList<FsusMarkdownProjectionSpan> spans)
   {
     sourceLength = source.Length;
-    var built = new List<Entry>();
+    var spanCount = spans.Count;
+    if (spanCount == 0)
+    {
+      entries = sourceLength > 0
+        ? [new Entry(0, sourceLength, 0, sourceLength, false, false)]
+        : Array.Empty<Entry>();
+      VisualLength = sourceLength;
+      return;
+    }
+
+    var built = new List<Entry>(spanCount * 2 + 1);
     var sourceCursor = 0;
     var visualCursor = 0;
-    foreach (var span in spans)
+    var anyHidden = false;
+    for (var i = 0; i < spanCount; i += 1)
     {
-      if (span.SourceRange.Start > sourceCursor)
+      var span = spans[i];
+      var spanStart = span.SourceRange.Start;
+      var spanEnd = span.SourceRange.End;
+      if (spanStart > sourceCursor)
       {
-        var fallback = source[sourceCursor..span.SourceRange.Start];
-        built.Add(new(sourceCursor, span.SourceRange.Start, visualCursor, visualCursor + fallback.Length, false, false));
-        visualCursor += fallback.Length;
+        var gapLen = spanStart - sourceCursor;
+        built.Add(new(sourceCursor, spanStart, visualCursor, visualCursor + gapLen, false, false));
+        visualCursor += gapLen;
       }
-      var visualLength = span.Kind == FsusMarkdownProjectionSpanKind.HiddenMarker
-        ? 0
-        : span.DisplayText.Length;
+      var isHidden = span.Kind == FsusMarkdownProjectionSpanKind.HiddenMarker;
+      if (isHidden)
+      {
+        anyHidden = true;
+      }
+      var visualLength = isHidden ? 0 : span.DisplayText.Length;
       built.Add(new(
-        span.SourceRange.Start,
-        span.SourceRange.End,
+        spanStart,
+        spanEnd,
         visualCursor,
         visualCursor + visualLength,
-        span.Kind == FsusMarkdownProjectionSpanKind.HiddenMarker,
+        isHidden,
         span.Kind == FsusMarkdownProjectionSpanKind.Atomic));
-      sourceCursor = span.SourceRange.End;
+      sourceCursor = spanEnd;
       visualCursor += visualLength;
     }
-    if (sourceCursor < source.Length)
+    if (sourceCursor < sourceLength)
     {
-      built.Add(new(sourceCursor, source.Length, visualCursor, visualCursor + source.Length - sourceCursor, false, false));
+      built.Add(new(sourceCursor, sourceLength, visualCursor, visualCursor + (sourceLength - sourceCursor), false, false));
     }
-    entries = built;
-    VisualLength = entries.Count == 0 ? 0 : entries[^1].VisualEnd;
+    entries = built.ToArray();
+    hasHiddenEntries = anyHidden;
+    VisualLength = entries.Length == 0 ? 0 : entries[^1].VisualEnd;
   }
 
   public int VisualLength { get; }
 
   public int SourceToVisual(int sourceOffset, int association)
   {
-    if (sourceOffset < 0 || sourceOffset > sourceLength)
+    if ((uint)sourceOffset > (uint)sourceLength)
     {
       throw new ArgumentOutOfRangeException(nameof(sourceOffset));
     }
@@ -221,40 +272,61 @@ public sealed class FsusMarkdownProjectionMap
     {
       throw new ArgumentOutOfRangeException(nameof(association));
     }
-    foreach (var entry in entries)
+    var arr = entries;
+    var len = arr.Length;
+    if (len == 0)
     {
-      if (sourceOffset < entry.SourceStart)
+      return VisualLength;
+    }
+
+    // Binary search for the first entry with SourceEnd >= sourceOffset.
+    var low = 0;
+    var high = len;
+    while (low < high)
+    {
+      var mid = low + ((high - low) >> 1);
+      if (arr[mid].SourceEnd < sourceOffset)
       {
-        return entry.VisualStart;
+        low = mid + 1;
       }
-      if (sourceOffset <= entry.SourceEnd)
+      else
       {
-        if (entry.Hidden)
-        {
-          return entry.VisualStart;
-        }
-        if (entry.Atomic)
-        {
-          return association < 0 ? entry.VisualStart : entry.VisualEnd;
-        }
-        var sourceLength = entry.SourceEnd - entry.SourceStart;
-        var visualLength = entry.VisualEnd - entry.VisualStart;
-        if (sourceLength == 0 || visualLength == 0)
-        {
-          return entry.VisualStart;
-        }
-        var relative = Math.Clamp(sourceOffset - entry.SourceStart, 0, sourceLength);
-        return entry.VisualStart + (int)Math.Round(
-          (double)relative * visualLength / sourceLength,
-          association < 0 ? MidpointRounding.ToNegativeInfinity : MidpointRounding.ToPositiveInfinity);
+        high = mid;
       }
     }
-    return VisualLength;
+    if (low >= len)
+    {
+      return VisualLength;
+    }
+
+    ref readonly var entry = ref arr[low];
+    if (sourceOffset < entry.SourceStart)
+    {
+      return entry.VisualStart;
+    }
+    if (entry.Hidden)
+    {
+      return entry.VisualStart;
+    }
+    if (entry.Atomic)
+    {
+      return association < 0 ? entry.VisualStart : entry.VisualEnd;
+    }
+    var entrySourceLength = entry.SourceEnd - entry.SourceStart;
+    var entryVisualLength = entry.VisualEnd - entry.VisualStart;
+    if (entrySourceLength == 0 || entryVisualLength == 0)
+    {
+      return entry.VisualStart;
+    }
+    var relative = Math.Clamp(sourceOffset - entry.SourceStart, 0, entrySourceLength);
+    return entry.VisualStart + (int)Math.Round(
+      (double)relative * entryVisualLength / entrySourceLength,
+      association < 0 ? MidpointRounding.ToNegativeInfinity : MidpointRounding.ToPositiveInfinity);
   }
 
   public int VisualToSource(int visualOffset, int association)
   {
-    if (visualOffset < 0 || visualOffset > VisualLength)
+    if ((uint)visualOffset > (uint)VisualLength)
     {
       throw new ArgumentOutOfRangeException(nameof(visualOffset));
     }
@@ -262,53 +334,86 @@ public sealed class FsusMarkdownProjectionMap
     {
       throw new ArgumentOutOfRangeException(nameof(association));
     }
-    var hiddenAtOffset = entries
-      .Where(entry =>
-        entry.Hidden &&
-        entry.VisualStart == visualOffset &&
-        entry.VisualEnd == visualOffset)
-      .ToArray();
-    if (hiddenAtOffset.Length > 0)
+    var arr = entries;
+    var len = arr.Length;
+    if (len == 0)
     {
-      return association < 0
-        ? hiddenAtOffset.Min(entry => entry.SourceStart)
-        : hiddenAtOffset.Max(entry => entry.SourceEnd);
+      return 0;
     }
-    foreach (var entry in entries)
+
+    // Binary search for the first entry with VisualEnd >= visualOffset.
+    var low = 0;
+    var high = len;
+    while (low < high)
     {
-      if (visualOffset < entry.VisualStart)
+      var mid = low + ((high - low) >> 1);
+      if (arr[mid].VisualEnd < visualOffset)
       {
-        return entry.SourceStart;
+        low = mid + 1;
       }
-      if (visualOffset <= entry.VisualEnd)
+      else
       {
-        if (entry.Hidden)
-        {
-          return association < 0 ? entry.SourceStart : entry.SourceEnd;
-        }
-        if (entry.Atomic)
-        {
-          var midpoint = entry.VisualStart + (entry.VisualEnd - entry.VisualStart) / 2d;
-          return visualOffset < midpoint || (visualOffset == midpoint && association < 0)
-            ? entry.SourceStart
-            : entry.SourceEnd;
-        }
-        var visualLength = entry.VisualEnd - entry.VisualStart;
-        var sourceLength = entry.SourceEnd - entry.SourceStart;
-        if (visualLength == 0 || sourceLength == 0)
-        {
-          return entry.SourceStart;
-        }
-        var relative = Math.Clamp(visualOffset - entry.VisualStart, 0, visualLength);
-        return entry.SourceStart + (int)Math.Round(
-          (double)relative * sourceLength / visualLength,
-          association < 0 ? MidpointRounding.ToNegativeInfinity : MidpointRounding.ToPositiveInfinity);
+        high = mid;
       }
     }
-    return entries.Count == 0 ? 0 : entries[^1].SourceEnd;
+
+    if (hasHiddenEntries && low < len)
+    {
+      // Hidden entries at visualOffset have VisualStart == visualOffset && VisualEnd == visualOffset
+      // and sit contiguously right at or after `low` (adjacent to entries ending at visualOffset).
+      var foundHidden = false;
+      var minStart = int.MaxValue;
+      var maxEnd = int.MinValue;
+      for (var i = low; i < len && arr[i].VisualStart <= visualOffset; i += 1)
+      {
+        ref readonly var candidate = ref arr[i];
+        if (candidate.Hidden && candidate.VisualStart == visualOffset && candidate.VisualEnd == visualOffset)
+        {
+          foundHidden = true;
+          if (candidate.SourceStart < minStart) minStart = candidate.SourceStart;
+          if (candidate.SourceEnd > maxEnd) maxEnd = candidate.SourceEnd;
+        }
+      }
+      if (foundHidden)
+      {
+        return association < 0 ? minStart : maxEnd;
+      }
+    }
+
+    if (low >= len)
+    {
+      return arr[^1].SourceEnd;
+    }
+
+    ref readonly var entry = ref arr[low];
+    if (visualOffset < entry.VisualStart)
+    {
+      return entry.SourceStart;
+    }
+    if (entry.Hidden)
+    {
+      return association < 0 ? entry.SourceStart : entry.SourceEnd;
+    }
+    if (entry.Atomic)
+    {
+      var midpoint = entry.VisualStart + (entry.VisualEnd - entry.VisualStart) / 2d;
+      return visualOffset < midpoint || (visualOffset == midpoint && association < 0)
+        ? entry.SourceStart
+        : entry.SourceEnd;
+    }
+    var entryVisualLength = entry.VisualEnd - entry.VisualStart;
+    var entrySourceLength = entry.SourceEnd - entry.SourceStart;
+    if (entryVisualLength == 0 || entrySourceLength == 0)
+    {
+      return entry.SourceStart;
+    }
+    var relative = Math.Clamp(visualOffset - entry.VisualStart, 0, entryVisualLength);
+    return entry.SourceStart + (int)Math.Round(
+      (double)relative * entrySourceLength / entryVisualLength,
+      association < 0 ? MidpointRounding.ToNegativeInfinity : MidpointRounding.ToPositiveInfinity);
   }
 
-  private sealed record Entry(
+  private readonly record struct Entry(
     int SourceStart,
     int SourceEnd,
     int VisualStart,

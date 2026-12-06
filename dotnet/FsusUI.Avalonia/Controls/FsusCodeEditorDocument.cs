@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace FsusUI.Avalonia.Controls;
 
 public enum FsusCodeEditorChangeOrigin
@@ -74,24 +76,28 @@ internal sealed class FsusCodeEditorDocumentMap
 
   public int LineCount => lineStarts.Length;
 
+  private static readonly SearchValues<char> LineBreakChars = SearchValues.Create('\r', '\n');
+
   public static FsusCodeEditorDocumentMap Create(string text)
   {
     ArgumentNullException.ThrowIfNull(text);
     var starts = new List<int> { 0 };
-    for (var offset = 0; offset < text.Length; offset += 1)
+    var span = text.AsSpan();
+    var pos = 0;
+    while (pos < span.Length)
     {
-      if (text[offset] == '\r')
+      var rel = span[pos..].IndexOfAny(LineBreakChars);
+      if (rel < 0)
       {
-        if (offset + 1 < text.Length && text[offset + 1] == '\n')
-        {
-          offset += 1;
-        }
-        starts.Add(offset + 1);
+        break;
       }
-      else if (text[offset] == '\n')
+      var offset = pos + rel;
+      if (span[offset] == '\r' && offset + 1 < span.Length && span[offset + 1] == '\n')
       {
-        starts.Add(offset + 1);
+        offset += 1;
       }
+      pos = offset + 1;
+      starts.Add(pos);
     }
     return new(text, starts.ToArray());
   }

@@ -117,11 +117,12 @@
     gap: var(--fsus-space-3);
   }
 
-  .fsus-checkbox-group:has(> .fsus-checkbox-button),
-  .fsus-radio-group:has(> .fsus-radio-button) {
+  :is(
+    .fsus-checkbox-group:has(> .fsus-checkbox-button),
+    .fsus-radio-group:has(> .fsus-radio-button)
+  ) {
     gap: 0;
-    > .fsus-checkbox-button,
-    > .fsus-radio-button {
+    > :is(.fsus-checkbox-button, .fsus-radio-button) {
       &:not(:first-child) {
         border-start-start-radius: 0;
         border-end-start-radius: 0;

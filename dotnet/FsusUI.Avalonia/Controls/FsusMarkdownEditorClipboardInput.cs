@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -46,26 +48,37 @@ public sealed record FsusMarkdownClipboardPastePlan(
 /// (vue/packages/components/markdown-editor/src/markdown-editor-clipboard.ts,
 /// resolveMarkdownClipboardPaste). Payload in, plan out; no clipboard I/O.
 /// </summary>
-public static class FsusMarkdownEditorClipboardInput
+public static partial class FsusMarkdownEditorClipboardInput
 {
   public const int MarkdownClipboardMaxPasteUnits = 262_144;
 
   private static readonly string[] MarkdownMime = ["text/markdown", "text/x-markdown"];
 
-  private static readonly Regex InternalToken = new("syn:[A-Za-z0-9:_-]+", RegexOptions.Compiled);
+  [GeneratedRegex("syn:[A-Za-z0-9:_-]+")]
+  private static partial Regex InternalTokenRegex();
 
-  private static readonly Regex DataUrl = new("data:[^\\s\"'<>]+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+  [GeneratedRegex("data:[^\\s\"'<>]+", RegexOptions.IgnoreCase)]
+  private static partial Regex DataUrlRegex();
 
-  private static readonly HashSet<string> BlockBreak = new(StringComparer.Ordinal)
+  private static readonly SearchValues<char> TagNameDelimiters =
+    SearchValues.Create([' ', '\t', '\n', '\r', '\f', '\v', '/']);
+
+  private static readonly FrozenSet<string> BlockBreak = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
   {
     "p", "div", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6",
     "blockquote", "pre", "section", "article", "br", "hr", "table", "ul", "ol",
-  };
+  }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-  private static readonly HashSet<string> SkipTags = new(StringComparer.Ordinal)
+  private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> BlockBreakLookup =
+    BlockBreak.GetAlternateLookup<ReadOnlySpan<char>>();
+
+  private static readonly FrozenSet<string> SkipTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
   {
     "script", "style", "noscript", "template",
-  };
+  }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+  private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> SkipTagsLookup =
+    SkipTags.GetAlternateLookup<ReadOnlySpan<char>>();
 
   public static FsusMarkdownClipboardPastePlan Resolve(FsusMarkdownClipboardPasteContext context)
   {
@@ -160,28 +173,31 @@ public static class FsusMarkdownEditorClipboardInput
 
   public static string HtmlToSafePlainText(string html)
   {
-    var output = new StringBuilder();
+    var output = new StringBuilder(html.Length);
+    var span = html.AsSpan();
     var index = 0;
     var skipDepth = 0;
-    while (index < html.Length)
+    while (index < span.Length)
     {
-      var current = html[index];
+      var current = span[index];
       if (current == '<')
       {
-        var close = html.IndexOf('>', index + 1);
-        if (close == -1)
+        var closeRel = span[(index + 1)..].IndexOf('>');
+        if (closeRel == -1)
         {
           break;
         }
-        var raw = html[(index + 1)..close].Trim();
-        var isClose = raw.StartsWith('/');
-        var name = raw.TrimStart('/').Split([' ', '\t', '\n', '\r', '\f', '\v', '/'], 2)[0]
-          .ToLowerInvariant();
-        if (SkipTags.Contains(name))
+        var close = index + 1 + closeRel;
+        var raw = span.Slice(index + 1, closeRel).Trim();
+        var isClose = !raw.IsEmpty && raw[0] == '/';
+        var trimmedStart = raw.TrimStart('/');
+        var sep = trimmedStart.IndexOfAny(TagNameDelimiters);
+        var name = sep >= 0 ? trimmedStart[..sep] : trimmedStart;
+        if (SkipTagsLookup.Contains(name))
         {
           skipDepth = isClose ? Math.Max(0, skipDepth - 1) : skipDepth + 1;
         }
-        else if (skipDepth == 0 && BlockBreak.Contains(name))
+        else if (skipDepth == 0 && BlockBreakLookup.Contains(name))
         {
           if (output.Length == 0 || output[^1] != '\n')
           {
@@ -198,18 +214,19 @@ public static class FsusMarkdownEditorClipboardInput
       }
       if (current == '&')
       {
-        var semi = html.IndexOf(';', index + 1);
-        if (semi != -1 && semi - index < 12)
+        var maxLen = Math.Min(12, span.Length - (index + 1));
+        var semiRel = span.Slice(index + 1, maxLen).IndexOf(';');
+        if (semiRel != -1 && semiRel + 1 < 12)
         {
-          _ = output.Append(DecodeEntity(html[(index + 1)..semi]));
-          index = semi + 1;
+          _ = output.Append(DecodeEntity(span.Slice(index + 1, semiRel)));
+          index = index + 1 + semiRel + 1;
           continue;
         }
       }
-      _ = output.Append(current);
+      _ = output.Append(current == '\u00a0' ? ' ' : current);
       index += 1;
     }
-    return output.ToString().Replace('\u00a0', ' ');
+    return output.ToString();
   }
 
   private static string? GateClipboard(FsusMarkdownClipboardPasteContext context)
@@ -310,11 +327,16 @@ public static class FsusMarkdownEditorClipboardInput
 
   private static string SanitizeInsert(string value)
   {
-    if (DataUrl.IsMatch(value) && value.Trim().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+    if (value.AsSpan().TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase) &&
+      DataUrlRegex().IsMatch(value))
     {
       return string.Empty;
     }
-    return InternalToken.Replace(value, string.Empty);
+    if (!value.Contains("syn:", StringComparison.Ordinal))
+    {
+      return value;
+    }
+    return InternalTokenRegex().Replace(value, string.Empty);
   }
 
   private static string ClipboardIdentity(
@@ -327,39 +349,21 @@ public static class FsusMarkdownEditorClipboardInput
     string.Create(CultureInfo.InvariantCulture,
       $"clipboard:{origin}:{action}:{mime ?? "none"}:{selection.Start}:{selection.End}:{revision ?? 0}:{FsusMarkdownInputHelpers.HashText(body)}");
 
-  private static string DecodeEntity(string body)
+  private static string DecodeEntity(ReadOnlySpan<char> body)
   {
-    if (body == "amp")
-    {
-      return "&";
-    }
-    if (body == "lt")
-    {
-      return "<";
-    }
-    if (body == "gt")
-    {
-      return ">";
-    }
-    if (body == "quot")
-    {
-      return "\"";
-    }
-    if (body == "apos" || body == "#39")
-    {
-      return "'";
-    }
-    if (body == "nbsp")
-    {
-      return " ";
-    }
-    if (body.StartsWith("#x", StringComparison.Ordinal) || body.StartsWith("#X", StringComparison.Ordinal))
+    if (body.SequenceEqual("amp")) return "&";
+    if (body.SequenceEqual("lt")) return "<";
+    if (body.SequenceEqual("gt")) return ">";
+    if (body.SequenceEqual("quot")) return "\"";
+    if (body.SequenceEqual("apos") || body.SequenceEqual("#39")) return "'";
+    if (body.SequenceEqual("nbsp")) return " ";
+    if (body.Length >= 2 && body[0] == '#' && body[1] is 'x' or 'X')
     {
       return int.TryParse(body[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var code)
         ? FromCodePoint(code)
         : string.Empty;
     }
-    if (body.StartsWith('#'))
+    if (body.Length >= 1 && body[0] == '#')
     {
       return int.TryParse(body[1..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var code)
         ? FromCodePoint(code)
@@ -370,17 +374,14 @@ public static class FsusMarkdownEditorClipboardInput
 
   private static string FromCodePoint(int code)
   {
+    if ((uint)code > 0x10FFFFu)
+    {
+      return string.Empty;
+    }
     if (code >= 0xD800 && code <= 0xDFFF)
     {
       return ((char)code).ToString();
     }
-    try
-    {
-      return char.ConvertFromUtf32(code);
-    }
-    catch (ArgumentOutOfRangeException)
-    {
-      return string.Empty;
-    }
+    return char.ConvertFromUtf32(code);
   }
 }

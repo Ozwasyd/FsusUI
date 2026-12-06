@@ -1,6 +1,9 @@
 import { computed, ref, watch } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
-import { createMarkdownEditorProjection } from '@fsusui/wasm/markdown-runtime'
+import {
+  createMarkdownEditorProjection,
+  type MarkdownStableProjection,
+} from '@fsusui/wasm/markdown-runtime'
 import {
   decomposeMarkdownImageNode,
   planMarkdownImageAltEdit,
@@ -42,6 +45,7 @@ export const useEditorMediaProperties = (options: {
   ) => MarkdownEditorDispatchResult
   documentIdentity: MarkdownEditorDocumentIdentity
   editingBlocked: ComputedRef<boolean>
+  editorProjection?: ComputedRef<MarkdownStableProjection | undefined>
   editorValue: Ref<string>
   getRevision: () => number
   getSelection: () => MarkdownEditorSelection
@@ -63,28 +67,31 @@ export const useEditorMediaProperties = (options: {
     void options.selectionTick.value
     if (options.currentMode.value === 'preview') return null
     const selection = options.getSelection()
-    const projection = createMarkdownEditorProjection(options.editorValue.value)
-    const imageNode = projection.nodes
-      .filter(
-        (node) =>
-          node.kind === 'image' &&
-          selection.start >= node.rawRange.start &&
-          selection.end <= node.rawRange.end,
-      )
-      .sort(
-        (left, right) =>
-          left.rawRange.end -
-          left.rawRange.start -
-          (right.rawRange.end - right.rawRange.start),
-      )[0]
+    const source = options.editorValue.value
+    const projection =
+      options.editorProjection?.value ?? createMarkdownEditorProjection(source)
+    const nodes = projection.nodes
+    let imageNode: (typeof nodes)[number] | undefined
+    let bestSpan = Infinity
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i]!
+      if (
+        node.kind === 'image' &&
+        selection.start >= node.rawRange.start &&
+        selection.end <= node.rawRange.end
+      ) {
+        const span = node.rawRange.end - node.rawRange.start
+        if (span < bestSpan) {
+          bestSpan = span
+          imageNode = node
+        }
+      }
+    }
     if (!imageNode) return null
-    const image = decomposeMarkdownImageNode(
-      options.editorValue.value,
-      imageNode.rawRange,
-    )
+    const image = decomposeMarkdownImageNode(source, imageNode.rawRange)
     if (!image) return null
     const figure =
-      findMarkdownFigures(options.editorValue.value).find(
+      findMarkdownFigures(source).find(
         (candidate) =>
           candidate.mediaRange.start === imageNode.rawRange.start &&
           candidate.mediaRange.end === imageNode.rawRange.end,

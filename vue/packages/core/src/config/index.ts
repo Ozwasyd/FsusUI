@@ -33,7 +33,11 @@ export interface FsusConfigContext {
 export const FSUS_CONFIG_KEY: InjectionKey<ComputedRef<FsusConfigContext>> =
   Symbol.for('fsus-config')
 
-const globalConfig = shallowRef<FsusConfigContext>({})
+const globalConfig = /*#__PURE__*/ shallowRef<FsusConfigContext>({})
+const fallbackGlobalConfig = /*#__PURE__*/ computed<FsusConfigContext>(
+  () => globalConfig.value,
+)
+const localeLookupCache = new WeakMap<FsusLocale, Map<string, string>>()
 
 const compactConfig = (config: FsusConfigContext): FsusConfigContext => {
   const next: FsusConfigContext = {}
@@ -84,8 +88,7 @@ export const provideFsusConfig = (
 }
 
 export const useFsusConfig = (): ComputedRef<FsusConfigContext> =>
-  inject(FSUS_CONFIG_KEY, () => computed(() => globalConfig.value), true) ??
-  computed(() => globalConfig.value)
+  inject(FSUS_CONFIG_KEY, fallbackGlobalConfig)
 
 export const useFsusSize = (
   explicit?: MaybeRef<FsusSize | undefined>,
@@ -103,8 +106,19 @@ export const useFsusLocale = (
   const config = useFsusConfig()
   const locale = computed<FsusLocale>(() => unref(override) ?? config.value.locale ?? zhCN)
   const t = (path: string, params?: Record<string, string | number>): string => {
-    const raw = getByPath<string>(locale.value, path) ?? path
-    return formatLocaleText(String(raw), params)
+    const currentLocale = locale.value
+    let cache = localeLookupCache.get(currentLocale)
+    if (!cache) {
+      cache = new Map()
+      localeLookupCache.set(currentLocale, cache)
+    }
+    let resolved = cache.get(path)
+    if (resolved === undefined) {
+      const raw = getByPath<string>(currentLocale, path)
+      resolved = raw === undefined ? path : String(raw)
+      cache.set(path, resolved)
+    }
+    return params ? formatLocaleText(resolved, params) : resolved
   }
   return { locale, t }
 }

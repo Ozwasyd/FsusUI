@@ -1,5 +1,5 @@
+using System.Runtime.CompilerServices;
 using Avalonia.Controls;
-using System.Globalization;
 
 namespace FsusUI.Avalonia.Controls;
 
@@ -34,6 +34,17 @@ internal static class FsusComponentClasses
     "fsus-info",
   ];
 
+  private static readonly string[] VariantNames =
+  [
+    "default",
+    "primary",
+    "success",
+    "warning",
+    "danger",
+    "text",
+    "info",
+  ];
+
   private static readonly string[] SizeClasses =
   [
     "fsus-size-sm",
@@ -49,6 +60,7 @@ internal static class FsusComponentClasses
     "fsus-icon-only",
   ];
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public static void SetBaseClasses(Control control, string baseClass)
   {
     Ensure(control, "fsus-control", true);
@@ -57,55 +69,60 @@ internal static class FsusComponentClasses
 
   public static void SyncVariant(Control control, FsusComponentVariant variant)
   {
-    var normalized = NormalizeVariant(variant);
-    foreach (var className in VariantClasses)
-    {
-      Ensure(control, className, false);
-    }
-
-    Ensure(control, VariantClasses[(int)normalized], true);
+    SyncExclusiveClass(control, VariantClasses, (int)NormalizeVariant(variant));
   }
 
   public static void SyncSize(Control control, FsusComponentSize size)
   {
-    foreach (var className in SizeClasses)
-    {
-      Ensure(control, className, false);
-    }
-
-    Ensure(control, SizeClasses[(int)size], true);
+    SyncExclusiveClass(control, SizeClasses, (int)size);
   }
 
   public static void SyncIconPlacement(
     Control control,
     FsusButtonIconPlacement placement)
   {
-    foreach (var className in IconPlacementClasses)
-    {
-      Ensure(control, className, false);
-    }
-
-    Ensure(control, IconPlacementClasses[(int)placement], true);
+    SyncExclusiveClass(control, IconPlacementClasses, (int)placement);
   }
 
+  private static void SyncExclusiveClass(Control control, string[] classSet, int activeIndex)
+  {
+    var classes = control.Classes;
+    var target = classSet[activeIndex];
+    for (var i = 0; i < classSet.Length; i += 1)
+    {
+      if (i != activeIndex)
+      {
+        classes.Remove(classSet[i]);
+      }
+    }
+    if (!classes.Contains(target))
+    {
+      classes.Add(target);
+    }
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public static void Ensure(Control control, string className, bool enabled)
   {
+    var classes = control.Classes;
     if (enabled)
     {
-      if (!control.Classes.Contains(className))
+      if (!classes.Contains(className))
       {
-        control.Classes.Add(className);
+        classes.Add(className);
       }
     }
     else
     {
-      control.Classes.Remove(className);
+      classes.Remove(className);
     }
   }
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public static string VariantName(FsusComponentVariant variant) =>
-    NormalizeVariant(variant).ToString().ToLower(CultureInfo.InvariantCulture);
+    VariantNames[(int)NormalizeVariant(variant)];
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public static string ResolveName(string? title, object? fallback)
   {
     if (!string.IsNullOrWhiteSpace(title))
@@ -121,8 +138,9 @@ internal static class FsusComponentClasses
     };
   }
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   private static FsusComponentVariant NormalizeVariant(FsusComponentVariant variant) =>
-    Enum.IsDefined(typeof(FsusComponentVariant), variant)
+    (uint)variant <= (uint)FsusComponentVariant.Info
       ? variant
       : FsusComponentVariant.Default;
 }

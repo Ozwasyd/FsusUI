@@ -261,14 +261,16 @@ const asRange = (range: MarkdownAnchorSyntaxRange): MarkdownSourceRange => {
 
 const rangeLength = (node: MarkdownAnchorSyntaxNode) => node.end - node.start
 
-const smallestNode = (nodes: readonly MarkdownAnchorSyntaxNode[]) =>
-  [...nodes].sort((left, right) => {
-    const span = rangeLength(left) - rangeLength(right)
-    if (span !== 0) return span
-    const start = left.start - right.start
-    if (start !== 0) return start
-    return left.id.localeCompare(right.id)
-  })[0] as MarkdownAnchorSyntaxNode
+const isSmallerNode = (
+  candidate: MarkdownAnchorSyntaxNode,
+  current: MarkdownAnchorSyntaxNode,
+): boolean => {
+  const spanDiff =
+    candidate.end - candidate.start - (current.end - current.start)
+  if (spanDiff !== 0) return spanDiff < 0
+  if (candidate.start !== current.start) return candidate.start < current.start
+  return candidate.id.localeCompare(current.id) < 0
+}
 
 const syntaxFromProjection = (
   projection: MarkdownStableProjection,
@@ -334,21 +336,68 @@ export const createMarkdownAnchorMap = (
   }
 
   const syntaxInput = input.syntax ?? syntaxFromProjection(projection)
-  const projectionById = new Map(
-    projection.nodes.map((node) => [node.id, node]),
-  )
-  const seen = new Set<string>()
-  const syntax: MarkdownAnchorSyntaxNode[] = syntaxInput.map((entry) => {
+  const projectionNodes = projection.nodes
+  const projectionById = new Map<string, (typeof projectionNodes)[number]>()
+  for (let i = 0; i < projectionNodes.length; i += 1) {
+    const node = projectionNodes[i]!
+    projectionById.set(node.id, node)
+  }
+
+  // Lazy projection interval index for entries that omit entry.projectionId
+  let projSorted: (typeof projectionNodes)[number][] | null = null
+  let projPrefixMaxEnd: Uint32Array | null = null
+  const findContainingProjection = (start: number, end: number) => {
+    if (projSorted === null) {
+      projSorted = [...projectionNodes].sort(
+        (a, b) => a.rawRange.start - b.rawRange.start,
+      )
+      projPrefixMaxEnd = new Uint32Array(projSorted.length)
+      let maxEnd = 0
+      for (let i = 0; i < projSorted.length; i += 1) {
+        const e = projSorted[i]!.rawRange.end
+        if (e > maxEnd) maxEnd = e
+        projPrefixMaxEnd[i] = maxEnd
+      }
+    }
+    let lo = 0
+    let hi = projSorted.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (projSorted[mid]!.rawRange.start <= start) lo = mid + 1
+      else hi = mid
+    }
+    let best: (typeof projectionNodes)[number] | undefined
+    let bestSpan = Number.POSITIVE_INFINITY
+    for (let i = lo - 1; i >= 0; i -= 1) {
+      if (projPrefixMaxEnd![i]! < end) break
+      const candidate = projSorted[i]!
+      if (candidate.rawRange.end < end) continue
+      const span = candidate.rawRange.end - candidate.rawRange.start
+      if (
+        !best ||
+        span < bestSpan ||
+        (span === bestSpan && candidate.id.localeCompare(best.id) < 0)
+      ) {
+        best = candidate
+        bestSpan = span
+      }
+    }
+    return best
+  }
+
+  const byId = new Map<string, MarkdownAnchorSyntaxNode>()
+  const syntax: MarkdownAnchorSyntaxNode[] = new Array(syntaxInput.length)
+  for (let i = 0; i < syntaxInput.length; i += 1) {
+    const entry = syntaxInput[i]!
     if (!entry.id) {
       throw new MarkdownRuntimeError('protocol', 'anchor syntax requires an id')
     }
-    if (seen.has(entry.id)) {
+    if (byId.has(entry.id)) {
       throw new MarkdownRuntimeError(
         'protocol',
         `duplicate anchor syntax id: ${entry.id}`,
       )
     }
-    seen.add(entry.id)
     const range = asRange(entry.range)
     assertIntegerInRange(range.start, 'syntax start', source.length)
     assertIntegerInRange(range.end, 'syntax end', source.length)
@@ -360,20 +409,7 @@ export const createMarkdownAnchorMap = (
     }
     const projectionNode = entry.projectionId
       ? projectionById.get(entry.projectionId)
-      : projection.nodes
-          .filter(
-            (node) =>
-              node.rawRange.start <= range.start &&
-              node.rawRange.end >= range.end,
-          )
-          .sort((left, right) => {
-            const span =
-              left.rawRange.end -
-              left.rawRange.start -
-              (right.rawRange.end - right.rawRange.start)
-            if (span !== 0) return span
-            return left.id.localeCompare(right.id)
-          })[0]
+      : findContainingProjection(range.start, range.end)
     if (!projectionNode) {
       throw new MarkdownRuntimeError(
         'protocol',
@@ -389,7 +425,7 @@ export const createMarkdownAnchorMap = (
         `anchor syntax ${entry.id} escapes projection ${projectionNode.id}`,
       )
     }
-    return Object.freeze({
+    const node: MarkdownAnchorSyntaxNode = Object.freeze({
       id: entry.id,
       projectionId: projectionNode.id,
       start: range.start,
@@ -399,20 +435,21 @@ export const createMarkdownAnchorMap = (
       virtual: entry.virtual === true,
       ...(entry.parentId === undefined ? {} : { parentId: entry.parentId }),
     })
-  })
+    syntax[i] = node
+    byId.set(node.id, node)
+  }
 
-  for (const node of syntax) {
-    if (node.parentId !== undefined && !seen.has(node.parentId)) {
+  for (let i = 0; i < syntax.length; i += 1) {
+    const node = syntax[i]!
+    if (node.parentId === undefined) continue
+    const parent = byId.get(node.parentId)
+    if (!parent) {
       throw new MarkdownRuntimeError(
         'protocol',
         `syntax parent ${node.parentId} is missing`,
       )
     }
-    if (
-      node.parentId !== undefined &&
-      syntax.find((candidate) => candidate.id === node.parentId)
-        ?.projectionId !== node.projectionId
-    ) {
+    if (parent.projectionId !== node.projectionId) {
       throw new MarkdownRuntimeError(
         'protocol',
         `anchor syntax ${node.id} crosses projection identity`,
@@ -420,7 +457,62 @@ export const createMarkdownAnchorMap = (
     }
   }
 
-  const byId = new Map(syntax.map((node) => [node.id, node]))
+  // Build O(log N + K) interval index + O(1) boundary maps for locate / nodeAtBoundary / reveal
+  let isAlreadySorted = true
+  for (let i = 1; i < syntax.length; i += 1) {
+    if (syntax[i - 1]!.start > syntax[i]!.start) {
+      isAlreadySorted = false
+      break
+    }
+  }
+  const sortedByStart = isAlreadySorted
+    ? syntax
+    : [...syntax].sort((left, right) => left.start - right.start)
+  const prefixMaxEnd = new Uint32Array(sortedByStart.length)
+  let runningMaxEnd = 0
+  for (let i = 0; i < sortedByStart.length; i += 1) {
+    const end = sortedByStart[i]!.end
+    if (end > runningMaxEnd) runningMaxEnd = end
+    prefixMaxEnd[i] = runningMaxEnd
+  }
+
+  // Lazy boundary lookup maps (only built if traverseHiddenMarker / nodeAtBoundary is used)
+  let startBestAll: Map<number, MarkdownAnchorSyntaxNode> | null = null
+  let startBestVisible: Map<number, MarkdownAnchorSyntaxNode> | null = null
+  let endBestAll: Map<number, MarkdownAnchorSyntaxNode> | null = null
+  let endBestVisible: Map<number, MarkdownAnchorSyntaxNode> | null = null
+
+  const ensureBoundaryMaps = () => {
+    if (startBestAll !== null) return
+    startBestAll = new Map()
+    startBestVisible = new Map()
+    endBestAll = new Map()
+    endBestVisible = new Map()
+    for (let i = 0; i < syntax.length; i += 1) {
+      const node = syntax[i]!
+      const prevSA = startBestAll.get(node.start)
+      if (!prevSA || isSmallerNode(node, prevSA)) startBestAll.set(node.start, node)
+      const prevEA = endBestAll.get(node.end)
+      if (!prevEA || isSmallerNode(node, prevEA)) endBestAll.set(node.end, node)
+      if (!node.hidden) {
+        const prevSV = startBestVisible.get(node.start)
+        if (!prevSV || isSmallerNode(node, prevSV)) startBestVisible.set(node.start, node)
+        const prevEV = endBestVisible.get(node.end)
+        if (!prevEV || isSmallerNode(node, prevEV)) endBestVisible.set(node.end, node)
+      }
+    }
+  }
+
+  const upperBoundStart = (offset: number) => {
+    let lo = 0
+    let hi = sortedByStart.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (sortedByStart[mid]!.start <= offset) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
 
   const requireNode = (anchorId: string) => {
     const node = byId.get(anchorId)
@@ -439,36 +531,49 @@ export const createMarkdownAnchorMap = (
   ): MarkdownVisualPoint => {
     assertIntegerInRange(offset, 'source offset', source.length)
 
-    const atomics = syntax.filter(
-      (node) => node.atomic && node.start <= offset && offset < node.end,
-    )
-    if (atomics.length > 0) {
-      const node = smallestNode(atomics)
+    let bestAtomic: MarkdownAnchorSyntaxNode | undefined
+    let bestAtStart: MarkdownAnchorSyntaxNode | undefined
+    let bestAtEnd: MarkdownAnchorSyntaxNode | undefined
+    let bestCovering: MarkdownAnchorSyntaxNode | undefined
+
+    const upper = upperBoundStart(offset)
+    for (let i = upper - 1; i >= 0; i -= 1) {
+      if (prefixMaxEnd[i]! < offset) break
+      const node = sortedByStart[i]!
+      if (node.end < offset) continue
+      if (node.atomic && offset < node.end) {
+        if (!bestAtomic || isSmallerNode(node, bestAtomic)) bestAtomic = node
+      }
+      if (!bestCovering || isSmallerNode(node, bestCovering)) bestCovering = node
+      if (node.start === offset) {
+        if (!bestAtStart || isSmallerNode(node, bestAtStart)) bestAtStart = node
+      }
+      if (node.end === offset) {
+        if (!bestAtEnd || isSmallerNode(node, bestAtEnd)) bestAtEnd = node
+      }
+    }
+
+    if (bestAtomic) {
       return freezePoint({
         kind: 'atomic',
-        anchorId: node.id,
+        anchorId: bestAtomic.id,
         side: affinity,
         point: affinity,
-        localOffset: offset - node.start,
+        localOffset: offset - bestAtomic.start,
         sourceOffset: offset,
-        virtual: node.virtual,
-        hidden: node.hidden,
-        parentId: node.parentId,
+        virtual: bestAtomic.virtual,
+        hidden: bestAtomic.hidden,
+        parentId: bestAtomic.parentId,
       })
     }
 
-    const covering = syntax.filter(
-      (node) => node.start <= offset && offset <= node.end,
-    )
-    if (covering.length > 0) {
-      const atStart = covering.filter((node) => node.start === offset)
-      const atEnd = covering.filter((node) => node.end === offset)
+    if (bestCovering) {
       const node =
-        affinity === 'after' && atStart.length > 0
-          ? smallestNode(atStart)
-          : affinity === 'before' && atEnd.length > 0
-            ? smallestNode(atEnd)
-            : smallestNode(covering)
+        affinity === 'after' && bestAtStart
+          ? bestAtStart
+          : affinity === 'before' && bestAtEnd
+            ? bestAtEnd
+            : bestCovering
       const localOffset = offset - node.start
       const point: MarkdownVisualPointName =
         offset === node.start ? 'start' : offset === node.end ? 'end' : 'caret'
@@ -781,13 +886,17 @@ export const createMarkdownAnchorMap = (
     side: 'start' | 'end',
     preferVisible: boolean,
   ) => {
-    const matches = syntax.filter((node) =>
-      side === 'start' ? node.start === offset : node.end === offset,
+    ensureBoundaryMaps()
+    if (side === 'start') {
+      return (
+        (preferVisible ? startBestVisible!.get(offset) : undefined) ??
+        startBestAll!.get(offset)
+      )
+    }
+    return (
+      (preferVisible ? endBestVisible!.get(offset) : undefined) ??
+      endBestAll!.get(offset)
     )
-    if (matches.length === 0) return undefined
-    const visible = matches.filter((node) => !node.hidden)
-    const pool = preferVisible && visible.length > 0 ? visible : matches
-    return smallestNode(pool)
   }
 
   const traverseHiddenMarker = (
@@ -825,11 +934,47 @@ export const createMarkdownAnchorMap = (
     assertIntegerInRange(range.end, 'reveal end', source.length)
     const start = Math.min(range.start, range.end)
     const end = Math.max(range.start, range.end)
-    const overlapping = syntax.filter((node) =>
-      start === end
-        ? node.start <= start && node.end >= end
-        : node.start < end && node.end > start,
-    )
+
+    const overlapping: MarkdownAnchorSyntaxNode[] = []
+    let bestExact: MarkdownAnchorSyntaxNode | undefined
+    let bestOverlap: MarkdownAnchorSyntaxNode | undefined
+
+    if (isAlreadySorted) {
+      const upper =
+        start === end ? upperBoundStart(end) : upperBoundStart(end - 1)
+      for (let i = upper - 1; i >= 0; i -= 1) {
+        if (start === end ? prefixMaxEnd[i]! < start : prefixMaxEnd[i]! <= start) {
+          break
+        }
+        const node = sortedByStart[i]!
+        const matches =
+          start === end
+            ? node.start <= start && node.end >= end
+            : node.start < end && node.end > start
+        if (!matches) continue
+        overlapping.push(node)
+        if (!bestOverlap || isSmallerNode(node, bestOverlap)) bestOverlap = node
+        if (node.start === start && node.end === end) {
+          if (!bestExact || isSmallerNode(node, bestExact)) bestExact = node
+        }
+      }
+      overlapping.reverse()
+    } else {
+      for (let i = 0; i < syntax.length; i += 1) {
+        const node = syntax[i]!
+        const matches =
+          start === end
+            ? node.start <= start && node.end >= end
+            : node.start < end && node.end > start
+        if (!matches) continue
+        overlapping.push(node)
+        if (!bestOverlap || isSmallerNode(node, bestOverlap)) bestOverlap = node
+        if (node.start === start && node.end === end) {
+          if (!bestExact || isSmallerNode(node, bestExact)) bestExact = node
+        }
+      }
+    }
+
     const highlights = overlapping.map((node) =>
       Object.freeze({
         anchorId: node.id,
@@ -838,15 +983,7 @@ export const createMarkdownAnchorMap = (
         range: Object.freeze({ start: node.start, end: node.end }),
       }),
     )
-    const exact = overlapping.filter(
-      (node) => node.start === start && node.end === end,
-    )
-    const revealNode =
-      exact.length > 0
-        ? smallestNode(exact)
-        : overlapping.length > 0
-          ? smallestNode(overlapping)
-          : undefined
+    const revealNode = bestExact ?? bestOverlap
     return Object.freeze({
       identity,
       documentIdentity,

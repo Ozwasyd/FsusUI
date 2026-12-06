@@ -229,11 +229,6 @@
       @container fsus-table (max-width: 639px) {
         @include fsus-table-stacked;
       }
-      @supports not (container-type: inline-size) {
-        @media (max-width: 639px) {
-          @include fsus-table-stacked;
-        }
-      }
     }
   }
 

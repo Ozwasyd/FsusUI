@@ -104,7 +104,7 @@ export const useFsusVirtualWindow = <TUnit>(options: {
     return variableState?.index.total ?? 0
   })
 
-  const range = computed(() => {
+  const range = computed<{ start: number; end: number }>((previous) => {
     const overscan =
       unref(options.overscanPx) ?? defaultRenderPipelineConfig.budget.overscanPx
     const startOffset = Math.max(0, scrollOffset.value - overscan)
@@ -127,8 +127,12 @@ export const useFsusVirtualWindow = <TUnit>(options: {
       end = lastVisible >= count ? count : lastVisible + 1
     }
 
+    const clampedEnd = Math.min(count, Math.max(end, start + minVisibleItems))
+    if (previous && previous.start === start && previous.end === clampedEnd) {
+      return previous
+    }
     return {
-      end: Math.min(count, Math.max(end, start + minVisibleItems)),
+      end: clampedEnd,
       start,
     }
   })

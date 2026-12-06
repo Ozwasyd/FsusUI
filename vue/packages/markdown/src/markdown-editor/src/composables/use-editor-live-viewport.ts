@@ -51,11 +51,18 @@ export interface UseEditorLiveViewportOptions {
   readonly writingAidsState: Ref<MarkdownEditorWritingAidsState>
 }
 
-const cssLength = (element: HTMLElement, property: string) => {
-  const value = Number.parseFloat(
-    window.getComputedStyle(element).getPropertyValue(property),
-  )
+const parseCssLength = (style: CSSStyleDeclaration, property: string) => {
+  const value = Number.parseFloat(style.getPropertyValue(property))
   return Number.isFinite(value) ? value : 0
+}
+
+const countNewlinesBefore = (source: string, offset: number) => {
+  const end = Math.min(source.length, Math.max(0, offset))
+  let count = 0
+  for (let i = 0; i < end; i += 1) {
+    if (source.charCodeAt(i) === 10) count += 1
+  }
+  return count
 }
 
 export const reducedMotionRequested = () =>
@@ -94,6 +101,7 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
   const liveLayout = ref<MarkdownLiveLayoutPlan>(
     resolveMarkdownLiveLayoutStability({
       documentIdentity,
+      projection: editorProjection.value,
       revision: getRevision(),
       selection: getSelection(),
       source: editorValue.value,
@@ -132,17 +140,26 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
   let typewriterResizeObserver: ResizeObserver | null = null
 
   const syncMirrorLayerScroll = (scrollTop: number, scrollLeft = 0) => {
-    for (const layer of [focusLayerRef.value, liveLayerRef.value]) {
-      if (!layer) continue
-      layer.scrollTop = scrollTop
-      layer.scrollLeft = scrollLeft
+    const focusLayer = focusLayerRef.value
+    if (focusLayer) {
+      if (focusLayer.scrollTop !== scrollTop) focusLayer.scrollTop = scrollTop
+      if (focusLayer.scrollLeft !== scrollLeft) focusLayer.scrollLeft = scrollLeft
+    }
+    const liveLayer = liveLayerRef.value
+    if (liveLayer) {
+      if (liveLayer.scrollTop !== scrollTop) liveLayer.scrollTop = scrollTop
+      if (liveLayer.scrollLeft !== scrollLeft) liveLayer.scrollLeft = scrollLeft
     }
   }
 
+  const mountedNodeIdSet = computed<ReadonlySet<string> | null>(() =>
+    liveWindow.value ? new Set(liveWindow.value.mountedNodeIds) : null,
+  )
+
   const liveDecorations = computed(() => {
     const decorations = liveSurface.value.decorations
-    if (currentMode.value !== 'live' || !liveWindow.value) return decorations
-    const mounted = new Set(liveWindow.value.mountedNodeIds)
+    const mounted = mountedNodeIdSet.value
+    if (currentMode.value !== 'live' || !mounted) return decorations
     return decorations.filter((decoration) => mounted.has(decoration.nodeId))
   })
   const liveVisualActive = computed(
@@ -155,7 +172,7 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
   const liveVisualSegments = computed(() => {
     if (!liveVisualActive.value) return []
     return createMarkdownLiveVisualSegments({
-      activeNodeIds: liveWindow.value?.mountedNodeIds,
+      activeNodeIds: mountedNodeIdSet.value,
       focusState: writingAidsFocusState.value.enabled
         ? writingAidsFocusState.value
         : null,
@@ -179,8 +196,7 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
     const textarea = textareaRef.value
     if (!textarea || plan.action !== 'restore' || !plan.anchor) return
     const anchor = plan.anchor
-    const line =
-      getSource().slice(0, anchor.sourceOffset).split('\n').length - 1
+    const line = countNewlinesBefore(getSource(), anchor.sourceOffset)
     frameScheduler.schedule({
       guard: () => liveLayout.value === plan,
       key: 'viewport-restore',
@@ -235,6 +251,7 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
       documentIdentity,
       gesture: extras.gesture ?? layoutGesture.value,
       previousAnchor: liveLayout.value.anchor,
+      projection: editorProjection.value,
       reducedMotion: extras.reducedMotion,
       revision: getRevision(),
       selection: getSelection(),
@@ -256,6 +273,7 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
           documentIdentity,
           origin,
           previousMountedNodeIds: liveWindow.value?.mountedNodeIds,
+          projection: editorProjection.value,
           selection: getSelection(),
           source: getSource(),
         })
@@ -286,25 +304,28 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
     writingAidsState.value = writingAidsController.state
   }
 
-  const sourceAnchorY = (textarea: HTMLTextAreaElement, lineHeight: number) => {
+  const sourceAnchorY = (
+    textarea: HTMLTextAreaElement,
+    style: CSSStyleDeclaration,
+    lineHeight: number,
+  ) => {
     if (typeof OffscreenCanvas === 'undefined') return undefined
     if (typewriterTextContext === undefined) {
       typewriterTextContext = new OffscreenCanvas(1, 1).getContext('2d')
     }
     if (!typewriterTextContext) return undefined
-    const style = window.getComputedStyle(textarea)
     typewriterTextContext.font = style.font
     const inlineSize =
       textarea.clientWidth -
-      cssLength(textarea, 'padding-inline-start') -
-      cssLength(textarea, 'padding-inline-end')
+      parseCssLength(style, 'padding-inline-start') -
+      parseCssLength(style, 'padding-inline-end')
     return calculateMarkdownSourceAnchorY({
       caretSourceOffset: getSelection().end,
       inlineSize,
       lineHeight,
       measureTextWidth: (text) =>
         typewriterTextContext?.measureText(text).width ?? 0,
-      paddingBlockStart: cssLength(textarea, 'padding-block-start'),
+      paddingBlockStart: parseCssLength(style, 'padding-block-start'),
       source: getSource(),
     })
   }
@@ -323,22 +344,19 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
           : writingAidsController.handleInput()
     writingAidsState.value = writingAidsController.state
     if (response.scroll !== true) return
-    const lineHeight =
-      Number.parseFloat(window.getComputedStyle(textarea).lineHeight) || 20
+    const style = window.getComputedStyle(textarea)
+    const lineHeight = Number.parseFloat(style.lineHeight) || 20
     const target = writingAidsController.calculateScroll({
       caretSourceOffset: getSelection().end,
       lineHeight,
       source: getSource(),
       stickyToolbarHeight: toolbarRef.value?.getBoundingClientRect().height,
-      safeAreaInsetBottom: cssLength(
-        textarea,
+      safeAreaInsetBottom: parseCssLength(
+        style,
         '--fsus-safe-area-inset-bottom',
       ),
-      safeAreaInsetTop: cssLength(
-        textarea,
-        '--fsus-safe-area-inset-top',
-      ),
-      sourceAnchorY: sourceAnchorY(textarea, lineHeight),
+      safeAreaInsetTop: parseCssLength(style, '--fsus-safe-area-inset-top'),
+      sourceAnchorY: sourceAnchorY(textarea, style, lineHeight),
       reducedMotion: reducedMotionRequested(),
       viewportHeight: textarea.clientHeight,
       visualViewportHeight: visualViewportHeight.value || undefined,

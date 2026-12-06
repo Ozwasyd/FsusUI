@@ -10,7 +10,7 @@ export {
   themeModes,
   useThemeMode,
   writeThemeMode,
-} from '@fsusui/core'
+} from '@fsusui/core/theme/theme-mode'
 export type {
   ResolvedTheme,
   ThemeMode,
@@ -19,4 +19,4 @@ export type {
   ThemeModeTestOptions,
   ThemeRuntime,
   ThemeRuntimeOptions,
-} from '@fsusui/core'
+} from '@fsusui/core/theme/theme-mode'

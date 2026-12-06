@@ -13,6 +13,7 @@ using Avalonia.Media;
 using Avalonia.VisualTree;
 using FsusUI.Avalonia.Overlay;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Diagnostics.CodeAnalysis;
@@ -828,15 +829,49 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     }
   }
 
+  private static readonly ConcurrentDictionary<(Type Type, string Segment), PropertyInfo?> MemberPropertyCache = new();
+
   [UnconditionalSuppressMessage(
     "Trimming",
-    "IL2075",
+    "IL2070",
     Justification = "DisplayMemberPath and SelectedValuePath are explicit runtime member-path contracts; dictionary-backed items remain reflection-free.")]
+  private static PropertyInfo? LookupPublicProperty(Type type, string segment)
+  {
+    var prop = type.GetProperty(segment, BindingFlags.Instance | BindingFlags.Public);
+    return prop is not null && prop.GetIndexParameters().Length == 0 ? prop : null;
+  }
+
+  private static PropertyInfo? ResolveCachedProperty(Type type, string segment) =>
+    MemberPropertyCache.GetOrAdd(
+      (type, segment),
+      static key => LookupPublicProperty(key.Type, key.Segment));
+
+  private static object? ResolveMemberSegment(object current, string segment)
+  {
+    if (current is IReadOnlyDictionary<string, object?> readOnlyDictionary &&
+        readOnlyDictionary.TryGetValue(segment, out var readOnlyValue))
+    {
+      return readOnlyValue;
+    }
+    if (current is IDictionary dictionary && dictionary.Contains(segment))
+    {
+      return dictionary[segment];
+    }
+
+    var property = ResolveCachedProperty(current.GetType(), segment);
+    return property?.GetValue(current);
+  }
+
   private static object? ResolveMemberPath(object? item, string? path)
   {
     if (item is null || string.IsNullOrWhiteSpace(path))
     {
       return item;
+    }
+
+    if (path.IndexOf('.') < 0)
+    {
+      return ResolveMemberSegment(item, path);
     }
 
     object? current = item;
@@ -846,26 +881,7 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
       {
         return null;
       }
-      if (current is IReadOnlyDictionary<string, object?> readOnlyDictionary &&
-          readOnlyDictionary.TryGetValue(segment, out var readOnlyValue))
-      {
-        current = readOnlyValue;
-        continue;
-      }
-      if (current is IDictionary dictionary && dictionary.Contains(segment))
-      {
-        current = dictionary[segment];
-        continue;
-      }
-
-      var property = current.GetType().GetProperty(
-        segment,
-        BindingFlags.Instance | BindingFlags.Public);
-      if (property is null || property.GetIndexParameters().Length != 0)
-      {
-        return null;
-      }
-      current = property.GetValue(current);
+      current = ResolveMemberSegment(current, segment);
     }
     return current;
   }

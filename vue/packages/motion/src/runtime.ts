@@ -65,8 +65,10 @@ export const isMotionReducedOrDisabled = (disabled?: boolean) => {
 const toTimeValue = (value: string | number | undefined, fallback: string) =>
   typeof value === 'number' ? `${value}ms` : value || fallback
 
+const NUMERIC_TIME_RE = /^(-?\d+(?:\.\d+)?)(ms|s)?$/u
+
 const numericTimeValue = (value: string) => {
-  const match = /^(-?\d+(?:\.\d+)?)(ms|s)?$/u.exec(value.trim())
+  const match = NUMERIC_TIME_RE.exec(value.trim())
   if (!match) return undefined
 
   const amount = Number(match[1])
@@ -176,8 +178,14 @@ const resolveMotionSurface = (
   explicit ??
   (el.closest(readingSurfaceSelector) ? 'reading-surface' : undefined)
 
+const readingSurfaceGuarded = new WeakSet<HTMLElement>()
+const readingSurfaceTokenEntries = Object.entries(readingSurfaceMotionTokens)
+
 const applyReadingSurfaceGuard = (el: HTMLElement) => {
-  for (const [token, value] of Object.entries(readingSurfaceMotionTokens)) {
+  if (readingSurfaceGuarded.has(el)) return
+  readingSurfaceGuarded.add(el)
+  for (let i = 0; i < readingSurfaceTokenEntries.length; i += 1) {
+    const [token, value] = readingSurfaceTokenEntries[i]!
     el.style.setProperty(token, value)
   }
 }
@@ -323,16 +331,9 @@ export const runMotion = (
   cancelMotion(el)
 
   const preset = getMotionPreset(options.name)
-  const bundle = getMotionPresetBundle(preset.name)
   const phase = options.phase || 'enter'
   const surface = resolveMotionSurface(el, options.surface)
   const { from, to } = getMotionPhaseState(preset, phase, surface)
-  const durationStr = toTimeValue(options.duration, bundle.duration)
-  const delayStr = resolveDelay(preset, bundle, options)
-  const easing = options.easing || bundle.easing
-  const budget = resolveMotionBudget(options.budget)
-  const durationMs = numericTimeValue(durationStr) ?? 260
-  const delayMs = numericTimeValue(delayStr) ?? 0
 
   let finished = false
   let claimedBudget = false
@@ -381,11 +382,10 @@ export const runMotion = (
 
   ;(el as MotionElement)[motionStateKey] = controls
 
-  // Reduced / disabled / budget exhausted — apply terminal state immediately.
-  if (
-    isMotionReducedOrDisabled(options.disabled) ||
-    !claimMotionBudgetNode(budget)
-  ) {
+  // Shortest path: check reduced/disabled before resolving bundle/budget/delays
+  const reducedOrDisabled = isMotionReducedOrDisabled(options.disabled)
+  const budget = reducedOrDisabled ? null : resolveMotionBudget(options.budget)
+  if (reducedOrDisabled || !claimMotionBudgetNode(budget!)) {
     finalState = reducedTerminalState(preset, phase, to)
     animation = holdWaapiTerminalState(el, finalState)
     if (!animation) applyStyleState(el, finalState)
@@ -395,9 +395,16 @@ export const runMotion = (
   }
   claimedBudget = true
 
+  const bundle = getMotionPresetBundle(preset.name)
+  const durationStr = toTimeValue(options.duration, bundle.duration)
+  const delayStr = resolveDelay(preset, bundle, options)
+  const easing = options.easing || bundle.easing
+  const durationMs = numericTimeValue(durationStr) ?? 260
+  const delayMs = numericTimeValue(delayStr) ?? 0
+
   // Filter the animated properties by what's in the to-state and the budget.
   const properties = transitionProperties.filter(
-    (property) => property in to && isMotionPropertyAllowed(property, budget),
+    (property) => property in to && isMotionPropertyAllowed(property, budget!),
   ) as (keyof MotionStyleState)[]
 
   // If the to-state is empty (or all properties blocked), commit terminal.

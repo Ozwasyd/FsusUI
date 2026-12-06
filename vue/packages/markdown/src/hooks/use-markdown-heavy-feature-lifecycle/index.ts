@@ -131,12 +131,22 @@ const identityParts = (identity: MarkdownHeavyFeatureIdentity) => [
   identity.gatewayVersion,
 ]
 
+const isValidIdentityPart = (part: string | number) =>
+  (typeof part === 'string' && part.length > 0) ||
+  (typeof part === 'number' && Number.isFinite(part))
+
 const validIdentity = (identity: MarkdownHeavyFeatureIdentity) =>
-  identityParts(identity).every(
-    (part) =>
-      (typeof part === 'string' && part.length > 0) ||
-      (typeof part === 'number' && Number.isFinite(part)),
-  )
+  isValidIdentityPart(identity.documentKey) &&
+  isValidIdentityPart(identity.documentEpoch) &&
+  isValidIdentityPart(identity.revision) &&
+  isValidIdentityPart(identity.nodeId) &&
+  isValidIdentityPart(identity.featureKind) &&
+  isValidIdentityPart(identity.sourceIdentity) &&
+  isValidIdentityPart(identity.config) &&
+  isValidIdentityPart(identity.theme) &&
+  isValidIdentityPart(identity.locale) &&
+  isValidIdentityPart(identity.rendererVersion) &&
+  isValidIdentityPart(identity.gatewayVersion)
 
 const cacheKeyOf = (identity: MarkdownHeavyFeatureIdentity) =>
   JSON.stringify(identityParts(identity))
@@ -237,10 +247,7 @@ export const createMarkdownHeavyFeatureLifecycle = (
 
   const evict = () => {
     while (cache.size > maxEntries || cacheBytes > maxBytes) {
-      let oldest: CacheEntry | undefined
-      for (const entry of cache.values()) {
-        if (!oldest || entry.used < oldest.used) oldest = entry
-      }
+      const oldest = cache.values().next().value
       if (!oldest) break
       cache.delete(oldest.key)
       cacheBytes -= oldest.bytes
@@ -299,6 +306,8 @@ export const createMarkdownHeavyFeatureLifecycle = (
       const cached = cache.get(identityKey)
       if (cached) {
         cached.used = ++clock
+        cache.delete(identityKey)
+        cache.set(identityKey, cached)
         const committed = await input.commit(
           cached.value as T,
           controller.signal,

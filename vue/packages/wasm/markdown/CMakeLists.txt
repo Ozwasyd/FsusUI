@@ -16,6 +16,7 @@ function(add_fsusui_markdown_renderer target_name output_name enable_simd)
   target_compile_features(${target_name} PRIVATE cxx_std_23)
   target_compile_options(${target_name} PRIVATE
     -O3
+    -flto
     -fno-exceptions
     -fno-rtti
     -fvisibility=hidden
@@ -30,6 +31,8 @@ function(add_fsusui_markdown_renderer target_name output_name enable_simd)
   endif()
 
   target_link_options(${target_name} PRIVATE
+    -O3
+    -flto
     --no-entry
     -sWASM=1
     -sALLOW_MEMORY_GROWTH=1
@@ -37,8 +40,8 @@ function(add_fsusui_markdown_renderer target_name output_name enable_simd)
     -sEXPORT_ES6=1
     -sEXPORT_NAME=createMarkdownModule
     -sENVIRONMENT=web,worker,node
-    -sEXPORTED_FUNCTIONS=["_alloc_buffer","_free_buffer","_render_markdown","_get_last_html_ptr","_get_last_html_len","_get_last_error_ptr","_get_last_error_len","_get_last_error_code","_get_last_features_ptr","_get_last_features_len","_get_last_placeholders_ptr","_get_last_placeholders_len","_get_last_chunks_ptr","_get_last_chunks_len","_get_last_renderer_version_ptr","_get_last_renderer_version_len","_get_last_metadata_ptr","_get_last_metadata_len","_markdown_alloc_buffer","_markdown_free_buffer","_markdown_render","_markdown_render_profile","_markdown_get_last_html_ptr","_markdown_get_last_html_len","_markdown_get_last_error_ptr","_markdown_get_last_error_len","_markdown_get_last_error_code","_markdown_get_last_features_ptr","_markdown_get_last_features_len","_markdown_get_last_placeholders_ptr","_markdown_get_last_placeholders_len","_markdown_get_last_chunks_ptr","_markdown_get_last_chunks_len","_markdown_get_last_renderer_version_ptr","_markdown_get_last_renderer_version_len","_markdown_get_last_metadata_ptr","_markdown_get_last_metadata_len"]
-    -sEXPORTED_RUNTIME_METHODS=["UTF8ToString","HEAPU8"]
+    -sEXPORTED_FUNCTIONS=["_alloc_buffer","_free_buffer","_render_markdown","_get_last_html_ptr","_get_last_html_len","_get_last_error_ptr","_get_last_error_len","_get_last_error_code","_get_last_features_ptr","_get_last_features_len","_get_last_placeholders_ptr","_get_last_placeholders_len","_get_last_chunks_ptr","_get_last_chunks_len","_get_last_renderer_version_ptr","_get_last_renderer_version_len","_get_last_metadata_ptr","_get_last_metadata_len","_markdown_alloc_buffer","_markdown_free_buffer","_markdown_render","_markdown_render_profile","_markdown_get_last_html_ptr","_markdown_get_last_html_len","_markdown_get_last_error_ptr","_markdown_get_last_error_len","_markdown_get_last_error_code","_markdown_get_last_features_ptr","_markdown_get_last_features_len","_markdown_get_last_placeholders_ptr","_markdown_get_last_placeholders_len","_markdown_get_last_chunks_ptr","_markdown_get_last_chunks_len","_markdown_get_last_renderer_version_ptr","_markdown_get_last_renderer_version_len","_markdown_get_last_metadata_ptr","_markdown_get_last_metadata_len","_markdown_get_last_features_mask","_markdown_get_last_meta_ints_ptr","_markdown_get_last_chunks_meta_ptr","_markdown_get_last_chunks_meta_len"]
+    -sEXPORTED_RUNTIME_METHODS=["UTF8ToString","HEAPU8","HEAPU32"]
   )
 
   set_target_properties(${target_name} PROPERTIES

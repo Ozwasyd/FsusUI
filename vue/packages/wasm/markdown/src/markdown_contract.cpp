@@ -3,12 +3,19 @@
 #include "markdown_mermaid.hpp"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
+#include <cstring>
 #include <unordered_map>
 #include <unordered_set>
 #include <cctype>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
 
 namespace fsusblog::wasm::markdown {
 namespace {
@@ -59,8 +66,20 @@ std::size_t count_lines(std::string_view text) {
   }
 
   std::size_t lines = 1;
-  for (char ch : text) {
-    if (ch == '\n') {
+  const char* data = text.data();
+  const std::size_t len = text.size();
+  std::size_t i = 0;
+#ifdef __wasm_simd128__
+  const v128_t v_nl = wasm_i8x16_splat('\n');
+  for (; i + 16 <= len; i += 16) {
+    const int mask = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(data + i), v_nl));
+    if (mask != 0) {
+      lines += static_cast<std::size_t>(__builtin_popcount(static_cast<unsigned>(mask)));
+    }
+  }
+#endif
+  for (; i < len; ++i) {
+    if (data[i] == '\n') {
       ++lines;
     }
   }
@@ -127,19 +146,48 @@ std::string_view trim(std::string_view input) {
   return trim_right(trim_left(input));
 }
 
-void append_literal(std::string& out, std::string_view value) {
+[[gnu::always_inline]] inline void append_literal(std::string& out, std::string_view value) {
   out.append(value.data(), value.size());
 }
 
-void append_escaped(std::string& out, std::string_view value) {
-  append_literal(out, escape_html(value));
+[[gnu::always_inline]] inline void append_escaped(std::string& out, std::string_view value) {
+  append_escaped_html(out, value);
+}
+
+[[gnu::always_inline]] inline void append_uint_dec(std::string& out, std::size_t value) {
+  char buf[24];
+  const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), value);
+  if (ec == std::errc{}) {
+    out.append(buf, static_cast<std::size_t>(ptr - buf));
+  }
+}
+
+[[gnu::always_inline]] inline unsigned char fast_ascii_lower(char ch) noexcept {
+  const unsigned char u = static_cast<unsigned char>(ch);
+  return (u >= 'A' && u <= 'Z') ? static_cast<unsigned char>(u + 32u) : u;
+}
+
+[[gnu::always_inline]] inline bool equals_ascii_ci(std::string_view value, std::string_view lower_literal) noexcept {
+  if (value.size() != lower_literal.size()) return false;
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    if (fast_ascii_lower(value[i]) != static_cast<unsigned char>(lower_literal[i])) return false;
+  }
+  return true;
+}
+
+[[gnu::always_inline]] inline bool starts_with_ascii_ci(std::string_view value, std::string_view lower_prefix) noexcept {
+  if (value.size() < lower_prefix.size()) return false;
+  for (std::size_t i = 0; i < lower_prefix.size(); ++i) {
+    if (fast_ascii_lower(value[i]) != static_cast<unsigned char>(lower_prefix[i])) return false;
+  }
+  return true;
 }
 
 std::string to_lower_ascii(std::string_view input) {
   std::string output;
   output.reserve(input.size());
   for (char ch : input) {
-    output.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    output.push_back(static_cast<char>(fast_ascii_lower(ch)));
   }
   return output;
 }
@@ -156,7 +204,7 @@ std::string normalize_reference_label(std::string_view input) {
       previous_space = true;
       continue;
     }
-    label.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    label.push_back(static_cast<char>(fast_ascii_lower(ch)));
     previous_space = false;
   }
   return label;
@@ -187,34 +235,44 @@ bool is_safe_url(std::string_view input) {
     return true;
   }
 
-  const std::string scheme = to_lower_ascii(url.substr(0, colon));
-  return scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel";
+  const std::string_view scheme = url.substr(0, colon);
+  return equals_ascii_ci(scheme, "http") ||
+    equals_ascii_ci(scheme, "https") ||
+    equals_ascii_ci(scheme, "mailto") ||
+    equals_ascii_ci(scheme, "tel");
 }
 
-std::string resolve_url(std::string_view base_url, std::string_view input) {
+void append_resolved_url(std::string& out, std::string_view base_url, std::string_view input) {
   const std::string_view url = trim(input);
   if (!is_safe_url(url)) {
-    return "#";
+    out.push_back('#');
+    return;
   }
 
   const auto colon = url.find(':');
   if (url.front() == '/' || url.front() == '#' || url.starts_with("./") || url.starts_with("../") || colon != std::string_view::npos) {
-    return escape_html(url);
+    append_escaped_html(out, url);
+    return;
   }
 
   const std::string_view base = trim(base_url);
   if (base.empty() || !is_safe_url(base)) {
-    return escape_html(url);
+    append_escaped_html(out, url);
+    return;
   }
 
-  std::string resolved;
-  resolved.reserve(base.size() + url.size() + 1);
-  resolved.append(base.data(), base.size());
-  if (!resolved.empty() && resolved.back() != '/') {
-    resolved.push_back('/');
+  append_escaped_html(out, base);
+  if (base.back() != '/') {
+    out.push_back('/');
   }
-  resolved.append(url.data(), url.size());
-  return escape_html(resolved);
+  append_escaped_html(out, url);
+}
+
+std::string resolve_url(std::string_view base_url, std::string_view input) {
+  std::string out;
+  out.reserve(input.size() + 16);
+  append_resolved_url(out, base_url, input);
+  return out;
 }
 
 const reference_def* find_reference(
@@ -406,63 +464,52 @@ std::string escape_and_wrap_code(std::string_view code, std::string_view languag
   out.append("\"><code");
   if (!language.empty()) {
     out.append(" class=\"language-");
-    out.append(escape_html(language));
-    out.append("\"");
+    append_escaped_html(out, language);
+    out.push_back('"');
   }
-  out.append(">");
-  out.append(escape_html(code));
+  out.push_back('>');
+  append_escaped_html(out, code);
   out.append("</code></pre>");
   return out;
 }
 
-std::string render_image(std::string_view alt, std::string_view url, std::string_view base_url) {
-  std::string out;
-  out.reserve(alt.size() + url.size() + 96);
+void append_image(std::string& out, std::string_view alt, std::string_view url, std::string_view base_url) {
   out.append("<img loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\" src=\"");
-  out.append(resolve_url(base_url, url));
+  append_resolved_url(out, base_url, url);
   out.append("\" alt=\"");
-  out.append(escape_html(alt));
+  append_escaped_html(out, alt);
   out.append("\" />");
-  return out;
 }
 
-std::string render_link(std::string_view label, std::string_view url, std::string_view base_url) {
-  std::string out;
-  out.reserve(label.size() + url.size() + 96);
+void append_link(std::string& out, std::string_view label, std::string_view url, std::string_view base_url) {
   out.append("<a href=\"");
-  out.append(resolve_url(base_url, url));
+  append_resolved_url(out, base_url, url);
   out.append("\" rel=\"noopener noreferrer\" target=\"_blank\">");
-  out.append(escape_html(label));
+  append_escaped_html(out, label);
   out.append("</a>");
-  return out;
 }
 
-std::string render_link_html(std::string_view label_html, std::string_view url, std::string_view base_url) {
-  std::string out;
-  out.reserve(label_html.size() + url.size() + 96);
+void append_link_html(std::string& out, std::string_view label_html, std::string_view url, std::string_view base_url) {
   out.append("<a href=\"");
-  out.append(resolve_url(base_url, url));
+  append_resolved_url(out, base_url, url);
   out.append("\" rel=\"noopener noreferrer\" target=\"_blank\">");
   out.append(label_html.data(), label_html.size());
   out.append("</a>");
-  return out;
 }
 
-bool try_render_code_span(
+bool find_code_span_end(
   std::string_view text,
   std::size_t index,
-  std::string& out,
-  std::size_t& next_index
-) {
+  std::size_t& close_out,
+  std::size_t& run_length_out
+) noexcept {
   if (text[index] != '`') {
     return false;
   }
-
   const std::size_t run_length = count_repeated(text, index, '`');
   if (run_length == 0) {
     return false;
   }
-
   std::size_t cursor = index + run_length;
   while (cursor < text.size()) {
     const std::size_t close = text.find('`', cursor);
@@ -471,58 +518,365 @@ bool try_render_code_span(
     }
     const std::size_t close_run = count_repeated(text, close, '`');
     if (close_run == run_length) {
-      std::string code(text.substr(index + run_length, close - index - run_length));
-      std::replace(code.begin(), code.end(), '\n', ' ');
-      if (code.size() >= 2 && code.front() == ' ' && code.back() == ' ') {
-        const bool has_non_space = std::any_of(code.begin(), code.end(), [](char ch) { return ch != ' '; });
-        if (has_non_space) {
-          code.erase(code.begin());
-          code.pop_back();
-        }
-      }
-      out.append("<code>");
-      out.append(escape_html(code));
-      out.append("</code>");
-      next_index = close + run_length;
+      close_out = close;
+      run_length_out = run_length;
       return true;
     }
     cursor = close + close_run;
   }
-
   return false;
 }
 
-bool contains_code_span(std::string_view text) {
+bool try_render_code_span(
+  std::string_view text,
+  std::size_t index,
+  std::string& out,
+  std::size_t& next_index
+) {
+  std::size_t close = 0;
+  std::size_t run_length = 0;
+  if (!find_code_span_end(text, index, close, run_length)) {
+    return false;
+  }
+
+  std::string_view raw = text.substr(index + run_length, close - index - run_length);
+  const bool has_nl = raw.find('\n') != std::string_view::npos;
+  if (!has_nl) {
+    if (raw.size() >= 2 && raw.front() == ' ' && raw.back() == ' ') {
+      bool has_non_space = false;
+      for (char c : raw) {
+        if (c != ' ') { has_non_space = true; break; }
+      }
+      if (has_non_space) {
+        raw = raw.substr(1, raw.size() - 2);
+      }
+    }
+    out.append("<code>");
+    append_escaped_html(out, raw);
+    out.append("</code>");
+  } else {
+    std::string code(raw);
+    std::replace(code.begin(), code.end(), '\n', ' ');
+    if (code.size() >= 2 && code.front() == ' ' && code.back() == ' ') {
+      const bool has_non_space = std::any_of(code.begin(), code.end(), [](char ch) { return ch != ' '; });
+      if (has_non_space) {
+        code.erase(code.begin());
+        code.pop_back();
+      }
+    }
+    out.append("<code>");
+    append_escaped_html(out, code);
+    out.append("</code>");
+  }
+  next_index = close + run_length;
+  return true;
+}
+
+bool contains_code_span(std::string_view text) noexcept {
   std::size_t index = 0;
   while (index < text.size()) {
     const std::size_t code_index = text.find('`', index);
     if (code_index == std::string_view::npos) {
       return false;
     }
-
-    std::string ignored;
-    std::size_t next_index = code_index + 1;
-    if (try_render_code_span(text, code_index, ignored, next_index)) {
+    std::size_t close = 0;
+    std::size_t run_length = 0;
+    if (find_code_span_end(text, code_index, close, run_length)) {
       return true;
     }
-
-    index = code_index + 1;
+    index = code_index + count_repeated(text, code_index, '`');
   }
-
   return false;
 }
 
-std::string inline_flow_class_attr(std::string_view text, std::string_view base_class, std::string_view code_class) {
-  std::string attr;
-  attr.reserve(base_class.size() + code_class.size() + 12);
-  attr.append(" class=\"");
-  attr.append(base_class.data(), base_class.size());
+void append_inline_flow_class_attr(
+  std::string& out,
+  std::string_view text,
+  std::string_view base_class,
+  std::string_view code_class
+) {
+  out.append(" class=\"");
+  out.append(base_class.data(), base_class.size());
   if (contains_code_span(text)) {
-    attr.push_back(' ');
-    attr.append(code_class.data(), code_class.size());
+    out.push_back(' ');
+    out.append(code_class.data(), code_class.size());
   }
-  attr.push_back('"');
-  return attr;
+  out.push_back('"');
+}
+
+constexpr std::array<std::uint8_t, 256> kInlineSpecialLut = []() {
+  std::array<std::uint8_t, 256> lut{};
+  lut[static_cast<unsigned char>('\\')] = 1;
+  lut[static_cast<unsigned char>('`')] = 1;
+  lut[static_cast<unsigned char>('~')] = 1;
+  lut[static_cast<unsigned char>('<')] = 1;
+  lut[static_cast<unsigned char>('[')] = 1;
+  lut[static_cast<unsigned char>('!')] = 1;
+  lut[static_cast<unsigned char>('*')] = 1;
+  lut[static_cast<unsigned char>('_')] = 1;
+  return lut;
+}();
+
+void render_inline_into(
+  std::string_view text,
+  const render_request& request,
+  std::vector<std::string>& footnote_refs,
+  const std::vector<reference_def>& reference_defs,
+  std::string& out
+) {
+  const char* data = text.data();
+  const std::size_t len = text.size();
+  std::size_t index = 0;
+  std::size_t segment_start = 0;
+
+  // Linear-time failed-delimiter watermarks prevent O(N^2) scans on unmatched tokens
+  bool no_more_tilde = false;
+  bool no_more_gt = false;
+  bool no_more_rbracket = false;
+  bool no_more_star = false;
+  bool no_more_underscore = false;
+
+  auto flush_segment = [&](std::size_t end) {
+    if (end > segment_start) {
+      append_escaped_html(out, text.substr(segment_start, end - segment_start));
+    }
+  };
+
+  while (index < len) {
+    // Fast-skip non-special characters
+    while (index < len && !kInlineSpecialLut[static_cast<unsigned char>(data[index])]) {
+      ++index;
+    }
+    if (index >= len) {
+      break;
+    }
+
+    const char ch = data[index];
+
+    if (ch == '\\' && index + 1 < len) {
+      const char next_ch = data[index + 1];
+      if (request.allow_latex && (next_ch == '(' || next_ch == '[')) {
+        const std::string_view needle = next_ch == '(' ? std::string_view{"\\)"} : std::string_view{"\\]"};
+        const std::size_t close = text.find(needle, index + 2);
+        if (close != std::string_view::npos) {
+          flush_segment(index);
+          const std::string_view math = text.substr(index + 2, close - index - 2);
+          out.append(latex::render_fragment({
+            math,
+            latex::fragment_kind::inline_math
+          }));
+          index = close + 2;
+          segment_start = index;
+          continue;
+        }
+      }
+      if (!request.allow_latex && (next_ch == '(' || next_ch == ')' || next_ch == '[' || next_ch == ']')) {
+        ++index;
+        continue;
+      }
+      flush_segment(index);
+      append_escaped_html(out, text.substr(index + 1, 1));
+      index += 2;
+      segment_start = index;
+      continue;
+    }
+
+    if (ch == '`') {
+      std::size_t close = 0;
+      std::size_t run_length = 0;
+      if (find_code_span_end(text, index, close, run_length)) {
+        flush_segment(index);
+        std::size_t next_index = index;
+        try_render_code_span(text, index, out, next_index);
+        index = next_index;
+        segment_start = index;
+        continue;
+      }
+      index += count_repeated(text, index, '`');
+      continue;
+    }
+
+    if (ch == '~' && !no_more_tilde && index + 1 < len && data[index + 1] == '~') {
+      const std::size_t close = text.find("~~", index + 2);
+      if (close != std::string_view::npos) {
+        if (close > index + 2) {
+          flush_segment(index);
+          out.append("<del>");
+          render_inline_into(text.substr(index + 2, close - index - 2), request, footnote_refs, reference_defs, out);
+          out.append("</del>");
+          index = close + 2;
+          segment_start = index;
+          continue;
+        }
+      } else {
+        no_more_tilde = true;
+      }
+    }
+
+    if (ch == '<' && !no_more_gt) {
+      const std::size_t close = text.find('>', index + 1);
+      if (close == std::string_view::npos) {
+        no_more_gt = true;
+      } else {
+        const std::string_view target = text.substr(index + 1, close - index - 1);
+        const bool is_autolink = starts_with_ascii_ci(target, "http://")
+          || starts_with_ascii_ci(target, "https://")
+          || starts_with_ascii_ci(target, "mailto:");
+        const bool is_email = !is_autolink
+          && target.find('@') != std::string_view::npos
+          && target.find(' ') == std::string_view::npos
+          && target.find(':') == std::string_view::npos;
+        if (is_autolink || is_email) {
+          flush_segment(index);
+          if (is_email) {
+            std::string href;
+            href.reserve(7 + target.size());
+            href.append("mailto:");
+            href.append(target.data(), target.size());
+            append_link(out, target, href, request.base_url);
+          } else {
+            append_link(out, target, target, request.base_url);
+          }
+          index = close + 1;
+          segment_start = index;
+          continue;
+        }
+      }
+    }
+
+    // Footnote reference [^label]
+    if (ch == '[' && !no_more_rbracket && index + 1 < len && data[index + 1] == '^') {
+      const std::size_t label_end = text.find(']', index + 2);
+      if (label_end == std::string_view::npos) {
+        no_more_rbracket = true;
+      } else {
+        const std::string_view label = text.substr(index + 2, label_end - index - 2);
+        if (!label.empty()) {
+          flush_segment(index);
+
+          std::size_t fn_index = 0;
+          for (std::size_t i = 0; i < footnote_refs.size(); ++i) {
+            if (footnote_refs[i] == label) {
+              fn_index = i + 1;
+              break;
+            }
+          }
+          if (fn_index == 0) {
+            footnote_refs.emplace_back(label);
+            fn_index = footnote_refs.size();
+          }
+
+          out.append("<sup><a href=\"#fn-");
+          append_escaped_html(out, label);
+          out.append("\" id=\"fnref-");
+          append_escaped_html(out, label);
+          out.append("\" class=\"footnote-ref\">");
+          append_uint_dec(out, fn_index);
+          out.append("</a></sup>");
+
+          index = label_end + 1;
+          segment_start = index;
+          continue;
+        }
+      }
+    }
+
+    if (ch == '!' && !no_more_rbracket && index + 1 < len && data[index + 1] == '[') {
+      const std::size_t label_end = text.find(']', index + 2);
+      if (label_end == std::string_view::npos) {
+        no_more_rbracket = true;
+      } else if (label_end + 1 < len && data[label_end + 1] == '(') {
+        const std::size_t url_end = text.find(')', label_end + 2);
+        if (url_end != std::string_view::npos) {
+          flush_segment(index);
+          append_image(out, text.substr(index + 2, label_end - index - 2), text.substr(label_end + 2, url_end - label_end - 2), request.base_url);
+          index = url_end + 1;
+          segment_start = index;
+          continue;
+        }
+      } else if (label_end + 1 < len && data[label_end + 1] == '[') {
+        const std::size_t ref_end = text.find(']', label_end + 2);
+        if (ref_end != std::string_view::npos) {
+          const std::string_view alt = text.substr(index + 2, label_end - index - 2);
+          std::string_view ref_label = text.substr(label_end + 2, ref_end - label_end - 2);
+          if (ref_label.empty()) {
+            ref_label = alt;
+          }
+          if (const reference_def* def = find_reference(reference_defs, ref_label)) {
+            flush_segment(index);
+            append_image(out, alt, def->url, request.base_url);
+            index = ref_end + 1;
+            segment_start = index;
+            continue;
+          }
+        }
+      }
+    }
+
+    if (ch == '[' && !no_more_rbracket) {
+      const std::size_t label_end = text.find(']', index + 1);
+      if (label_end == std::string_view::npos) {
+        no_more_rbracket = true;
+      } else if (label_end + 1 < len && data[label_end + 1] == '(') {
+        const std::size_t url_end = text.find(')', label_end + 2);
+        if (url_end != std::string_view::npos) {
+          flush_segment(index);
+          append_link(out, text.substr(index + 1, label_end - index - 1), text.substr(label_end + 2, url_end - label_end - 2), request.base_url);
+          index = url_end + 1;
+          segment_start = index;
+          continue;
+        }
+      } else if (label_end + 1 < len && data[label_end + 1] == '[') {
+        const std::size_t ref_end = text.find(']', label_end + 2);
+        if (ref_end != std::string_view::npos) {
+          const std::string_view label = text.substr(index + 1, label_end - index - 1);
+          std::string_view ref_label = text.substr(label_end + 2, ref_end - label_end - 2);
+          if (ref_label.empty()) {
+            ref_label = label;
+          }
+          if (const reference_def* def = find_reference(reference_defs, ref_label)) {
+            flush_segment(index);
+            std::string label_html;
+            label_html.reserve(label.size() + 16);
+            render_inline_into(label, request, footnote_refs, reference_defs, label_html);
+            append_link_html(out, label_html, def->url, request.base_url);
+            index = ref_end + 1;
+            segment_start = index;
+            continue;
+          }
+        }
+      }
+    }
+
+    if (ch == '*' || ch == '_') {
+      const bool skip = (ch == '*' ? no_more_star : no_more_underscore);
+      if (!skip) {
+        const std::size_t out_mark = out.size();
+        std::size_t next_index = index;
+        if (try_render_emphasis_v2(text, index, request, footnote_refs, reference_defs, out, next_index)) {
+          // Move flushed segment before emphasis output
+          if (index > segment_start) {
+            std::string emphasis_chunk(out.data() + out_mark, out.size() - out_mark);
+            out.resize(out_mark);
+            flush_segment(index);
+            out.append(emphasis_chunk);
+          }
+          index = next_index;
+          segment_start = index;
+          continue;
+        }
+        // If no single closing delimiter exists anywhere later, mark delimiter exhausted
+        if (text.find(ch, index + 1) == std::string_view::npos) {
+          if (ch == '*') no_more_star = true;
+          else no_more_underscore = true;
+        }
+      }
+    }
+
+    ++index;
+  }
+
+  flush_segment(len);
 }
 
 std::string render_inline(
@@ -533,210 +887,7 @@ std::string render_inline(
 ) {
   std::string out;
   out.reserve(text.size() + 64);
-
-  std::size_t index = 0;
-  std::size_t segment_start = 0;
-
-  auto flush_segment = [&](std::size_t end) {
-    if (end > segment_start) {
-      append_escaped(out, text.substr(segment_start, end - segment_start));
-    }
-  };
-
-  while (index < text.size()) {
-    const char ch = text[index];
-
-    if (request.allow_latex && ch == '\\' && index + 1 < text.size() && (text[index + 1] == '(' || text[index + 1] == '[')) {
-      const char terminator = text[index + 1] == '(' ? ')' : ']';
-      const std::string_view needle = terminator == ')' ? std::string_view{"\\)"} : std::string_view{"\\]"};
-      const std::size_t close = text.find(needle, index + 2);
-      if (close != std::string_view::npos) {
-        flush_segment(index);
-        const std::string_view math = text.substr(index + 2, close - index - 2);
-        out.append(latex::render_fragment({
-          math,
-          latex::fragment_kind::inline_math
-        }));
-        index = close + 2;
-        segment_start = index;
-        continue;
-      }
-    }
-
-    if (ch == '\\' && index + 1 < text.size()) {
-      if (!request.allow_latex && (text[index + 1] == '(' || text[index + 1] == ')' || text[index + 1] == '[' || text[index + 1] == ']')) {
-        ++index;
-        continue;
-      }
-      flush_segment(index);
-      append_escaped(out, text.substr(index + 1, 1));
-      index += 2;
-      segment_start = index;
-      continue;
-    }
-
-    if (ch == '`') {
-      std::string code_html;
-      std::size_t next_index = index;
-      if (try_render_code_span(text, index, code_html, next_index)) {
-        flush_segment(index);
-        out.append(code_html);
-        index = next_index;
-        segment_start = index;
-        continue;
-      }
-    }
-
-    if (ch == '~' && index + 1 < text.size() && text[index + 1] == '~') {
-      const std::size_t close = text.find("~~", index + 2);
-      if (close != std::string_view::npos && close > index + 2) {
-        flush_segment(index);
-        out.append("<del>");
-        out.append(render_inline(text.substr(index + 2, close - index - 2), request, footnote_refs, reference_defs));
-        out.append("</del>");
-        index = close + 2;
-        segment_start = index;
-        continue;
-      }
-    }
-
-    if (ch == '<') {
-      const std::size_t close = text.find('>', index + 1);
-      if (close != std::string_view::npos) {
-        const std::string_view target = text.substr(index + 1, close - index - 1);
-        const std::string lower = to_lower_ascii(target);
-        const bool is_autolink = lower.starts_with("http://")
-          || lower.starts_with("https://")
-          || lower.starts_with("mailto:");
-        const bool is_email = target.find('@') != std::string_view::npos
-          && target.find(' ') == std::string_view::npos
-          && target.find(':') == std::string_view::npos;
-        if (is_autolink || is_email) {
-          flush_segment(index);
-          const std::string href = is_email ? "mailto:" + std::string(target) : std::string(target);
-          out.append(render_link(target, href, request.base_url));
-          index = close + 1;
-          segment_start = index;
-          continue;
-        }
-      }
-    }
-
-    // Footnote reference [^label]
-    if (ch == '[' && index + 1 < text.size() && text[index + 1] == '^') {
-      const std::size_t label_end = text.find(']', index + 2);
-      if (label_end != std::string_view::npos) {
-        const std::string_view label = text.substr(index + 2, label_end - index - 2);
-        if (!label.empty()) {
-          flush_segment(index);
-
-          int fn_index = -1;
-          for (std::size_t i = 0; i < footnote_refs.size(); ++i) {
-            if (footnote_refs[i] == label) {
-              fn_index = static_cast<int>(i + 1);
-              break;
-            }
-          }
-          if (fn_index == -1) {
-            footnote_refs.emplace_back(label);
-            fn_index = static_cast<int>(footnote_refs.size());
-          }
-
-          out.append("<sup><a href=\"#fn-");
-          out.append(escape_html(label));
-          out.append("\" id=\"fnref-");
-          out.append(escape_html(label));
-          out.append("\" class=\"footnote-ref\">");
-          out.append(std::to_string(fn_index));
-          out.append("</a></sup>");
-
-          index = label_end + 1;
-          segment_start = index;
-          continue;
-        }
-      }
-    }
-
-    if (ch == '!' && index + 1 < text.size() && text[index + 1] == '[') {
-      const std::size_t label_end = text.find(']', index + 2);
-      if (label_end != std::string_view::npos && label_end + 1 < text.size() && text[label_end + 1] == '(') {
-        const std::size_t url_end = text.find(')', label_end + 2);
-        if (url_end != std::string_view::npos) {
-          flush_segment(index);
-          out.append(render_image(text.substr(index + 2, label_end - index - 2), text.substr(label_end + 2, url_end - label_end - 2), request.base_url));
-          index = url_end + 1;
-          segment_start = index;
-          continue;
-        }
-      }
-      if (label_end != std::string_view::npos && label_end + 1 < text.size() && text[label_end + 1] == '[') {
-        const std::size_t ref_end = text.find(']', label_end + 2);
-        if (ref_end != std::string_view::npos) {
-          const std::string_view alt = text.substr(index + 2, label_end - index - 2);
-          std::string_view ref_label = text.substr(label_end + 2, ref_end - label_end - 2);
-          if (ref_label.empty()) {
-            ref_label = alt;
-          }
-          if (const reference_def* def = find_reference(reference_defs, ref_label)) {
-            flush_segment(index);
-            out.append(render_image(alt, def->url, request.base_url));
-            index = ref_end + 1;
-            segment_start = index;
-            continue;
-          }
-        }
-      }
-    }
-
-    if (ch == '[') {
-      const std::size_t label_end = text.find(']', index + 1);
-      if (label_end != std::string_view::npos && label_end + 1 < text.size() && text[label_end + 1] == '(') {
-        const std::size_t url_end = text.find(')', label_end + 2);
-        if (url_end != std::string_view::npos) {
-          flush_segment(index);
-          out.append(render_link(text.substr(index + 1, label_end - index - 1), text.substr(label_end + 2, url_end - label_end - 2), request.base_url));
-          index = url_end + 1;
-          segment_start = index;
-          continue;
-        }
-      }
-      if (label_end != std::string_view::npos && label_end + 1 < text.size() && text[label_end + 1] == '[') {
-        const std::size_t ref_end = text.find(']', label_end + 2);
-        if (ref_end != std::string_view::npos) {
-          const std::string_view label = text.substr(index + 1, label_end - index - 1);
-          std::string_view ref_label = text.substr(label_end + 2, ref_end - label_end - 2);
-          if (ref_label.empty()) {
-            ref_label = label;
-          }
-          if (const reference_def* def = find_reference(reference_defs, ref_label)) {
-            flush_segment(index);
-            const std::string label_html = render_inline(label, request, footnote_refs, reference_defs);
-            out.append(render_link_html(label_html, def->url, request.base_url));
-            index = ref_end + 1;
-            segment_start = index;
-            continue;
-          }
-        }
-      }
-    }
-
-    if (ch == '*' || ch == '_') {
-      std::string emphasis_html;
-      std::size_t next_index = index;
-      if (try_render_emphasis_v2(text, index, request, footnote_refs, reference_defs, emphasis_html, next_index)) {
-        flush_segment(index);
-        out.append(emphasis_html);
-        index = next_index;
-        segment_start = index;
-        continue;
-      }
-    }
-
-    ++index;
-  }
-
-  flush_segment(index);
-
+  render_inline_into(text, request, footnote_refs, reference_defs, out);
   return out;
 }
 
@@ -989,11 +1140,12 @@ std::string render_list(
       out.append((*item_anchors)[item_index]);
       out.push_back('"');
     }
-    out.append(inline_flow_class_attr(
+    append_inline_flow_class_attr(
+      out,
       item_content,
       "markdown-renderer__list-item",
       "markdown-renderer__list-item--inline-code"
-    ));
+    );
     out.push_back('>');
     if (is_task) {
       out.append("<input type=\"checkbox\" disabled");
@@ -1012,7 +1164,7 @@ std::string render_list(
         false, nullptr, child_anchors
       ));
     } else {
-      out.append(render_inline(item_content, request, footnote_refs, reference_defs));
+      render_inline_into(item_content, request, footnote_refs, reference_defs, out);
     }
     out.append("</li>");
   }
@@ -1022,7 +1174,7 @@ std::string render_list(
 
 std::vector<std::string_view> split_lines(std::string_view source) {
   std::vector<std::string_view> lines;
-  lines.reserve(32);
+  lines.reserve(source.size() / 40 + 32);
 
   std::size_t line_start = 0;
   while (line_start <= source.size()) {
@@ -1234,17 +1386,41 @@ bool parse_table_separator_cell(std::string_view cell, table_alignment& alignmen
 }
 
 bool parse_table_separator_row(std::string_view row, std::vector<table_alignment>& alignments) {
-  const std::vector<std::string> cells = split_table_cells(row);
-  if (cells.empty()) {
+  if (row.empty()) {
+    return false;
+  }
+  const auto ranges = table_cell_source_ranges(row);
+  if (ranges.empty()) {
     return false;
   }
 
   alignments.clear();
-  alignments.reserve(cells.size());
-  for (const auto& cell : cells) {
+  alignments.reserve(ranges.size());
+  for (const auto& range : ranges) {
+    const std::string_view raw_cell = row.substr(range.start, range.end - range.start);
     table_alignment alignment = table_alignment::none;
-    if (!parse_table_separator_cell(cell, alignment)) {
-      return false;
+    if (raw_cell.find('\\') == std::string_view::npos) {
+      if (!parse_table_separator_cell(raw_cell, alignment)) {
+        return false;
+      }
+    } else {
+      std::string unescaped;
+      unescaped.reserve(raw_cell.size());
+      bool esc = false;
+      for (const char ch : raw_cell) {
+        if (esc) {
+          unescaped.push_back(ch);
+          esc = false;
+        } else if (ch == '\\') {
+          esc = true;
+        } else {
+          unescaped.push_back(ch);
+        }
+      }
+      if (esc) unescaped.push_back('\\');
+      if (!parse_table_separator_cell(unescaped, alignment)) {
+        return false;
+      }
     }
     alignments.push_back(alignment);
   }
@@ -1264,7 +1440,7 @@ std::size_t find_next_non_empty_line(const std::vector<std::string_view>& lines,
   return std::string_view::npos;
 }
 
-std::string table_alignment_attribute(table_alignment alignment) {
+std::string_view table_alignment_attribute(table_alignment alignment) noexcept {
   switch (alignment) {
     case table_alignment::left:
       return " style=\"text-align:left\"";
@@ -1279,7 +1455,8 @@ std::string table_alignment_attribute(table_alignment alignment) {
   return {};
 }
 
-std::string render_table_row(
+void append_table_row(
+  std::string& out,
   const std::vector<std::string>& cells,
   bool header,
   const std::vector<table_alignment>& alignments,
@@ -1288,7 +1465,6 @@ std::string render_table_row(
   const std::vector<reference_def>& reference_defs,
   std::string_view anchor_id = {}
 ) {
-  std::string out;
   if (anchor_id.empty()) {
     out.append("<tr>");
   } else {
@@ -1304,15 +1480,14 @@ std::string render_table_row(
     const table_alignment alignment = index < alignments.size() ? alignments[index] : table_alignment::none;
     out.append(header ? "<th" : "<td");
     out.append(table_alignment_attribute(alignment));
-    out.append(">");
+    out.push_back('>');
     if (has_cell) {
-      out.append(render_inline(cell, request, footnote_refs, reference_defs));
+      render_inline_into(cell, request, footnote_refs, reference_defs, out);
     }
     out.append(header ? "</th>" : "</td>");
   }
 
   out.append("</tr>");
-  return out;
 }
 
 std::size_t find_next_table_body_row(
@@ -1364,10 +1539,11 @@ std::string render_table_block(
   }
 
   std::string html;
+  html.reserve(256 + header_row.size() * 2);
   const std::string_view header_anchor =
     line_end_anchors && index < line_end_anchors->size() ? (*line_end_anchors)[index] : std::string_view{};
   html.append("<table><thead>");
-  html.append(render_table_row(header_cells, true, alignments, request, footnote_refs, reference_defs, header_anchor));
+  append_table_row(html, header_cells, true, alignments, request, footnote_refs, reference_defs, header_anchor);
   html.append("</thead><tbody>");
 
   std::size_t cursor = separator_index + 1;
@@ -1381,7 +1557,7 @@ std::string render_table_block(
 
     const std::string_view row_anchor =
       line_end_anchors && cursor < line_end_anchors->size() ? (*line_end_anchors)[cursor] : std::string_view{};
-    html.append(render_table_row(split_table_cells(row), false, alignments, request, footnote_refs, reference_defs, row_anchor));
+    append_table_row(html, split_table_cells(row), false, alignments, request, footnote_refs, reference_defs, row_anchor);
     ++cursor;
   }
 
@@ -1796,6 +1972,20 @@ std::string render_document_v2(
   std::vector<std::string_view> following_anchors(lines.size());
   std::vector<std::uint8_t> consumed_anchor_lines(lines.size(), 0);
   if (is_top_level && !lines.empty() && source.find('^') != std::string_view::npos) {
+    // Fast pre-check: skip full second parse (collect_anchor_owner_blocks) unless at least one line
+    // actually has a syntactically valid trailing/exclusive ^id block anchor candidate.
+    bool has_block_anchor_candidate = false;
+    for (const std::string_view raw_line : lines) {
+      if (raw_line.empty()) continue;
+      std::string_view cand_id;
+      std::size_t cand_strip = 0;
+      bool cand_excl = false;
+      if (parse_block_anchor_candidate(raw_line, cand_id, cand_strip, cand_excl)) {
+        has_block_anchor_candidate = true;
+        break;
+      }
+    }
+    if (has_block_anchor_candidate) {
     const std::vector<std::uint8_t> inside_atomic = mark_atomic_anchor_regions(lines);
     const auto syntax = collect_anchor_owner_blocks(source);
     std::vector<syntax_range> final_line_owners;
@@ -1898,10 +2088,11 @@ std::string render_document_v2(
         following_id = {};
       }
     }
+    }
   }
 
   std::string html;
-  html.reserve(source.size() + 256);
+  html.reserve(source.size() + (source.size() >> 2) + 256);
 
   std::string paragraph;
   std::string_view paragraph_anchor;
@@ -1934,13 +2125,14 @@ std::string render_document_v2(
         html.append(paragraph_anchor);
         html.push_back('"');
       }
-      html.append(inline_flow_class_attr(
+      append_inline_flow_class_attr(
+        html,
         trimmed,
         "markdown-renderer__text",
         "markdown-renderer__text--inline-code"
-      ));
+      );
       html.push_back('>');
-      html.append(render_inline(trimmed, request, footnote_refs, reference_defs));
+      render_inline_into(trimmed, request, footnote_refs, reference_defs, html);
       html.append("</p>");
     }
     paragraph.clear();
@@ -2682,9 +2874,14 @@ std::size_t exclusive_line_end(std::string_view source, const SourceLine& line) 
   return line.end;
 }
 
-bool skip_inline_code_span(std::string_view text, std::size_t index, std::size_t& next_index) {
-  std::string ignored;
-  return try_render_code_span(text, index, ignored, next_index);
+bool skip_inline_code_span(std::string_view text, std::size_t index, std::size_t& next_index) noexcept {
+  std::size_t close = 0;
+  std::size_t run_length = 0;
+  if (!find_code_span_end(text, index, close, run_length)) {
+    return false;
+  }
+  next_index = close + run_length;
+  return true;
 }
 
 bool skip_inline_latex(std::string_view text, std::size_t index, std::size_t& next_index) {
@@ -2703,7 +2900,7 @@ bool skip_inline_latex(std::string_view text, std::size_t index, std::size_t& ne
   return true;
 }
 
-bool match_autolink(std::string_view text, std::size_t index, std::size_t& end_offset) {
+bool match_autolink(std::string_view text, std::size_t index, std::size_t& end_offset) noexcept {
   if (index >= text.size() || text[index] != '<') {
     return false;
   }
@@ -2712,11 +2909,11 @@ bool match_autolink(std::string_view text, std::size_t index, std::size_t& end_o
     return false;
   }
   const std::string_view target = text.substr(index + 1, close - index - 1);
-  const std::string lower = to_lower_ascii(target);
-  const bool is_autolink = lower.starts_with("http://")
-    || lower.starts_with("https://")
-    || lower.starts_with("mailto:");
-  const bool is_email = target.find('@') != std::string_view::npos
+  const bool is_autolink = starts_with_ascii_ci(target, "http://")
+    || starts_with_ascii_ci(target, "https://")
+    || starts_with_ascii_ci(target, "mailto:");
+  const bool is_email = !is_autolink
+    && target.find('@') != std::string_view::npos
     && target.find(' ') == std::string_view::npos
     && target.find(':') == std::string_view::npos;
   if (!is_autolink && !is_email) {
@@ -2919,11 +3116,41 @@ void assign_syntax_parents(std::vector<syntax_node>& nodes) {
   }
 }
 
+std::size_t find_next_non_empty_source_line(const std::vector<SourceLine>& lines, std::size_t start) noexcept {
+  std::size_t cursor = start;
+  while (cursor < lines.size()) {
+    if (!trim(lines[cursor].text).empty()) {
+      return cursor;
+    }
+    ++cursor;
+  }
+  return std::string_view::npos;
+}
+
+std::size_t find_next_table_body_source_line(const std::vector<SourceLine>& lines, std::size_t cursor) {
+  if (cursor >= lines.size()) {
+    return std::string_view::npos;
+  }
+  if (trim(lines[cursor].text).empty()) {
+    cursor = find_next_non_empty_source_line(lines, cursor + 1);
+    if (cursor == std::string_view::npos) {
+      return cursor;
+    }
+  }
+  const auto row = trim(lines[cursor].text);
+  if (row.find('|') == std::string_view::npos) {
+    return std::string_view::npos;
+  }
+  std::vector<table_alignment> ignored;
+  return parse_table_separator_row(row, ignored) ? std::string_view::npos : cursor;
+}
+
 std::vector<syntax_node> collect_syntax_blocks_impl(
   std::string_view source,
   std::vector<anchor_owner_block>* additional_anchor_regions = nullptr
 ) {
   std::vector<SourceLine> raw_lines;
+  raw_lines.reserve(source.size() / 40 + 32);
   std::size_t line_start = 0;
   while (line_start <= source.size()) {
     const std::size_t line_end = source.find('\n', line_start);
@@ -3282,23 +3509,18 @@ std::vector<syntax_node> collect_syntax_blocks_impl(
     }
 
     if (index + 1 < lines.size() && trimmed.find('|') != std::string_view::npos) {
-      std::vector<std::string_view> views;
-      views.reserve(lines.size());
-      for (const auto& item : lines) {
-        views.push_back(item.text);
-      }
       std::vector<table_alignment> alignments;
-      const std::size_t separator = find_next_non_empty_line(views, index + 1);
+      const std::size_t separator = find_next_non_empty_source_line(lines, index + 1);
       if (
         separator != std::string_view::npos &&
         parse_table_separator_row(trim(lines[separator].text), alignments) &&
-        !split_table_cells(trimmed).empty()
+        !table_cell_source_ranges(trimmed).empty()
       ) {
         flush_paragraph(line.start);
         flush_list();
         std::size_t cursor = separator + 1;
         while (cursor < lines.size()) {
-          const auto row_index = find_next_table_body_row(views, cursor);
+          const auto row_index = find_next_table_body_source_line(lines, cursor);
           if (row_index == std::string_view::npos) {
             break;
           }
@@ -3392,18 +3614,105 @@ std::vector<syntax_node> collect_syntax_nodes_impl(std::string_view source) {
 
 } // namespace
 
-std::string normalize_source(std::string_view input) {
-  std::string normalized;
-  normalized.reserve(input.size());
+void append_escaped_html(std::string& out, std::string_view input) {
+  const char* data = input.data();
+  const std::size_t len = input.size();
+  std::size_t cursor = 0;
+  std::size_t chunk_start = 0;
 
-  for (const char ch : input) {
-    if (ch == '\r') {
+  auto emit_escape = [&](std::size_t hit) {
+    if (hit > chunk_start) {
+      out.append(data + chunk_start, hit - chunk_start);
+    }
+    switch (data[hit]) {
+      case '&': out.append("&amp;"); break;
+      case '<': out.append("&lt;"); break;
+      case '>': out.append("&gt;"); break;
+      case '"': out.append("&quot;"); break;
+      case '\'': out.append("&#39;"); break;
+      default: out.push_back(data[hit]); break;
+    }
+    chunk_start = hit + 1;
+  };
+
+#ifdef __wasm_simd128__
+  const v128_t v_amp = wasm_i8x16_splat('&');
+  const v128_t v_lt = wasm_i8x16_splat('<');
+  const v128_t v_gt = wasm_i8x16_splat('>');
+  const v128_t v_quot = wasm_i8x16_splat('"');
+  const v128_t v_apos = wasm_i8x16_splat('\'');
+
+  while (cursor + 16 <= len) {
+    const v128_t v = wasm_v128_load(data + cursor);
+    const v128_t m0 = wasm_v128_or(wasm_i8x16_eq(v, v_amp), wasm_i8x16_eq(v, v_lt));
+    const v128_t m1 = wasm_v128_or(wasm_i8x16_eq(v, v_gt), wasm_i8x16_eq(v, v_quot));
+    const v128_t any = wasm_v128_or(wasm_v128_or(m0, m1), wasm_i8x16_eq(v, v_apos));
+    std::uint32_t mask = static_cast<std::uint32_t>(wasm_i8x16_bitmask(any));
+    if (mask == 0u) {
+      cursor += 16;
       continue;
     }
-    normalized.push_back(ch);
+    while (mask != 0u) {
+      const std::size_t bit = static_cast<std::size_t>(__builtin_ctz(mask));
+      emit_escape(cursor + bit);
+      mask &= (mask - 1u);
+    }
+    cursor += 16;
+  }
+#endif
+
+  static constexpr std::array<std::uint8_t, 256> kHtmlEscLut = []() {
+    std::array<std::uint8_t, 256> lut{};
+    lut[static_cast<unsigned char>('&')] = 1;
+    lut[static_cast<unsigned char>('<')] = 1;
+    lut[static_cast<unsigned char>('>')] = 1;
+    lut[static_cast<unsigned char>('"')] = 1;
+    lut[static_cast<unsigned char>('\'')] = 1;
+    return lut;
+  }();
+
+  while (cursor < len) {
+    if (kHtmlEscLut[static_cast<unsigned char>(data[cursor])]) {
+      emit_escape(cursor);
+    }
+    ++cursor;
+  }
+  if (len > chunk_start) {
+    out.append(data + chunk_start, len - chunk_start);
+  }
+}
+
+std::string normalize_source(std::string_view input) {
+  std::size_t start = 0;
+  if (input.size() >= 3 &&
+      static_cast<unsigned char>(input[0]) == 0xEF &&
+      static_cast<unsigned char>(input[1]) == 0xBB &&
+      static_cast<unsigned char>(input[2]) == 0xBF) {
+    start = 3;
+  }
+  const std::string_view view = input.substr(start);
+  const std::size_t first_cr = view.find('\r');
+  if (first_cr == std::string_view::npos) {
+    return std::string(view);
   }
 
-  if (normalized.size() >= 3 &&
+  std::string normalized;
+  normalized.reserve(view.size());
+  std::size_t cursor = 0;
+  std::size_t cr_pos = first_cr;
+  while (cr_pos != std::string_view::npos) {
+    if (cr_pos > cursor) {
+      normalized.append(view.data() + cursor, cr_pos - cursor);
+    }
+    cursor = cr_pos + 1;
+    cr_pos = view.find('\r', cursor);
+  }
+  if (cursor < view.size()) {
+    normalized.append(view.data() + cursor, view.size() - cursor);
+  }
+
+  // Handle rare BOM-after-leading-CR identically to original erase(0, 3)
+  if (start == 0 && normalized.size() >= 3 &&
       static_cast<unsigned char>(normalized[0]) == 0xEF &&
       static_cast<unsigned char>(normalized[1]) == 0xBB &&
       static_cast<unsigned char>(normalized[2]) == 0xBF) {
@@ -3415,31 +3724,8 @@ std::string normalize_source(std::string_view input) {
 
 std::string escape_html(std::string_view input) {
   std::string escaped;
-  escaped.reserve(input.size() + (input.size() / 4));
-
-  for (const char ch : input) {
-    switch (ch) {
-      case '&':
-        escaped.append("&amp;");
-        break;
-      case '<':
-        escaped.append("&lt;");
-        break;
-      case '>':
-        escaped.append("&gt;");
-        break;
-      case '"':
-        escaped.append("&quot;");
-        break;
-      case '\'':
-        escaped.append("&#39;");
-        break;
-      default:
-        escaped.push_back(ch);
-        break;
-    }
-  }
-
+  escaped.reserve(input.size() + (input.size() >> 3));
+  append_escaped_html(escaped, input);
   return escaped;
 }
 
@@ -3460,18 +3746,32 @@ bool contains_feature(std::string_view source, feature kind) {
     case feature::link:
       return source.find('[') != std::string_view::npos && source.find("](") != std::string_view::npos;
     case feature::emphasis: {
-      std::vector<std::string> dummy_refs;
-      std::vector<reference_def> dummy_reference_defs;
+      // Zero-allocation linear check (no recursive render_inline into discarded scratch!)
+      bool star_dead = false;
+      bool under_dead = false;
       for (std::size_t index = 0; index < source.size(); ++index) {
-        if (source[index] != '*' && source[index] != '_') {
+        const char ch = source[index];
+        if (ch != '*' && ch != '_') {
           continue;
         }
-
-        std::size_t next_index = index;
-        std::string scratch;
-        if (try_render_emphasis_v2(source, index, render_request{}, dummy_refs, dummy_reference_defs, scratch, next_index)) {
-          return true;
+        if ((ch == '*' && star_dead) || (ch == '_' && under_dead)) {
+          continue;
         }
+        const std::size_t open_run = count_repeated(source, index, ch);
+        for (std::size_t dlen = choose_emphasis_length(open_run); dlen > 0; --dlen) {
+          if (open_run < dlen || !can_open_emphasis(source, index, ch, dlen)) {
+            continue;
+          }
+          const std::size_t close_idx = scan_emphasis_close(source, index + dlen, ch, dlen);
+          if (close_idx != std::string_view::npos && close_idx > index + dlen) {
+            return true;
+          }
+          if (dlen == 1 && close_idx == std::string_view::npos) {
+            if (ch == '*') star_dead = true;
+            else under_dead = true;
+          }
+        }
+        index += open_run - 1;
       }
       return false;
     }
@@ -3739,6 +4039,72 @@ render_result build_placeholder_result(const render_request& request) {
 std::string render_html(const render_request& request) {
   const std::string normalized = normalize_source(request.source);
   return render_document(normalized, request);
+}
+
+std::string render_html_view(std::string_view source, bool allow_latex, bool allow_mermaid) {
+  render_request request;
+  request.allow_latex = allow_latex;
+  request.allow_mermaid = allow_mermaid;
+
+  const bool has_bom = source.size() >= 3 &&
+    static_cast<unsigned char>(source[0]) == 0xEF &&
+    static_cast<unsigned char>(source[1]) == 0xBB &&
+    static_cast<unsigned char>(source[2]) == 0xBF;
+  if (!has_bom && source.find('\r') == std::string_view::npos) {
+    return render_document(source, request);
+  }
+  const std::string normalized = normalize_source(source);
+  return render_document(normalized, request);
+}
+
+render_result build_export_result(
+  std::string_view source,
+  bool allow_latex,
+  bool allow_mermaid,
+  bool include_placeholders
+) {
+  render_request request;
+  request.allow_latex = allow_latex;
+  request.allow_mermaid = allow_mermaid;
+
+  const bool has_bom = source.size() >= 3 &&
+    static_cast<unsigned char>(source[0]) == 0xEF &&
+    static_cast<unsigned char>(source[1]) == 0xBB &&
+    static_cast<unsigned char>(source[2]) == 0xBF;
+  std::string normalized_storage;
+  std::string_view normalized = source;
+  if (has_bom || source.find('\r') != std::string_view::npos) {
+    normalized_storage = normalize_source(source);
+    normalized = normalized_storage;
+  }
+
+  render_result result;
+  result.features.reserve(9);
+  for (feature kind : {feature::code_block, feature::latex, feature::mermaid, feature::table, feature::image, feature::heading, feature::link, feature::emphasis, feature::footnote}) {
+    if (contains_feature(normalized, kind)) {
+      result.features.push_back(kind);
+    }
+  }
+
+  result.metadata.mode = request.mode;
+  result.metadata.allow_latex = allow_latex;
+  result.metadata.allow_mermaid = allow_mermaid;
+  result.metadata.source_length = source.size();
+  result.metadata.source_line_count = count_lines(normalized);
+  result.metadata.normalized_source_length = normalized.size();
+  result.metadata.feature_count = result.features.size();
+  result.metadata.renderer_version.assign(renderer_version.data(), renderer_version.size());
+
+  if (include_placeholders) {
+    result.placeholders = collect_placeholders(normalized);
+    result.metadata.placeholder_count = result.placeholders.size();
+  } else {
+    result.metadata.placeholder_count = count_placeholders(normalized);
+  }
+
+  // Export paths never read result.syntax_nodes or result.normalized_source.
+  result.html = render_document(normalized, request);
+  return result;
 }
 
 } // namespace fsusblog::wasm::markdown

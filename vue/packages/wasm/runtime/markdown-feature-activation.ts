@@ -1,9 +1,11 @@
+import type * as HeavyRuntimeLoadersModule from '../markdown-heavy-runtime-loaders'
 import type { KatexRuntime, MermaidRuntime } from '../markdown-heavy-runtime-loaders'
 import type {
   FeatureRenderOutput,
   MarkdownFeatureOutputCommitOptions,
   MarkdownFeatureOutputKind,
 } from '../markdown-feature-output-gateway'
+import type * as HeavyFeatureResourceModule from '../markdown-heavy-feature-resource'
 import type {
   MarkdownHeavyFeatureIsolatedRenderFactory,
   MarkdownHeavyFeatureIsolatedRenderRequest,
@@ -146,12 +148,28 @@ type MarkdownFeatureOutputGateway = Readonly<{
 
 let markdownFeatureOutputGatewayPromise: Promise<MarkdownFeatureOutputGateway> | null =
   null
+let heavyRuntimeLoadersPromise: Promise<
+  typeof HeavyRuntimeLoadersModule
+> | null = null
+let heavyFeatureResourcePromise: Promise<
+  typeof HeavyFeatureResourceModule
+> | null = null
 
 const loadMarkdownFeatureOutputGateway = () => {
   markdownFeatureOutputGatewayPromise ??= import(
     '../markdown-feature-output-gateway'
   )
   return markdownFeatureOutputGatewayPromise
+}
+
+const loadHeavyRuntimeLoaders = () => {
+  heavyRuntimeLoadersPromise ??= import('../markdown-heavy-runtime-loaders')
+  return heavyRuntimeLoadersPromise
+}
+
+const loadHeavyFeatureResource = () => {
+  heavyFeatureResourcePromise ??= import('../markdown-heavy-feature-resource')
+  return heavyFeatureResourcePromise
 }
 
 const defaultMarkdownFeatureOptions: Required<MarkdownFeatureActivationFeatureOptions> =
@@ -244,17 +262,26 @@ const activateHeadingSlugs = (root: ParentNode) => {
   return count
 }
 
-const isExternalMarkdownUrl = (href: string, baseUrl?: string | null) => {
-  if (/^(?:mailto|tel):/i.test(href)) return false
-  if (href.startsWith('#')) return false
+const NON_EXTERNAL_SCHEME_RE = /^(?:mailto|tel):/i
 
+const resolveBaseUrlObject = (baseUrl?: string | null): URL | null => {
+  const fallbackBase =
+    baseUrl ??
+    (typeof window !== 'undefined' && window.location?.href
+      ? window.location.href
+      : 'https://fsus.local/')
   try {
-    const fallbackBase =
-      baseUrl ??
-      (typeof window !== 'undefined' && window.location?.href
-        ? window.location.href
-        : 'https://fsus.local/')
-    const current = new URL(fallbackBase)
+    return new URL(fallbackBase)
+  } catch {
+    return null
+  }
+}
+
+const isExternalMarkdownUrlWithBase = (href: string, current: URL | null) => {
+  if (!current || href.startsWith('#') || NON_EXTERNAL_SCHEME_RE.test(href)) {
+    return false
+  }
+  try {
     const target = new URL(href, current)
     return target.origin !== current.origin
   } catch {
@@ -262,12 +289,19 @@ const isExternalMarkdownUrl = (href: string, baseUrl?: string | null) => {
   }
 }
 
-const addRelToken = (element: HTMLAnchorElement, token: string) => {
-  const tokens = new Set(
-    (element.getAttribute('rel') ?? '').split(/\s+/).filter(Boolean),
-  )
-  tokens.add(token)
-  element.setAttribute('rel', Array.from(tokens).join(' '))
+const ensureExternalRelTokens = (element: HTMLAnchorElement) => {
+  const raw = element.getAttribute('rel') ?? ''
+  if (raw.length === 0) {
+    element.setAttribute('rel', 'noopener noreferrer')
+    return
+  }
+  const tokens = new Set(raw.split(/\s+/).filter(Boolean))
+  const before = tokens.size
+  tokens.add('noopener')
+  tokens.add('noreferrer')
+  if (tokens.size !== before) {
+    element.setAttribute('rel', Array.from(tokens).join(' '))
+  }
 }
 
 const activateLinks = (
@@ -276,25 +310,29 @@ const activateLinks = (
 ): { external: number; hash: number } => {
   let external = 0
   let hash = 0
+  const anchors = root.querySelectorAll<HTMLAnchorElement>('a[href]')
+  if (anchors.length === 0) return { external, hash }
+  let parsedBase: URL | null | undefined
 
-  Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).forEach(
-    (anchor) => {
-      const href = anchor.getAttribute('href') ?? ''
-      if (href.startsWith('#')) {
-        anchor.dataset.markdownHashLink = 'true'
-        hash += 1
-        return
-      }
+  for (let i = 0; i < anchors.length; i += 1) {
+    const anchor = anchors[i]!
+    const href = anchor.getAttribute('href') ?? ''
+    if (href.startsWith('#')) {
+      anchor.dataset.markdownHashLink = 'true'
+      hash += 1
+      continue
+    }
 
-      if (!isExternalMarkdownUrl(href, baseUrl)) return
+    if (parsedBase === undefined) {
+      parsedBase = resolveBaseUrlObject(baseUrl)
+    }
+    if (!isExternalMarkdownUrlWithBase(href, parsedBase)) continue
 
-      anchor.target = '_blank'
-      addRelToken(anchor, 'noopener')
-      addRelToken(anchor, 'noreferrer')
-      anchor.dataset.markdownExternalLink = 'true'
-      external += 1
-    },
-  )
+    anchor.target = '_blank'
+    ensureExternalRelTokens(anchor)
+    anchor.dataset.markdownExternalLink = 'true'
+    external += 1
+  }
 
   return { external, hash }
 }
@@ -747,9 +785,11 @@ const renderCodeHighlightFeature = async (
       context,
     )
   }
-  return (
-    await import('../markdown-heavy-runtime-loaders')
-  ).renderCodeHighlightFeature(source, language, context)
+  return (await loadHeavyRuntimeLoaders()).renderCodeHighlightFeature(
+    source,
+    language,
+    context,
+  )
 }
 
 interface MarkdownFeatureActivationContext
@@ -819,7 +859,7 @@ const activateHeavyFeature = async (input: {
   const {
     assertMarkdownHeavyFeatureAdapterResourceBridge,
     createMarkdownHeavyFeatureAdapterResourceBridge,
-  } = await import('../markdown-heavy-feature-resource')
+  } = await loadHeavyFeatureResource()
   const resourceBridge = assertMarkdownHeavyFeatureAdapterResourceBridge(
     createMarkdownHeavyFeatureAdapterResourceBridge(
       input.context.isolatedRenderFactory,
@@ -1188,7 +1228,7 @@ export const activateMarkdownFeatures = async (
   }
 
   const batches: MarkdownFeatureActivationBatch[] = []
-  const priorWork: MarkdownFeatureActivationWork[] = []
+  const workByElement = new Map<HTMLElement, MarkdownFeatureActivationWork>()
 
   for (const {
     enabled,
@@ -1218,21 +1258,30 @@ export const activateMarkdownFeatures = async (
     batches.push(batch)
 
     try {
-      selectMarkdownFeatureElements(options.root, selector).forEach(
-        (element) => {
-          const dependencies = priorWork.filter(
-            (prior) =>
-              prior.element !== element && prior.element.contains(element),
-          )
-          const current = createMarkdownFeatureActivationWork(
-            element,
-            context,
-            dependencies,
-          )
-          batch.work.push(current)
-          priorWork.push(current)
-        },
-      )
+      const elements = selectMarkdownFeatureElements(options.root, selector)
+      for (let i = 0; i < elements.length; i += 1) {
+        const element = elements[i]!
+        // Walk ancestors up to root in O(depth) instead of O(priorWork.length) DOM contains()
+        const dependencies: MarkdownFeatureActivationWork[] = []
+        if (workByElement.size > 0) {
+          let ancestor = element.parentElement
+          while (ancestor) {
+            const dep = workByElement.get(ancestor)
+            if (dep) dependencies.push(dep)
+            if (ancestor === options.root) break
+            ancestor = ancestor.parentElement
+          }
+        }
+        const current = createMarkdownFeatureActivationWork(
+          element,
+          context,
+          dependencies,
+        )
+        batch.work.push(current)
+        if (!workByElement.has(element)) {
+          workByElement.set(element, current)
+        }
+      }
     } catch (error) {
       batch.errors.push(createActivationError(kind, error))
     }
