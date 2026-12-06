@@ -41,13 +41,12 @@ public partial class FsusTree
       {
         renderedRows.Clear();
         rowNodeViews.Clear();
-        var indentUnit = global::FsusUI.Avalonia.FsusTokens.Space5Thickness.Left;
         for (var i = 0; i < rowNodes.Count; i += 1)
         {
           var view = rowNodes[i];
           var context = CreateRowContext(view);
           var row = (Border)rowsPanel.Children[i];
-          var margin = view.Level > 1 ? new Thickness((view.Level - 1) * indentUnit, 0, 0, 0) : default;
+          var margin = ResolveRowIndent(view.Level);
           if (row.Margin != margin)
           {
             row.Margin = margin;
@@ -242,6 +241,11 @@ public partial class FsusTree
       ResolveRowMinHeight(),
       ResolveRowPadding());
 
+  private static Thickness ResolveRowIndent(int level) =>
+    level > 1
+      ? new Thickness((level - 1) * global::FsusUI.Avalonia.FsusTokens.Space5Thickness.Left, 0, 0, 0)
+      : default;
+
   private Border BuildRow(
     FsusTreeNodeView view,
     FsusTreeRowContext context,
@@ -253,7 +257,7 @@ public partial class FsusTree
     row.Child = label;
     if (view.Level > 1)
     {
-      row.Margin = new Thickness((view.Level - 1) * global::FsusUI.Avalonia.FsusTokens.Space5Thickness.Left, 0, 0, 0);
+      row.Margin = ResolveRowIndent(view.Level);
     }
     FsusComponentClasses.SetBaseClasses(row, "fsus-tree-row");
     ApplyRowState(row, context, minHeight, padding, isNewRow: true);

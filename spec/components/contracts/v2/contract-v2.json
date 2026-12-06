@@ -15,7 +15,7 @@
     },
     "avalonia": {
       "path": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-      "hash": "3398a10087d37d3f0725e977d9aead2604df54a50d9c8c31d4b46a41d0168823",
+      "hash": "a0c6977596550fbf8b0471a4f702a29034402097e08c7992fde4a74f513d035c",
       "packageId": "FsusUI.Avalonia"
     },
     "avaloniaThemes": {
@@ -1677,7 +1677,7 @@
         "surfaceHash": "dfbf9e5fd0db4de21cc2158fb28fd2b64fc0cb82d80075497762527094dc2591",
         "stateContractFingerprint": "080b5d4cc9333bfe54c22fa713dd10ca0ca03b75ee710031ee22de5b826a03e0",
         "automationContractFingerprint": "be5df6dcb09ad0244cf0c8804ce9069fc3ea5f0d0e704a3a2347ae3b7a86d676",
-        "tokenThemeContractFingerprint": "f880983036c967859c0b7e5e61b2731a6c4eb59a46a2147d1f589c585f8029d9"
+        "tokenThemeContractFingerprint": "959bda70998bd9ca54a585d8acc208b8424640c9a4b4ccf5b7c6dd380b3814c5"
       },
       "basis": "name-equality"
     },
@@ -88053,9 +88053,9 @@
             ]
           },
           "tokenThemeContract": {
-            "fingerprint": "f880983036c967859c0b7e5e61b2731a6c4eb59a46a2147d1f589c585f8029d9",
-            "dependencyCount": 13,
-            "resolvedCount": 11,
+            "fingerprint": "959bda70998bd9ca54a585d8acc208b8424640c9a4b4ccf5b7c6dd380b3814c5",
+            "dependencyCount": 12,
+            "resolvedCount": 10,
             "contractDeclared": false,
             "renderedEvidenceVerified": false,
             "baselines": [
@@ -102057,11 +102057,11 @@
   "tokenThemeBaselines": {
     "avalonia": {
       "baseline": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-      "fingerprint": "a469ee4f4b8c78a407d1f37a706b97c2c525f57e09e03734e39b1b49d432c15b",
+      "fingerprint": "bb6ed16543ef1fdaeca421149974b2a68c19629d554e25c7a83e2ba256700ffb",
       "definitionCount": 125,
-      "dependencyCount": 27,
-      "resolvedCount": 27,
-      "ownerBoundCount": 23,
+      "dependencyCount": 26,
+      "resolvedCount": 26,
+      "ownerBoundCount": 22,
       "contractDeclared": false,
       "renderedEvidenceVerified": false
     },

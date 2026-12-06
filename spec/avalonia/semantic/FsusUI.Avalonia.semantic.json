@@ -4,11 +4,11 @@
   "source": {
     "toolVersion": "FsusUI.Avalonia.ApiTool@1.8.0",
     "assemblyVersion": "0.0.0.0",
-    "inputTreeHash": "5c9b4eeac79dfd3b1a065686f388d1f858028bb5296de89a6630fcd0bf7ccc8b",
+    "inputTreeHash": "4450ae8f7281804a86078f0b5ed1e39f28773b0679f1bf307dd992ef1dc3187a",
     "compilerOptionsHash": "7e5271d568360ccb03852002c427b2d740466121049706513eb89a731476ad09",
     "dependencyVersionHash": "b0acaf728062500d48b252b58655a9fad423f83f197e79ddcdfff680a80ab71e",
     "contractSchemaVersion": "2.0.0",
-    "outputHash": "487703470b7d4363e9e00c5c20afa0e86dd3345c6a9abe89455be1fc32192522"
+    "outputHash": "bdd443e8da73141b3565472abe9462d6fd902ed06cfe44d71e4bac26de3b931b"
   },
   "semanticTypes": [
     {
@@ -68299,18 +68299,6 @@
         "kind": "csharp-token-member-reference",
         "authority": "roslyn-symbol-reference",
         "sourceFile": "dotnet/FsusUI.Avalonia/Controls/Tree/FsusTree.Rendering.cs",
-        "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.BuildRow",
-        "dependency": "Space5Thickness",
-        "canonicalName": "space.5",
-        "resolved": true,
-        "ownerType": "FsusUI.Avalonia.Controls.FsusTree",
-        "ownership": "resolved",
-        "ownerExpression": "FsusUI.Avalonia.Controls.FsusTree"
-      },
-      {
-        "kind": "csharp-token-member-reference",
-        "authority": "roslyn-symbol-reference",
-        "sourceFile": "dotnet/FsusUI.Avalonia/Controls/Tree/FsusTree.Rendering.cs",
         "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.BuildTransientInlineEditRow",
         "dependency": "DensityControlDefaultYDouble",
         "canonicalName": "density.control.default.y",
@@ -68359,7 +68347,7 @@
         "kind": "csharp-token-member-reference",
         "authority": "roslyn-symbol-reference",
         "sourceFile": "dotnet/FsusUI.Avalonia/Controls/Tree/FsusTree.Rendering.cs",
-        "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.RefreshRows",
+        "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.ResolveRowIndent",
         "dependency": "Space5Thickness",
         "canonicalName": "space.5",
         "resolved": true,
