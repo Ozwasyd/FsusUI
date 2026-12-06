@@ -336,13 +336,24 @@ internal sealed class FsusMarkdownEditorProjectionState
     new(false, revision, [], [], [], reason);
 }
 
-internal sealed record FsusMarkdownViewportDiagnostics(
-  bool IsVirtualized,
-  int TotalLogicalLines,
-  int RealizedLogicalLines,
-  int RealizedVisualLines,
-  int RealizedCharacterCount,
-  int RetainedLayoutCount,
-  double EstimatedExtentHeight,
-  int FullIndexBuildCount,
-  int IncrementalIndexUpdateCount);
+internal sealed class FsusMarkdownViewportDiagnostics(
+  bool isVirtualized,
+  int totalLogicalLines,
+  int realizedLogicalLines,
+  int realizedVisualLines,
+  int realizedCharacterCount,
+  int retainedLayoutCount,
+  double estimatedExtentHeight,
+  int fullIndexBuildCount,
+  int incrementalIndexUpdateCount)
+{
+  public bool IsVirtualized { get; } = isVirtualized;
+  public int TotalLogicalLines { get; } = totalLogicalLines;
+  public int RealizedLogicalLines { get; } = realizedLogicalLines;
+  public int RealizedVisualLines { get; } = realizedVisualLines;
+  public int RealizedCharacterCount { get; } = realizedCharacterCount;
+  public int RetainedLayoutCount { get; } = retainedLayoutCount;
+  public double EstimatedExtentHeight { get; } = estimatedExtentHeight;
+  public int FullIndexBuildCount { get; } = fullIndexBuildCount;
+  public int IncrementalIndexUpdateCount { get; } = incrementalIndexUpdateCount;
+}

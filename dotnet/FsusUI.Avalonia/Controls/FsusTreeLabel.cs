@@ -150,12 +150,64 @@ internal sealed class FsusTreeLabel : TextBlock
         (cachedTopLevel ?? TopLevel.GetTopLevel(this))?.RenderScaling ?? 1,
         ActualThemeVariant, CultureInfo.CurrentCulture.Name, CultureInfo.CurrentUICulture.Name, Foreground);
 
-  private readonly record struct LayoutKey(
-    Size Constraint, string? Text, FontFamily FontFamily, double FontSize,
-    FontStyle FontStyle, FontWeight FontWeight, FontStretch FontStretch,
-    FlowDirection FlowDirection, double LineHeight, double LineSpacing,
-    double LetterSpacing, int MaxLines, TextWrapping TextWrapping,
-    TextTrimming TextTrimming, TextAlignment TextAlignment, Thickness Padding,
-    bool UseLayoutRounding, double Scale, object Theme, string Culture, string UICulture,
-    IBrush? Foreground);
+  private readonly struct LayoutKey(
+    Size constraint, string? text, FontFamily fontFamily, double fontSize,
+    FontStyle fontStyle, FontWeight fontWeight, FontStretch fontStretch,
+    FlowDirection flowDirection, double lineHeight, double lineSpacing,
+    double letterSpacing, int maxLines, TextWrapping textWrapping,
+    TextTrimming textTrimming, TextAlignment textAlignment, Thickness padding,
+    bool useLayoutRounding, double scale, object theme, string culture, string uiCulture,
+    IBrush? foreground)
+  {
+    private readonly Size constraint = constraint;
+    private readonly string? text = text;
+    private readonly FontFamily fontFamily = fontFamily;
+    private readonly double fontSize = fontSize;
+    private readonly FontStyle fontStyle = fontStyle;
+    private readonly FontWeight fontWeight = fontWeight;
+    private readonly FontStretch fontStretch = fontStretch;
+    private readonly FlowDirection flowDirection = flowDirection;
+    private readonly double lineHeight = lineHeight;
+    private readonly double lineSpacing = lineSpacing;
+    private readonly double letterSpacing = letterSpacing;
+    private readonly int maxLines = maxLines;
+    private readonly TextWrapping textWrapping = textWrapping;
+    private readonly TextTrimming textTrimming = textTrimming;
+    private readonly TextAlignment textAlignment = textAlignment;
+    private readonly Thickness padding = padding;
+    private readonly bool useLayoutRounding = useLayoutRounding;
+    private readonly double scale = scale;
+    private readonly object theme = theme;
+    private readonly string culture = culture;
+    private readonly string uiCulture = uiCulture;
+    private readonly IBrush? foreground = foreground;
+
+    public static bool operator ==(LayoutKey a, LayoutKey b) =>
+      a.constraint.Equals(b.constraint) &&
+      string.Equals(a.text, b.text, StringComparison.Ordinal) &&
+      Equals(a.fontFamily, b.fontFamily) &&
+      a.fontSize.Equals(b.fontSize) &&
+      a.fontStyle == b.fontStyle &&
+      a.fontWeight == b.fontWeight &&
+      a.fontStretch == b.fontStretch &&
+      a.flowDirection == b.flowDirection &&
+      a.lineHeight.Equals(b.lineHeight) &&
+      a.lineSpacing.Equals(b.lineSpacing) &&
+      a.letterSpacing.Equals(b.letterSpacing) &&
+      a.maxLines == b.maxLines &&
+      a.textWrapping == b.textWrapping &&
+      Equals(a.textTrimming, b.textTrimming) &&
+      a.textAlignment == b.textAlignment &&
+      a.padding.Equals(b.padding) &&
+      a.useLayoutRounding == b.useLayoutRounding &&
+      a.scale.Equals(b.scale) &&
+      Equals(a.theme, b.theme) &&
+      string.Equals(a.culture, b.culture, StringComparison.Ordinal) &&
+      string.Equals(a.uiCulture, b.uiCulture, StringComparison.Ordinal) &&
+      Equals(a.foreground, b.foreground);
+
+    public static bool operator !=(LayoutKey a, LayoutKey b) => !(a == b);
+    public override bool Equals(object? obj) => obj is LayoutKey other && this == other;
+    public override int GetHashCode() => HashCode.Combine(constraint, text, fontSize, scale);
+  }
 }

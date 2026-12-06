@@ -1323,15 +1323,23 @@ internal static class FsusMarkdownProjectionArchitecture
     return new(controlTypes, hasIncrementalAdvance);
   }
 
-  private static bool IsSupported(ArchitectureShape shape) =>
-    !shape.NativeControlTypes.Any(type =>
-      type.Contains("Markdown", StringComparison.Ordinal) &&
-      type.Contains("Parser", StringComparison.Ordinal)) &&
-    shape.NativeControlTypes.Count(type =>
-      string.Equals(type, typeof(TextBox).FullName, StringComparison.Ordinal)) == 1 &&
-    !shape.NativeControlTypes.Any(type =>
-      type.Contains("WebView", StringComparison.OrdinalIgnoreCase)) &&
-    shape.HasIncrementalAdvance;
+  private static bool IsSupported(ArchitectureShape shape)
+  {
+    if (!shape.HasIncrementalAdvance) return false;
+    var textBoxCount = 0;
+    var types = shape.NativeControlTypes;
+    for (var i = 0; i < types.Count; i++)
+    {
+      var type = types[i];
+      if ((type.Contains("Markdown", StringComparison.Ordinal) && type.Contains("Parser", StringComparison.Ordinal)) ||
+          type.Contains("WebView", StringComparison.OrdinalIgnoreCase))
+      {
+        return false;
+      }
+      if (string.Equals(type, typeof(TextBox).FullName, StringComparison.Ordinal)) textBoxCount++;
+    }
+    return textBoxCount == 1;
+  }
 
   private static FsusMarkdownEditorShellMutation Evaluate(
     string kind,
@@ -1345,10 +1353,13 @@ internal static class FsusMarkdownProjectionArchitecture
         StringComparison.Ordinal),
       IsSupported(mutated));
 
-  private sealed record ArchitectureShape(
-    IReadOnlyList<string> NativeControlTypes,
-    bool HasIncrementalAdvance)
+  private readonly struct ArchitectureShape(
+    IReadOnlyList<string> nativeControlTypes,
+    bool hasIncrementalAdvance)
   {
+    public IReadOnlyList<string> NativeControlTypes { get; init; } = nativeControlTypes;
+    public bool HasIncrementalAdvance { get; init; } = hasIncrementalAdvance;
+
     public string Signature =>
       $"{string.Join('\u001F', NativeControlTypes)}\u001E" +
       HasIncrementalAdvance;

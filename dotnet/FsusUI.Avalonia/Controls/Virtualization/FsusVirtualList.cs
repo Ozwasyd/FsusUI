@@ -627,8 +627,13 @@ public class FsusVirtualList : ContentControl
     var index = ResolveIndexFromOffset(ScrollOffset);
     // The provider may already contain inserted data; realized keys still describe
     // the viewport before its mutation notification.
-    var key = ItemCount <= 0 ? string.Empty :
-      realizedItems.FirstOrDefault(item => item.Index == index)?.Key ?? ResolveKey(index);
+    var key = string.Empty;
+    if (ItemCount > 0)
+    {
+      key = realizedItemsByIndex.TryGetValue(index, out var existing)
+        ? existing.Key
+        : ResolveKey(index);
+    }
     var anchor = new FsusVirtualAnchor(key, index, ScrollOffset);
     AnchorKey = anchor.Key;
     return anchor;
@@ -653,7 +658,15 @@ public class FsusVirtualList : ContentControl
 
     var anchor = CaptureAnchor();
     var hadItems = ItemCount > 0;
-    var actualFocusIndex = realizedContainers.Values.FirstOrDefault(container => container.IsKeyboardFocusWithin)?.Index;
+    int? actualFocusIndex = null;
+    foreach (var container in realizedContainers.Values)
+    {
+      if (container.IsKeyboardFocusWithin)
+      {
+        actualFocusIndex = container.Index;
+        break;
+      }
+    }
     CancelPendingLoad();
     loadedItemsByIndex.Clear();
     for (var position = 0; position < loadedItems.Count; position++)
@@ -666,16 +679,21 @@ public class FsusVirtualList : ContentControl
       }
       loadedItemsByIndex[item.Index] = item;
     }
-    var shifted = measurementCache
-      .Select(pair => new KeyValuePair<int, double>(
-        pair.Key >= index ? pair.Key + insertedCount : pair.Key,
-        pair.Value))
-      .Where(pair => pair.Key < ItemCount + insertedCount)
-      .ToArray();
+    var newLimit = ItemCount + insertedCount;
+    var shifted = new List<KeyValuePair<int, double>>(measurementCache.Count);
+    foreach (var pair in measurementCache)
+    {
+      var shiftedKey = pair.Key >= index ? pair.Key + insertedCount : pair.Key;
+      if (shiftedKey < newLimit)
+      {
+        shifted.Add(new KeyValuePair<int, double>(shiftedKey, pair.Value));
+      }
+    }
     measurementCache.Clear();
     measurementOrder.Clear();
-    foreach (var (measuredIndex, measuredSize) in shifted)
+    for (var i = 0; i < shifted.Count; i++)
     {
+      var (measuredIndex, measuredSize) = shifted[i];
       measurementCache[measuredIndex] = measuredSize;
       measurementOrder.Enqueue(measuredIndex);
     }

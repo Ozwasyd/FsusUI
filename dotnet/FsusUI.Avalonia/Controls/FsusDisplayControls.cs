@@ -104,12 +104,10 @@ public class FsusProgress : ProgressBar
     return labels;
   }
 
+  private int lastProgressClassBits = -1;
   private bool progressAutoInitialized;
   private string? lastProgressAutoName;
   private string? lastProgressItemStatus;
-  private FsusComponentVariant lastProgressVariant = (FsusComponentVariant)(-1);
-  private bool lastProgressShowText;
-  private bool lastProgressIndeterminate;
 
   private void SyncProgressText()
   {
@@ -137,23 +135,13 @@ public class FsusProgress : ProgressBar
 
   private void SyncClasses()
   {
-    var variant = Variant;
-    var showText = ShowText;
-    var indeterminate = IsIndeterminate;
-    if (!progressAutoInitialized || lastProgressVariant != variant)
+    var bits = ((int)Variant << 2) | (ShowText ? 1 : 0) | (IsIndeterminate ? 2 : 0);
+    if (lastProgressClassBits != bits)
     {
-      lastProgressVariant = variant;
-      FsusComponentClasses.SyncVariant(this, variant);
-    }
-    if (!progressAutoInitialized || lastProgressShowText != showText)
-    {
-      lastProgressShowText = showText;
-      FsusComponentClasses.Ensure(this, "fsus-show-text", showText);
-    }
-    if (!progressAutoInitialized || lastProgressIndeterminate != indeterminate)
-    {
-      lastProgressIndeterminate = indeterminate;
-      FsusComponentClasses.Ensure(this, "fsus-indeterminate", indeterminate);
+      lastProgressClassBits = bits;
+      FsusComponentClasses.SyncVariant(this, Variant);
+      FsusComponentClasses.Ensure(this, "fsus-show-text", ShowText);
+      FsusComponentClasses.Ensure(this, "fsus-indeterminate", IsIndeterminate);
     }
   }
 

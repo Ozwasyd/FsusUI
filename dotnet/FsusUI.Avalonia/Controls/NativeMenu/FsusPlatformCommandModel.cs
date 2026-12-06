@@ -93,10 +93,15 @@ public static class FsusNativeMenuMetadata
     Items.Add(item, new Metadata(role, commandId, automationName));
   }
 
-  private sealed record Metadata(
-    FsusPlatformRole Role,
-    string? CommandId,
-    string AutomationName);
+  private sealed class Metadata(
+    FsusPlatformRole role,
+    string? commandId,
+    string automationName)
+  {
+    public FsusPlatformRole Role { get; } = role;
+    public string? CommandId { get; } = commandId;
+    public string AutomationName { get; } = automationName;
+  }
 }
 
 public class FsusPlatformCommand : INotifyPropertyChanged

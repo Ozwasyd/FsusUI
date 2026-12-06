@@ -814,8 +814,13 @@ public partial class FsusCommandPalette
   private static async Task CompleteKeyAsync(ValueTask<bool> pending) =>
     await pending;
 
-  private sealed record ResolvedEntry(
-    FsusNativeMenuItemModel Node,
-    FsusPlatformCommand? Command,
-    FsusCommandPaletteResult Result);
+  private sealed class ResolvedEntry(
+    FsusNativeMenuItemModel node,
+    FsusPlatformCommand? command,
+    FsusCommandPaletteResult result)
+  {
+    public FsusNativeMenuItemModel Node { get; } = node;
+    public FsusPlatformCommand? Command { get; } = command;
+    public FsusCommandPaletteResult Result { get; } = result;
+  }
 }

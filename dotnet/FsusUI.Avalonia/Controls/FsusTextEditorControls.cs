@@ -764,9 +764,13 @@ public class FsusTextEditor : ContentControl
     }
   }
 
-  private sealed record FsusTextEditorSnapshot(
-    string Text,
-    FsusTextSelection Selection);
+  private sealed class FsusTextEditorSnapshot(
+    string text,
+    FsusTextSelection selection)
+  {
+    public string Text { get; } = text;
+    public FsusTextSelection Selection { get; } = selection;
+  }
 
   private sealed class RelayCommand(
     Action<object?> execute,

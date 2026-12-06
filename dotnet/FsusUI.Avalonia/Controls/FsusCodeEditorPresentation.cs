@@ -684,8 +684,11 @@ internal sealed class FsusCodeEditorPresentation : global::Avalonia.Controls.Pri
     return new(output.ToString(), positions);
   }
 
-  private readonly record struct ExpandedLine(string Text, int[]? Positions)
+  private readonly struct ExpandedLine(string text, int[]? positions)
   {
+    public string Text { get; } = text;
+    public int[]? Positions { get; } = positions;
+
     public int RawToVisual(int rawOffset) =>
       Positions is null
         ? Math.Clamp(rawOffset, 0, Text.Length)

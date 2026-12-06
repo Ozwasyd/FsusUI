@@ -472,11 +472,19 @@ public sealed class FsusMarkdownProjectionMap
       association < 0 ? MidpointRounding.ToNegativeInfinity : MidpointRounding.ToPositiveInfinity);
   }
 
-  private readonly record struct Entry(
-    int SourceStart,
-    int SourceEnd,
-    int VisualStart,
-    int VisualEnd,
-    bool Hidden,
-    bool Atomic);
+  private readonly struct Entry(
+    int sourceStart,
+    int sourceEnd,
+    int visualStart,
+    int visualEnd,
+    bool hidden,
+    bool atomic)
+  {
+    public int SourceStart { get; } = sourceStart;
+    public int SourceEnd { get; } = sourceEnd;
+    public int VisualStart { get; } = visualStart;
+    public int VisualEnd { get; } = visualEnd;
+    public bool Hidden { get; } = hidden;
+    public bool Atomic { get; } = atomic;
+  }
 }

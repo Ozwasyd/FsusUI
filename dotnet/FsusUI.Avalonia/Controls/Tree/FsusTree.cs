@@ -41,21 +41,65 @@ public partial class FsusTree : ContentControl
   private int detachVersion;
   private Size? lastAvailableSize;
   private ViewportAncestorStamp[] verifiedAncestors = [];
-  private sealed record ViewportAncestorStamp(Visual Visual, Rect Bounds, object? Clip,
-    bool ClipToBounds, Matrix Transform, RelativePoint Origin, double Width, double Height,
-    double MinWidth, double MinHeight, double MaxWidth, double MaxHeight, Thickness Margin);
+  private readonly struct ViewportAncestorStamp(Visual visual, Rect bounds, object? clip,
+    bool clipToBounds, Matrix transform, RelativePoint origin, double width, double height,
+    double minWidth, double minHeight, double maxWidth, double maxHeight, Thickness margin)
+  {
+    public readonly Visual Visual = visual;
+    public readonly Rect Bounds = bounds;
+    public readonly object? Clip = clip;
+    public readonly bool ClipToBounds = clipToBounds;
+    public readonly Matrix Transform = transform;
+    public readonly RelativePoint Origin = origin;
+    public readonly double Width = width;
+    public readonly double Height = height;
+    public readonly double MinWidth = minWidth;
+    public readonly double MinHeight = minHeight;
+    public readonly double MaxWidth = maxWidth;
+    public readonly double MaxHeight = maxHeight;
+    public readonly Thickness Margin = margin;
+
+    public bool MatchesExceptBounds(in ViewportAncestorStamp other) =>
+      ReferenceEquals(Visual, other.Visual) &&
+      Equals(Clip, other.Clip) &&
+      ClipToBounds == other.ClipToBounds &&
+      Transform == other.Transform &&
+      Origin == other.Origin &&
+      Width.Equals(other.Width) && Height.Equals(other.Height) &&
+      MinWidth.Equals(other.MinWidth) && MinHeight.Equals(other.MinHeight) &&
+      MaxWidth.Equals(other.MaxWidth) && MaxHeight.Equals(other.MaxHeight) &&
+      Margin == other.Margin;
+
+    public bool Matches(in ViewportAncestorStamp other) =>
+      Bounds == other.Bounds && MatchesExceptBounds(in other);
+  }
   // Read geometry without creating or applying a transform.
   private static Matrix ReadVisualTransform(Visual visual) =>
     visual.GetValue(Visual.RenderTransformProperty)?.Value ?? Matrix.Identity;
-  private ViewportAncestorStamp[] CaptureAncestorStamp() => this.GetVisualAncestors().Select(v =>
+  private ViewportAncestorStamp[] CaptureAncestorStamp()
   {
-    var l = v as global::Avalonia.Layout.Layoutable;
-    return new ViewportAncestorStamp(v, v.Bounds, v.Clip, v.ClipToBounds,
-      ReadVisualTransform(v), v.RenderTransformOrigin,
-      l?.Width ?? double.NaN, l?.Height ?? double.NaN,
-      l?.MinWidth ?? 0, l?.MinHeight ?? 0, l?.MaxWidth ?? double.PositiveInfinity,
-      l?.MaxHeight ?? double.PositiveInfinity, l?.Margin ?? default);
-  }).ToArray();
+    var count = 0;
+    for (var v = this.GetVisualParent(); v is not null; v = v.GetVisualParent()) count++;
+    if (count == 0) return [];
+    var result = new ViewportAncestorStamp[count];
+    var i = 0;
+    for (var v = this.GetVisualParent(); v is not null; v = v.GetVisualParent())
+    {
+      var l = v as global::Avalonia.Layout.Layoutable;
+      result[i++] = new ViewportAncestorStamp(v, v.Bounds, v.Clip, v.ClipToBounds,
+        ReadVisualTransform(v), v.RenderTransformOrigin,
+        l?.Width ?? double.NaN, l?.Height ?? double.NaN,
+        l?.MinWidth ?? 0, l?.MinHeight ?? 0, l?.MaxWidth ?? double.PositiveInfinity,
+        l?.MaxHeight ?? double.PositiveInfinity, l?.Margin ?? default);
+    }
+    return result;
+  }
+  private static bool AncestorStampsEqual(ViewportAncestorStamp[] a, ViewportAncestorStamp[] b)
+  {
+    if (a.Length != b.Length) return false;
+    for (var i = 0; i < a.Length; i++) if (!a[i].Matches(in b[i])) return false;
+    return true;
+  }
   private bool HasSimpleViewportGeometry()
   {
     for (Visual? v = this; v is not null; v = v.GetVisualParent())
@@ -88,8 +132,8 @@ public partial class FsusTree : ContentControl
         Clip is not null || ReadVisualTransform(this) != Matrix.Identity) return false;
     for (var i = 0; i < current.Length; i++)
     {
-      var old = verifiedAncestors[i]; var next = current[i];
-      if (old.Bounds.Size != next.Bounds.Size || old with { Bounds = next.Bounds } != next ||
+      ref readonly var old = ref verifiedAncestors[i]; ref readonly var next = ref current[i];
+      if (old.Bounds.Size != next.Bounds.Size || !old.MatchesExceptBounds(in next) ||
           next.Clip is not null || next.Transform != Matrix.Identity || next.Visual is ScrollViewer) return false;
     }
     var transformed = this.GetTransformedBounds();
@@ -1079,7 +1123,7 @@ public partial class FsusTree : ContentControl
   protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
   {
     base.OnAttachedToVisualTree(e);
-    if (viewportDetached && !verifiedAncestors.SequenceEqual(CaptureAncestorStamp()) && !RevalidateTranslatedAncestorStamp())
+    if (viewportDetached && !AncestorStampsEqual(verifiedAncestors, CaptureAncestorStamp()) && !RevalidateTranslatedAncestorStamp())
     {
       fullEffectiveViewport = false;
       boundedViewport = false;

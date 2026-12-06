@@ -118,22 +118,29 @@ public partial class FsusMarkdownEditor : TemplatedControl
   private double lastObservedViewportHeight = double.NaN;
   private double lastObservedBoundsHeight = double.NaN;
   private bool lastObservedVirtualized;
-  private readonly record struct ProjectionRequestKey(
-    string IdentityId,
-    int IdentityEpoch,
-    int Revision,
-    long FeatureRevision,
-    string Value)
+  private readonly struct ProjectionRequestKey(
+    string identityId,
+    int identityEpoch,
+    int revision,
+    long featureRevision,
+    string value)
   {
-    public bool Equals(ProjectionRequestKey other) =>
-      IdentityEpoch == other.IdentityEpoch &&
-      Revision == other.Revision &&
-      FeatureRevision == other.FeatureRevision &&
-      string.Equals(IdentityId, other.IdentityId, StringComparison.Ordinal) &&
-      (ReferenceEquals(Value, other.Value) || string.Equals(Value, other.Value, StringComparison.Ordinal));
+    private readonly string identityId = identityId;
+    private readonly int identityEpoch = identityEpoch;
+    private readonly int revision = revision;
+    private readonly long featureRevision = featureRevision;
+    private readonly string value = value;
 
-    public override int GetHashCode() =>
-      HashCode.Combine(IdentityId, IdentityEpoch, Revision, FeatureRevision);
+    public static bool operator ==(ProjectionRequestKey a, ProjectionRequestKey b) =>
+      a.identityEpoch == b.identityEpoch &&
+      a.revision == b.revision &&
+      a.featureRevision == b.featureRevision &&
+      string.Equals(a.identityId, b.identityId, StringComparison.Ordinal) &&
+      (ReferenceEquals(a.value, b.value) || string.Equals(a.value, b.value, StringComparison.Ordinal));
+
+    public static bool operator !=(ProjectionRequestKey a, ProjectionRequestKey b) => !(a == b);
+    public override bool Equals(object? obj) => obj is ProjectionRequestKey other && this == other;
+    public override int GetHashCode() => HashCode.Combine(identityId, identityEpoch, revision, featureRevision);
   }
 
   private ProjectionRequestKey? lastProjectionRequestKey;
@@ -143,11 +150,17 @@ public partial class FsusMarkdownEditor : TemplatedControl
   private FsusMarkdownEditorTextInputMethodClient? imeClient;
   private bool pendingCompositionEnd;
 
-  private sealed record FsusMarkdownPasteSnapshot(
-    string Source,
-    FsusMarkdownEditorSelection Selection,
-    int Revision,
-    FsusMarkdownDocumentIdentity DocumentIdentity);
+  private sealed class FsusMarkdownPasteSnapshot(
+    string source,
+    FsusMarkdownEditorSelection selection,
+    int revision,
+    FsusMarkdownDocumentIdentity documentIdentity)
+  {
+    public string Source { get; } = source;
+    public FsusMarkdownEditorSelection Selection { get; } = selection;
+    public int Revision { get; } = revision;
+    public FsusMarkdownDocumentIdentity DocumentIdentity { get; } = documentIdentity;
+  }
 
   public FsusMarkdownEditor()
   {

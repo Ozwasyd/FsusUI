@@ -712,18 +712,6 @@ public class FsusCodeEditor : TemplatedControl
 
   private void SyncScrollState() => UpdatePresentation();
 
-  private bool nativeConfigInitialized;
-  private double lastConfigGutterWidth = double.NaN;
-  private bool lastConfigReadOnly;
-  private bool lastConfigWordWrap;
-  private FontFamily? lastConfigFontFamily;
-  private double lastConfigFontSize = double.NaN;
-  private FontStyle lastConfigFontStyle;
-  private FontWeight lastConfigFontWeight;
-  private FontStretch lastConfigFontStretch;
-  private IBrush? lastConfigForeground;
-  private string? lastConfigAccessibleName;
-
   private void UpdateNativeConfiguration()
   {
     if (inputOwner is null || presentation is null)
@@ -731,88 +719,33 @@ public class FsusCodeEditor : TemplatedControl
       return;
     }
     var gutterWidth = ShowLineNumbers ? CalculateGutterWidth() : 0;
-    var isReadOnly = IsReadOnly;
-    var wordWrap = WordWrap;
-    var fontFamily = FontFamily;
-    var fontSize = FontSize;
-    var fontStyle = FontStyle;
-    var fontWeight = FontWeight;
-    var fontStretch = FontStretch;
-    var foreground = Foreground;
-    var accessibleName = AccessibleName;
-
-    if (!nativeConfigInitialized)
-    {
-      inputOwner.Foreground = Brushes.Transparent;
-      inputOwner.CaretBrush = Brushes.Transparent;
-      inputOwner.SelectionBrush = Brushes.Transparent;
-      inputOwner.SelectionForegroundBrush = Brushes.Transparent;
-      ScrollViewer.SetVerticalScrollBarVisibility(inputOwner, ScrollBarVisibility.Auto);
-      AutomationProperties.SetAccessibilityView(inputOwner, AccessibilityView.Raw);
-      AutomationProperties.SetControlTypeOverride(inputOwner, AutomationControlType.Edit);
-    }
-
-    if (!nativeConfigInitialized || lastConfigReadOnly != isReadOnly)
-    {
-      lastConfigReadOnly = isReadOnly;
-      inputOwner.IsReadOnly = isReadOnly;
-    }
-    if (!nativeConfigInitialized || lastConfigWordWrap != wordWrap)
-    {
-      lastConfigWordWrap = wordWrap;
-      inputOwner.TextWrapping = wordWrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
-      ScrollViewer.SetHorizontalScrollBarVisibility(
-        inputOwner,
-        wordWrap ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
-    }
-    if (!nativeConfigInitialized || lastConfigGutterWidth != gutterWidth)
-    {
-      lastConfigGutterWidth = gutterWidth;
-      inputOwner.Padding = new Thickness(gutterWidth, 0, 0, 0);
-    }
-    if (!nativeConfigInitialized || !Equals(lastConfigFontFamily, fontFamily))
-    {
-      lastConfigFontFamily = fontFamily;
-      inputOwner.FontFamily = fontFamily;
-      presentation.FontFamily = fontFamily;
-    }
-    if (!nativeConfigInitialized || lastConfigFontSize != fontSize)
-    {
-      lastConfigFontSize = fontSize;
-      inputOwner.FontSize = fontSize;
-      presentation.FontSize = fontSize;
-    }
-    if (!nativeConfigInitialized || lastConfigFontStyle != fontStyle)
-    {
-      lastConfigFontStyle = fontStyle;
-      inputOwner.FontStyle = fontStyle;
-      presentation.FontStyle = fontStyle;
-    }
-    if (!nativeConfigInitialized || lastConfigFontWeight != fontWeight)
-    {
-      lastConfigFontWeight = fontWeight;
-      inputOwner.FontWeight = fontWeight;
-      presentation.FontWeight = fontWeight;
-    }
-    if (!nativeConfigInitialized || lastConfigFontStretch != fontStretch)
-    {
-      lastConfigFontStretch = fontStretch;
-      inputOwner.FontStretch = fontStretch;
-      presentation.FontStretch = fontStretch;
-    }
-    if (!nativeConfigInitialized || !ReferenceEquals(lastConfigForeground, foreground))
-    {
-      lastConfigForeground = foreground;
-      presentation.Foreground = foreground;
-    }
-    if (!nativeConfigInitialized || !string.Equals(lastConfigAccessibleName, accessibleName, StringComparison.Ordinal))
-    {
-      lastConfigAccessibleName = accessibleName;
-      AutomationProperties.SetName(
-        inputOwner,
-        FsusComponentClasses.ResolveName(AccessibleName, "Code editor"));
-    }
-    nativeConfigInitialized = true;
+    inputOwner.IsReadOnly = IsReadOnly;
+    inputOwner.TextWrapping = WordWrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
+    inputOwner.Padding = new Thickness(gutterWidth, 0, 0, 0);
+    inputOwner.FontFamily = FontFamily;
+    inputOwner.FontSize = FontSize;
+    inputOwner.FontStyle = FontStyle;
+    inputOwner.FontWeight = FontWeight;
+    inputOwner.FontStretch = FontStretch;
+    inputOwner.Foreground = Brushes.Transparent;
+    inputOwner.CaretBrush = Brushes.Transparent;
+    inputOwner.SelectionBrush = Brushes.Transparent;
+    inputOwner.SelectionForegroundBrush = Brushes.Transparent;
+    ScrollViewer.SetHorizontalScrollBarVisibility(
+      inputOwner,
+      WordWrap ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
+    ScrollViewer.SetVerticalScrollBarVisibility(inputOwner, ScrollBarVisibility.Auto);
+    presentation.FontFamily = FontFamily;
+    presentation.FontSize = FontSize;
+    presentation.FontStyle = FontStyle;
+    presentation.FontWeight = FontWeight;
+    presentation.FontStretch = FontStretch;
+    presentation.Foreground = Foreground;
+    AutomationProperties.SetName(
+      inputOwner,
+      FsusComponentClasses.ResolveName(AccessibleName, "Code editor"));
+    AutomationProperties.SetAccessibilityView(inputOwner, AccessibilityView.Raw);
+    AutomationProperties.SetControlTypeOverride(inputOwner, AutomationControlType.Edit);
   }
 
   private double CalculateGutterWidth()
@@ -1126,46 +1059,41 @@ public class FsusCodeEditor : TemplatedControl
   private void RaiseSelectionChanged() =>
     SelectionChanged?.Invoke(this, new(Selection, CaretPosition));
 
-  private bool lastAutoInitialized;
+  private int lastAutoStateBits = -1;
   private string? lastAutoName;
   private int lastAutoCaretLine = -1;
   private int lastAutoCaretColumn = -1;
   private int lastAutoLineCount = -1;
   private int lastAutoMatchCount = -1;
   private TextBox? lastAutoInputOwner;
-  private bool lastAutoWordWrap;
-  private bool lastAutoShowLineNumbers;
-  private bool lastAutoReadOnly;
-  private bool lastAutoDisabled;
-  private bool lastAutoVirtualized;
 
   private void SyncAutomation()
   {
+    var initialized = lastAutoStateBits >= 0;
     var name = FsusComponentClasses.ResolveName(AccessibleName, "Code editor");
     var caret = CaretPosition;
     var lineCount = LineCount;
     var matchCount = matches.Count;
-    var wordWrap = WordWrap;
-    var showLineNumbers = ShowLineNumbers;
-    var isReadOnly = IsReadOnly;
-    var isDisabled = !IsEnabled;
-    var isVirtualized = IsVirtualized;
-    var owner = inputOwner;
-
-    var nameChanged = !lastAutoInitialized || !string.Equals(lastAutoName, name, StringComparison.Ordinal);
-    var statusChanged = !lastAutoInitialized ||
+    var stateBits =
+      (WordWrap ? 1 : 0) |
+      (ShowLineNumbers ? 2 : 0) |
+      (IsReadOnly ? 4 : 0) |
+      (!IsEnabled ? 8 : 0) |
+      (IsVirtualized ? 16 : 0);
+    var nameChanged = !initialized || !string.Equals(lastAutoName, name, StringComparison.Ordinal);
+    var statusChanged = !initialized ||
       lastAutoCaretLine != caret.Line ||
       lastAutoCaretColumn != caret.Column ||
       lastAutoLineCount != lineCount ||
       lastAutoMatchCount != matchCount;
-    var ownerChanged = !ReferenceEquals(lastAutoInputOwner, owner);
+    var ownerChanged = !ReferenceEquals(lastAutoInputOwner, inputOwner);
 
     if (nameChanged)
     {
       lastAutoName = name;
       AutomationProperties.SetName(this, name);
     }
-    if (!lastAutoInitialized)
+    if (!initialized)
     {
       AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
       AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Edit);
@@ -1196,37 +1124,24 @@ public class FsusCodeEditor : TemplatedControl
     }
     lastAutoInputOwner = inputOwner;
 
-    if (!lastAutoInitialized || lastAutoWordWrap != wordWrap)
+    if (lastAutoStateBits != stateBits)
     {
-      lastAutoWordWrap = wordWrap;
+      lastAutoStateBits = stateBits;
       FsusComponentClasses.Ensure(this, "fsus-wrap", WordWrap);
-    }
-    if (!lastAutoInitialized || lastAutoShowLineNumbers != showLineNumbers)
-    {
-      lastAutoShowLineNumbers = showLineNumbers;
       FsusComponentClasses.Ensure(this, "fsus-line-numbers", ShowLineNumbers);
-    }
-    if (!lastAutoInitialized || lastAutoReadOnly != isReadOnly)
-    {
-      lastAutoReadOnly = isReadOnly;
       FsusComponentClasses.Ensure(this, "fsus-readonly", IsReadOnly);
-    }
-    if (!lastAutoInitialized || lastAutoDisabled != isDisabled)
-    {
-      lastAutoDisabled = isDisabled;
       FsusComponentClasses.Ensure(this, "fsus-disabled", !IsEnabled);
-    }
-    if (!lastAutoInitialized || lastAutoVirtualized != isVirtualized)
-    {
-      lastAutoVirtualized = isVirtualized;
       FsusComponentClasses.Ensure(this, "fsus-virtualized", IsVirtualized);
     }
-    lastAutoInitialized = true;
   }
 
-  private sealed record CompositionState(
-    string Value,
-    FsusMarkdownEditorSelection Selection);
+  private sealed class CompositionState(
+    string value,
+    FsusMarkdownEditorSelection selection)
+  {
+    public string Value { get; } = value;
+    public FsusMarkdownEditorSelection Selection { get; } = selection;
+  }
 
   private sealed class RelayCommand(
     Action<object?> execute,

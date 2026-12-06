@@ -10,12 +10,12 @@
   "baselines": {
     "web": {
       "path": "spec/baselines/vue-current.json",
-      "hash": "7c609720a2462df3569d322a99186de30b11a00852a799a1d0c6c49507271a67",
+      "hash": "8ebb0634366e57e0e27292a5640d9f4679e16884e1d2240a6538bc174d35b7d7",
       "packageVersion": "2.0.0"
     },
     "avalonia": {
       "path": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-      "hash": "3f493c1571631b5c8ddd51df13f9c764b0e1a7d488f7c37bb7760309acc4f739",
+      "hash": "b02012281664a9ab6eae84b3f514274e1dc51f5f5a0c2625617e81cb79b6ca76",
       "packageId": "FsusUI.Avalonia"
     },
     "avaloniaThemes": {
@@ -1151,7 +1151,7 @@
         "type": "FsusUI.Avalonia.Controls.FsusProgress",
         "packageId": "avalonia",
         "surfaceHash": "663e511c11f038fba23c5236cd545373751d8a10ce64323358d5f5ab4f7fd6b5",
-        "stateContractFingerprint": "3d87dc62780202d101066fd4ca1afdcec7ac8314e4a48ef563456597ff790438",
+        "stateContractFingerprint": "4cdac7abda60f48a8ad4626622fd0e179b50aec783ee62a9607fd79c0cdf1384",
         "automationContractFingerprint": "30c58a3fea98856addc3dc45953d9685b5f3e3608688fc2acedc01ad5313cb75",
         "tokenThemeContractFingerprint": "2e0574f3a2e5e08b1158de118cb62bbe2b297f30c9f5dc1cab6d4a891ce24cfb"
       },
@@ -58511,7 +58511,7 @@
           "type": "FsusUI.Avalonia.Controls.FsusProgress",
           "stateContract": {
             "baseline": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-            "fingerprint": "3d87dc62780202d101066fd4ca1afdcec7ac8314e4a48ef563456597ff790438",
+            "fingerprint": "4cdac7abda60f48a8ad4626622fd0e179b50aec783ee62a9607fd79c0cdf1384",
             "pseudoClassContractKnown": false,
             "pseudoClassContractComplete": false,
             "classContractDeclared": false,

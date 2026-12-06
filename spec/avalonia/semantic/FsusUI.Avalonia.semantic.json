@@ -4,11 +4,11 @@
   "source": {
     "toolVersion": "FsusUI.Avalonia.ApiTool@1.8.0",
     "assemblyVersion": "0.0.0.0",
-    "inputTreeHash": "5bd84e69b41f24af19740135e48c69bcbfcd420db83e46bda563dbab3ccc1972",
+    "inputTreeHash": "3e2a54efbd5f6ecd05689f76bc98efaeac7ce94ffdd2e6e76f0ece7ee94861f4",
     "compilerOptionsHash": "7e5271d568360ccb03852002c427b2d740466121049706513eb89a731476ad09",
     "dependencyVersionHash": "b0acaf728062500d48b252b58655a9fad423f83f197e79ddcdfff680a80ab71e",
     "contractSchemaVersion": "2.0.0",
-    "outputHash": "5fa2fd67adfce2261c5abe3483ec8fab9e6e92c525afee6db58aa3abdbbc89a9"
+    "outputHash": "5ecda1378abba7c96c4a6b9583823b9b36f720f122b84a5b5f57dfcac1ccd0e0"
   },
   "semanticTypes": [
     {
@@ -39960,8 +39960,10 @@
             "action": "set",
             "nameKnown": true,
             "name": "fsus-indeterminate",
-            "conditionExpression": "indeterminate",
-            "publicDependencies": [],
+            "conditionExpression": "IsIndeterminate",
+            "publicDependencies": [
+              "Avalonia.Controls.ProgressBar.IsIndeterminate"
+            ],
             "sourceMember": "SyncClasses",
             "provider": "Ensure"
           },
@@ -39979,8 +39981,10 @@
             "action": "set",
             "nameKnown": true,
             "name": "fsus-show-text",
-            "conditionExpression": "showText",
-            "publicDependencies": [],
+            "conditionExpression": "ShowText",
+            "publicDependencies": [
+              "FsusUI.Avalonia.Controls.FsusProgress.ShowText"
+            ],
             "sourceMember": "SyncClasses",
             "provider": "Ensure"
           },
@@ -39989,8 +39993,10 @@
             "action": "select",
             "nameKnown": true,
             "name": "fsus-danger",
-            "conditionExpression": "variant",
-            "publicDependencies": [],
+            "conditionExpression": "Variant",
+            "publicDependencies": [
+              "FsusUI.Avalonia.Controls.FsusProgress.Variant"
+            ],
             "sourceMember": "SyncClasses",
             "provider": "SyncVariant"
           },
@@ -39999,8 +40005,10 @@
             "action": "select",
             "nameKnown": true,
             "name": "fsus-default",
-            "conditionExpression": "variant",
-            "publicDependencies": [],
+            "conditionExpression": "Variant",
+            "publicDependencies": [
+              "FsusUI.Avalonia.Controls.FsusProgress.Variant"
+            ],
             "sourceMember": "SyncClasses",
             "provider": "SyncVariant"
           },
@@ -40009,8 +40017,10 @@
             "action": "select",
             "nameKnown": true,
             "name": "fsus-info",
-            "conditionExpression": "variant",
-            "publicDependencies": [],
+            "conditionExpression": "Variant",
+            "publicDependencies": [
+              "FsusUI.Avalonia.Controls.FsusProgress.Variant"
+            ],
             "sourceMember": "SyncClasses",
             "provider": "SyncVariant"
           },
@@ -40019,8 +40029,10 @@
             "action": "select",
             "nameKnown": true,
             "name": "fsus-primary",
-            "conditionExpression": "variant",
-            "publicDependencies": [],
+            "conditionExpression": "Variant",
+            "publicDependencies": [
+              "FsusUI.Avalonia.Controls.FsusProgress.Variant"
+            ],
             "sourceMember": "SyncClasses",
             "provider": "SyncVariant"
           },
@@ -40029,8 +40041,10 @@
             "action": "select",
             "nameKnown": true,
             "name": "fsus-success",
-            "conditionExpression": "variant",
-            "publicDependencies": [],
+            "conditionExpression": "Variant",
+            "publicDependencies": [
+              "FsusUI.Avalonia.Controls.FsusProgress.Variant"
+            ],
             "sourceMember": "SyncClasses",
             "provider": "SyncVariant"
           },
@@ -40039,8 +40053,10 @@
             "action": "select",
             "nameKnown": true,
             "name": "fsus-text",
-            "conditionExpression": "variant",
-            "publicDependencies": [],
+            "conditionExpression": "Variant",
+            "publicDependencies": [
+              "FsusUI.Avalonia.Controls.FsusProgress.Variant"
+            ],
             "sourceMember": "SyncClasses",
             "provider": "SyncVariant"
           },
@@ -40049,8 +40065,10 @@
             "action": "select",
             "nameKnown": true,
             "name": "fsus-warning",
-            "conditionExpression": "variant",
-            "publicDependencies": [],
+            "conditionExpression": "Variant",
+            "publicDependencies": [
+              "FsusUI.Avalonia.Controls.FsusProgress.Variant"
+            ],
             "sourceMember": "SyncClasses",
             "provider": "SyncVariant"
           }
