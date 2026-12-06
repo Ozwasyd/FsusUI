@@ -253,27 +253,43 @@ public abstract class FsusAnchoredOverlaySurface : ContentControl, IFsusOverlayL
     }
   }
 
+  private static readonly string[] PlacementClasses =
+  [
+    "fsus-placement-bottom-start",
+    "fsus-placement-bottom-end",
+    "fsus-placement-top-start",
+    "fsus-placement-top-end",
+    "fsus-placement-left-start",
+    "fsus-placement-left-end",
+    "fsus-placement-right-start",
+    "fsus-placement-right-end",
+  ];
+
   protected virtual void SyncState()
   {
     FsusComponentClasses.Ensure(this, "fsus-open", IsOpen);
     FsusComponentClasses.Ensure(this, "fsus-disabled", IsDisabled);
     FsusComponentClasses.Ensure(this, "fsus-motion-reduced", ReducedMotion);
-    foreach (var className in new[]
+    var activePlacementClass = EffectivePlacement switch
     {
-      "fsus-placement-bottom-start",
-      "fsus-placement-bottom-end",
-      "fsus-placement-top-start",
-      "fsus-placement-top-end",
-      "fsus-placement-left-start",
-      "fsus-placement-left-end",
-      "fsus-placement-right-start",
-      "fsus-placement-right-end",
-    })
+      FsusAnchoredPlacement.BottomEnd => PlacementClasses[1],
+      FsusAnchoredPlacement.TopStart => PlacementClasses[2],
+      FsusAnchoredPlacement.TopEnd => PlacementClasses[3],
+      FsusAnchoredPlacement.LeftStart => PlacementClasses[4],
+      FsusAnchoredPlacement.LeftEnd => PlacementClasses[5],
+      FsusAnchoredPlacement.RightStart => PlacementClasses[6],
+      FsusAnchoredPlacement.RightEnd => PlacementClasses[7],
+      _ => PlacementClasses[0],
+    };
+    for (var i = 0; i < PlacementClasses.Length; i += 1)
     {
-      FsusComponentClasses.Ensure(this, className, false);
+      if (!ReferenceEquals(PlacementClasses[i], activePlacementClass))
+      {
+        FsusComponentClasses.Ensure(this, PlacementClasses[i], false);
+      }
     }
 
-    FsusComponentClasses.Ensure(this, $"fsus-placement-{PlacementName(EffectivePlacement)}", true);
+    FsusComponentClasses.Ensure(this, activePlacementClass, true);
     AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(AccessibleName ?? Title, OverlayContent));
     AutomationProperties.SetItemStatus(this, $"{(IsOpen ? "open" : "closed")} {PlacementName(EffectivePlacement)}");
   }

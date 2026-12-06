@@ -64,6 +64,9 @@ public class FsusForm : StackPanel
     AvaloniaProperty.Register<FsusForm, bool>(nameof(ScrollToError));
 
   private readonly List<FsusFormItem> fields = [];
+  private readonly Dictionary<string, List<FsusFormItem>> fieldsByName = new(StringComparer.Ordinal);
+  private bool fieldsDirty;
+  private bool hasNestedContainers;
 
   public FsusForm()
   {
@@ -71,6 +74,21 @@ public class FsusForm : StackPanel
     Spacing = 12;
     Children.CollectionChanged += OnChildrenCollectionChanged;
     SyncClasses();
+  }
+
+  internal void MarkFieldsDirty()
+  {
+    fieldsDirty = true;
+  }
+
+  private void RegisterFieldInIndex(FsusFormItem field)
+  {
+    if (!fieldsByName.TryGetValue(field.FieldName, out var bucket))
+    {
+      bucket = new List<FsusFormItem>(1);
+      fieldsByName.Add(field.FieldName, bucket);
+    }
+    bucket.Add(field);
   }
 
   private void OnChildrenCollectionChanged(
@@ -86,16 +104,21 @@ public class FsusForm : StackPanel
       {
         if (e.NewItems[i] is Control ctrl)
         {
+          if (ctrl is not FsusFormItem)
+          {
+            hasNestedContainers = true;
+          }
           CollectFieldsInto(ctrl, added);
         }
       }
       for (var i = 0; i < added.Count; i += 1)
       {
         var field = added[i];
+        field.OwnerForm = this;
         if (!string.IsNullOrWhiteSpace(field.FieldName))
         {
           fields.Add(field);
-          field.OwnerForm = this;
+          RegisterFieldInIndex(field);
           field.ApplyFormState(LabelPosition, Size, !IsEnabled);
         }
       }
@@ -137,10 +160,43 @@ public class FsusForm : StackPanel
 
   private async Task<FsusFormValidationResult> ValidateFieldsAsync(string? fieldName, bool validateAll)
   {
-    RefreshFormState();
-    var errors = new List<FsusFormValidationError>();
-    foreach (var field in fields)
+    if (!validateAll && !string.IsNullOrWhiteSpace(fieldName))
     {
+      if (fieldsDirty || hasNestedContainers || !fieldsByName.TryGetValue(fieldName, out var bucket))
+      {
+        RefreshFormState();
+        fieldsByName.TryGetValue(fieldName, out bucket);
+      }
+
+      if (bucket is null || bucket.Count == 0)
+      {
+        return new FsusFormValidationResult(true, Array.Empty<FsusFormValidationError>());
+      }
+
+      List<FsusFormValidationError>? singleErrors = null;
+      for (var i = 0; i < bucket.Count; i += 1)
+      {
+        var error = await bucket[i].ValidateAsync();
+        if (error is not null)
+        {
+          singleErrors ??= new List<FsusFormValidationError>(1);
+          singleErrors.Add(error);
+        }
+      }
+
+      return singleErrors is null
+        ? new FsusFormValidationResult(true, Array.Empty<FsusFormValidationError>())
+        : new FsusFormValidationResult(false, singleErrors);
+    }
+
+    if (fieldsDirty || hasNestedContainers)
+    {
+      RefreshFormState();
+    }
+    var errors = new List<FsusFormValidationError>();
+    for (var i = 0; i < fields.Count; i += 1)
+    {
+      var field = fields[i];
       if (!validateAll && field.FieldName != fieldName)
       {
         continue;
@@ -198,10 +254,16 @@ public class FsusForm : StackPanel
 
   public void RefreshFormState()
   {
+    fieldsDirty = false;
+    hasNestedContainers = false;
     SyncClasses();
     var nextFields = new List<FsusFormItem>(Children.Count);
     for (var i = 0; i < Children.Count; i += 1)
     {
+      if (Children[i] is not FsusFormItem)
+      {
+        hasNestedContainers = true;
+      }
       CollectFieldsInto(Children[i], nextFields);
     }
 
@@ -210,6 +272,7 @@ public class FsusForm : StackPanel
     {
       if (string.IsNullOrWhiteSpace(nextFields[i].FieldName))
       {
+        nextFields[i].OwnerForm = this;
         nextFields.RemoveAt(i);
       }
       else
@@ -227,12 +290,14 @@ public class FsusForm : StackPanel
     }
 
     fields.Clear();
+    fieldsByName.Clear();
     fields.AddRange(nextFields);
 
     for (var i = 0; i < fields.Count; i += 1)
     {
       var field = fields[i];
       field.OwnerForm = this;
+      RegisterFieldInIndex(field);
       field.ApplyFormState(LabelPosition, Size, !IsEnabled);
     }
   }
@@ -262,7 +327,10 @@ public class FsusForm : StackPanel
 
   private IEnumerable<FsusFormItem> FilterFields(IEnumerable<string>? fieldNames)
   {
-    RefreshFormState();
+    if (fieldsDirty || hasNestedContainers)
+    {
+      RefreshFormState();
+    }
     if (fieldNames is null)
     {
       return fields.ToArray();
@@ -270,11 +338,14 @@ public class FsusForm : StackPanel
 
     var requested = new HashSet<string>(fieldNames, StringComparer.Ordinal);
     var matched = new List<FsusFormItem>(Math.Min(requested.Count, fields.Count));
-    for (var i = 0; i < fields.Count; i += 1)
+    foreach (var name in requested)
     {
-      if (requested.Contains(fields[i].FieldName))
+      if (fieldsByName.TryGetValue(name, out var bucket))
       {
-        matched.Add(fields[i]);
+        for (var i = 0; i < bucket.Count; i += 1)
+        {
+          matched.Add(bucket[i]);
+        }
       }
     }
     return matched;
@@ -548,10 +619,24 @@ public class FsusFormItem : ContentControl
 
     if (change.Property == ContentProperty)
     {
+      cachedBuiltInAdapter = null;
+      cachedBuiltInAdapterControl = null;
+      lastAutoField = null;
       initialValueCaptured = false;
       CaptureInitialValue();
       ApplySizeToField(effectiveSize);
       SyncFieldAutomation();
+    }
+
+    if (change.Property == FieldNameProperty)
+    {
+      OwnerForm?.MarkFieldsDirty();
+    }
+
+    if (isUpdatingValidationState &&
+      (change.Property == ValidationStateProperty || change.Property == ErrorTextProperty))
+    {
+      return;
     }
 
     if (
@@ -577,12 +662,28 @@ public class FsusFormItem : ContentControl
     }
   }
 
+  private bool isUpdatingValidationState;
+  private IFsusFormFieldAdapter? cachedBuiltInAdapter;
+  private Control? cachedBuiltInAdapterControl;
+  private StyledElement? lastAutoField;
+  private string? lastAutoFieldName;
+  private string? lastAutoFieldHelpText;
+  private FsusFormValidationState lastAutoFieldState = (FsusFormValidationState)(-1);
+
   private void SetValidationState(
     FsusFormValidationState state,
     string message)
   {
-    ValidationState = state;
-    ErrorText = message;
+    isUpdatingValidationState = true;
+    try
+    {
+      ValidationState = state;
+      ErrorText = message;
+    }
+    finally
+    {
+      isUpdatingValidationState = false;
+    }
     ApplyInvalidStateToField(state == FsusFormValidationState.Error);
     SyncClasses();
     SyncFieldAutomation();
@@ -656,13 +757,24 @@ public class FsusFormItem : ContentControl
       return FieldAdapter;
     }
 
-    if (FieldControl is Control attachedControl &&
+    var control = FieldControl;
+    if (control is Control attachedControl &&
       FsusFormFieldAdapter.GetAdapter(attachedControl) is { } attached)
     {
       return attached;
     }
 
-    return Generated.BuiltInFormFieldAdapterRegistry.Resolve(FieldControl);
+    if (control is null)
+    {
+      return null;
+    }
+    if (ReferenceEquals(cachedBuiltInAdapterControl, control))
+    {
+      return cachedBuiltInAdapter;
+    }
+    cachedBuiltInAdapterControl = control;
+    cachedBuiltInAdapter = Generated.BuiltInFormFieldAdapterRegistry.Resolve(control);
+    return cachedBuiltInAdapter;
   }
 
   private void SetFieldAdapterError(FsusFormFieldAdapterError? error)
@@ -782,21 +894,46 @@ public class FsusFormItem : ContentControl
       return;
     }
 
-    if (!string.IsNullOrWhiteSpace(Label))
+    var fieldChanged = !ReferenceEquals(lastAutoField, field);
+    lastAutoField = field;
+
+    var label = Label;
+    if (!string.IsNullOrWhiteSpace(label) &&
+      (fieldChanged || !string.Equals(lastAutoFieldName, label, StringComparison.Ordinal)))
     {
-      AutomationProperties.SetName(field, Label);
+      lastAutoFieldName = label;
+      AutomationProperties.SetName(field, label);
     }
 
-    var helpParts = new[] { HelpText, ErrorText }
-      .Where(value => !string.IsNullOrWhiteSpace(value));
-    AutomationProperties.SetHelpText(field, string.Join(" ", helpParts));
-    AutomationProperties.SetItemStatus(field, ValidationState switch
+    var help = HelpText;
+    var error = ErrorText;
+    var hasHelp = !string.IsNullOrWhiteSpace(help);
+    var hasError = !string.IsNullOrWhiteSpace(error);
+    var helpText = hasHelp && hasError
+      ? $"{help} {error}"
+      : hasHelp
+        ? help
+        : hasError
+          ? error
+          : string.Empty;
+    if (fieldChanged || !string.Equals(lastAutoFieldHelpText, helpText, StringComparison.Ordinal))
     {
-      FsusFormValidationState.Validating => "validating",
-      FsusFormValidationState.Success => "valid",
-      FsusFormValidationState.Error => "invalid",
-      _ => "none",
-    });
+      lastAutoFieldHelpText = helpText;
+      AutomationProperties.SetHelpText(field, helpText);
+    }
+
+    var validationState = ValidationState;
+    if (fieldChanged || lastAutoFieldState != validationState)
+    {
+      lastAutoFieldState = validationState;
+      AutomationProperties.SetItemStatus(field, validationState switch
+      {
+        FsusFormValidationState.Validating => "validating",
+        FsusFormValidationState.Success => "valid",
+        FsusFormValidationState.Error => "invalid",
+        _ => "none",
+      });
+    }
   }
 
   private static async ValueTask<T> OnUiThreadAsync<T>(Func<T> action)

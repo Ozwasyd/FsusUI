@@ -338,21 +338,34 @@ public class FsusStep : ContentControl
     }
   }
 
+  private static readonly string[] StepStatusClasses =
+  [
+    "fsus-step-wait",
+    "fsus-step-process",
+    "fsus-step-finish",
+    "fsus-step-error",
+    "fsus-step-success",
+  ];
+
   internal void SyncState()
   {
-    foreach (var className in new[]
+    var activeClass = EffectiveStatus switch
     {
-      "fsus-step-wait",
-      "fsus-step-process",
-      "fsus-step-finish",
-      "fsus-step-error",
-      "fsus-step-success",
-    })
+      FsusStepStatus.Process => StepStatusClasses[1],
+      FsusStepStatus.Finish => StepStatusClasses[2],
+      FsusStepStatus.Error => StepStatusClasses[3],
+      FsusStepStatus.Success => StepStatusClasses[4],
+      _ => StepStatusClasses[0],
+    };
+    for (var i = 0; i < StepStatusClasses.Length; i += 1)
     {
-      FsusComponentClasses.Ensure(this, className, false);
+      if (!ReferenceEquals(StepStatusClasses[i], activeClass))
+      {
+        FsusComponentClasses.Ensure(this, StepStatusClasses[i], false);
+      }
     }
 
-    FsusComponentClasses.Ensure(this, $"fsus-step-{StatusName(EffectiveStatus)}", true);
+    FsusComponentClasses.Ensure(this, activeClass, true);
     FsusComponentClasses.Ensure(this, "fsus-has-description", !string.IsNullOrWhiteSpace(Description));
     FsusComponentClasses.Ensure(this, "fsus-has-icon", IconContent is not null);
     AutomationProperties.SetName(this, Title ?? string.Empty);
@@ -360,5 +373,12 @@ public class FsusStep : ContentControl
   }
 
   private static string StatusName(FsusStepStatus status) =>
-    status.ToString().ToLower(CultureInfo.InvariantCulture);
+    status switch
+    {
+      FsusStepStatus.Process => "process",
+      FsusStepStatus.Finish => "finish",
+      FsusStepStatus.Error => "error",
+      FsusStepStatus.Success => "success",
+      _ => "wait",
+    };
 }

@@ -138,15 +138,40 @@ public class FsusImage : ContentControl
     return viewer;
   }
 
+  private static readonly string[] StatusClasses =
+  [
+    "fsus-idle",
+    "fsus-loading",
+    "fsus-loaded",
+    "fsus-error",
+  ];
+
   private void SyncState()
   {
-    foreach (var className in new[] { "fsus-idle", "fsus-loading", "fsus-loaded", "fsus-error" })
+    var activeStatusClass = Status switch
     {
-      FsusComponentClasses.Ensure(this, className, false);
+      FsusImageStatus.Loading => StatusClasses[1],
+      FsusImageStatus.Loaded => StatusClasses[2],
+      FsusImageStatus.Error => StatusClasses[3],
+      _ => StatusClasses[0],
+    };
+    for (var i = 0; i < StatusClasses.Length; i += 1)
+    {
+      if (!ReferenceEquals(StatusClasses[i], activeStatusClass))
+      {
+        FsusComponentClasses.Ensure(this, StatusClasses[i], false);
+      }
     }
 
-    FsusComponentClasses.Ensure(this, $"fsus-{StatusName(Status)}", true);
-    FsusComponentClasses.Ensure(this, $"fsus-fit-{Fit.ToString().ToLower(CultureInfo.InvariantCulture)}", true);
+    FsusComponentClasses.Ensure(this, activeStatusClass, true);
+    var fitClass = Fit switch
+    {
+      FsusImageFit.Contain => "fsus-fit-contain",
+      FsusImageFit.Fill => "fsus-fit-fill",
+      FsusImageFit.None => "fsus-fit-none",
+      _ => "fsus-fit-cover",
+    };
+    FsusComponentClasses.Ensure(this, fitClass, true);
     AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(AccessibleName, DisplayText));
     AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Image);
     AutomationProperties.SetItemStatus(this, StatusName(Status));

@@ -4,9 +4,13 @@ import { useFsusLocale, type FsusSize } from '@fsusui/core'
 import FsusPopover from '../popover/FsusPopover.vue'
 import FsusButton from '../button/FsusButton.vue'
 import {
+  COLOR_PICKER_FORMATS as COLOR_FORMATS,
+  DEFAULT_COLOR_PICKER_PREDEFINE as DEFAULT_PREDEFINE_COLORS,
   formatColor,
+  hsvaToHsla,
   hsvaToRgba,
   parseColor,
+  toHex2Upper as toHex2,
   type FsusColorFormat,
   type HsvaColor,
 } from './color-math'
@@ -29,7 +33,7 @@ const props = withDefaults(defineProps<FsusColorPickerProps>(), {
   showAlpha: false,
   colorFormat: 'hex',
   size: 'md',
-  predefine: () => ['#0F0F11', '#2A599C', '#16A34A', '#D97706', '#D92D20', '#71717A'],
+  predefine: () => DEFAULT_PREDEFINE_COLORS,
   teleported: true,
 })
 
@@ -79,8 +83,25 @@ watch(open, (isOpen) => {
   if (isOpen && model.value) syncFromModel(model.value)
 })
 
-const currentFormatted = computed(() => formatColor(hsva, activeFormat.value, props.showAlpha))
 const currentRgba = computed(() => hsvaToRgba(hsva))
+const currentFormatted = computed(() => {
+  const fmt = activeFormat.value
+  const showAlpha = props.showAlpha
+  if (fmt === 'hsl') {
+    const hsla = hsvaToHsla(hsva)
+    return showAlpha
+      ? `hsla(${hsla.h}, ${hsla.s}%, ${hsla.l}%, ${hsla.a})`
+      : `hsl(${hsla.h}, ${hsla.s}%, ${hsla.l}%)`
+  }
+  const rgba = currentRgba.value
+  if (fmt === 'rgb') {
+    return showAlpha
+      ? `rgba(${rgba.r}, ${rgba.g}, ${rgba.b}, ${rgba.a})`
+      : `rgb(${rgba.r}, ${rgba.g}, ${rgba.b})`
+  }
+  const baseHex = `#${toHex2(rgba.r)}${toHex2(rgba.g)}${toHex2(rgba.b)}`
+  return showAlpha && rgba.a < 1 ? `${baseHex}${toHex2(rgba.a * 255)}` : baseHex
+})
 const previewCss = computed(
   () => `rgba(${currentRgba.value.r}, ${currentRgba.value.g}, ${currentRgba.value.b}, ${currentRgba.value.a})`,
 )
@@ -179,7 +200,7 @@ const onAlphaPointerDown = (e: PointerEvent) => {
   bindDrag(
     alphaRef.value,
     (rx) => {
-      hsva.a = Number(rx.toFixed(2))
+      hsva.a = Math.round(rx * 100) / 100
       notifyActive()
     },
     e,
@@ -188,9 +209,11 @@ const onAlphaPointerDown = (e: PointerEvent) => {
 
 const onAlphaKeydown = (e: KeyboardEvent) => {
   const step = e.shiftKey ? 0.1 : 0.02
-  if (e.key === 'ArrowRight' || e.key === 'ArrowUp') hsva.a = Math.min(1, Number((hsva.a + step).toFixed(2)))
-  else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') hsva.a = Math.max(0, Number((hsva.a - step).toFixed(2)))
-  else return
+  if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+    hsva.a = Math.min(1, Math.round((hsva.a + step) * 100) / 100)
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+    hsva.a = Math.max(0, Math.round((hsva.a - step) * 100) / 100)
+  } else return
   e.preventDefault()
   notifyActive()
 }
@@ -250,7 +273,7 @@ const clear = () => {
   open.value = false
 }
 
-const formats: FsusColorFormat[] = ['hex', 'rgb', 'hsl']
+const formats = COLOR_FORMATS
 </script>
 
 <template>

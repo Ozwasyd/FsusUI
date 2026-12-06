@@ -75,6 +75,7 @@ public class FsusButton : Button
     AvaloniaProperty.Register<FsusButton, IBrush?>(nameof(CustomBorderBrush));
 
   private bool? enabledBeforeLoading;
+  private AvaloniaProperty? pendingClassProperty;
 
   public event EventHandler<RoutedEventArgs> Activated
   {
@@ -196,7 +197,15 @@ public class FsusButton : Button
       change.Property == IconPlacementProperty ||
       change.Property == IsEnabledProperty)
     {
-      SyncClasses();
+      pendingClassProperty = change.Property;
+      try
+      {
+        SyncClasses();
+      }
+      finally
+      {
+        pendingClassProperty = null;
+      }
     }
 
     if (change.Property == AccessibleNameProperty)
@@ -226,21 +235,59 @@ public class FsusButton : Button
 
   protected void SyncClasses()
   {
-    FsusComponentClasses.SyncVariant(this, Variant);
-    FsusComponentClasses.SyncSize(this, Size);
-    FsusComponentClasses.Ensure(this, "fsus-loading", IsLoading);
-    FsusComponentClasses.Ensure(this, "fsus-disabled", !IsEnabled);
-    FsusComponentClasses.Ensure(this, "fsus-plain", IsPlain);
-    FsusComponentClasses.Ensure(this, "fsus-round", IsRound);
-    FsusComponentClasses.Ensure(this, "fsus-circle", IsCircle);
-    FsusComponentClasses.Ensure(this, "fsus-text-button", IsTextButton);
-    FsusComponentClasses.Ensure(this, "fsus-link", IsLink);
-    FsusComponentClasses.Ensure(this, "fsus-inline-action", IsInlineAction);
-    FsusComponentClasses.Ensure(this, "fsus-motion", MotionHooksEnabled);
-    FsusComponentClasses.Ensure(this, "fsus-motionless", !MotionHooksEnabled);
-    FsusComponentClasses.SyncIconPlacement(this, IconPlacement);
-
-    FsusControlAvailability.SyncDisabled(this, IsLoading, ref enabledBeforeLoading);
+    var prop = pendingClassProperty;
+    if (prop is null || prop == VariantProperty)
+    {
+      FsusComponentClasses.SyncVariant(this, Variant);
+    }
+    if (prop is null || prop == SizeProperty)
+    {
+      FsusComponentClasses.SyncSize(this, Size);
+    }
+    if (prop is null || prop == IsLoadingProperty)
+    {
+      var isLoading = IsLoading;
+      FsusComponentClasses.Ensure(this, "fsus-loading", isLoading);
+      FsusControlAvailability.SyncDisabled(this, isLoading, ref enabledBeforeLoading);
+    }
+    if (prop is null || prop == IsEnabledProperty)
+    {
+      FsusComponentClasses.Ensure(this, "fsus-disabled", !IsEnabled);
+    }
+    if (prop is null || prop == IsPlainProperty)
+    {
+      FsusComponentClasses.Ensure(this, "fsus-plain", IsPlain);
+    }
+    if (prop is null || prop == IsRoundProperty)
+    {
+      FsusComponentClasses.Ensure(this, "fsus-round", IsRound);
+    }
+    if (prop is null || prop == IsCircleProperty)
+    {
+      FsusComponentClasses.Ensure(this, "fsus-circle", IsCircle);
+    }
+    if (prop is null || prop == IsTextButtonProperty)
+    {
+      FsusComponentClasses.Ensure(this, "fsus-text-button", IsTextButton);
+    }
+    if (prop is null || prop == IsLinkProperty)
+    {
+      FsusComponentClasses.Ensure(this, "fsus-link", IsLink);
+    }
+    if (prop is null || prop == IsInlineActionProperty)
+    {
+      FsusComponentClasses.Ensure(this, "fsus-inline-action", IsInlineAction);
+    }
+    if (prop is null || prop == MotionHooksEnabledProperty)
+    {
+      var motionHooksEnabled = MotionHooksEnabled;
+      FsusComponentClasses.Ensure(this, "fsus-motion", motionHooksEnabled);
+      FsusComponentClasses.Ensure(this, "fsus-motionless", !motionHooksEnabled);
+    }
+    if (prop is null || prop == IconPlacementProperty)
+    {
+      FsusComponentClasses.SyncIconPlacement(this, IconPlacement);
+    }
   }
 
   private void SyncAutomation()

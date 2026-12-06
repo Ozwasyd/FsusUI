@@ -30,6 +30,17 @@ public enum FsusShortcutValidationStatus
 
 public sealed class FsusShortcutGesture : IEquatable<FsusShortcutGesture>
 {
+  private static readonly FsusShortcutPlatform CurrentOsPlatform =
+    RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+      ? FsusShortcutPlatform.macOS
+      : RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+        ? FsusShortcutPlatform.Windows
+        : FsusShortcutPlatform.Linux;
+
+  private string? cachedMacDisplayText;
+  private string? cachedStandardDisplayText;
+  private string? cachedSerializedText;
+
   public FsusShortcutGesture(Key key, KeyModifiers modifiers = KeyModifiers.None)
   {
     Key = NormalizeKey(key);
@@ -90,69 +101,79 @@ public sealed class FsusShortcutGesture : IEquatable<FsusShortcutGesture>
   public string ToDisplayText(FsusShortcutPlatform platform = FsusShortcutPlatform.Auto)
   {
     var resolvedPlatform = ResolvePlatform(platform);
-    var parts = new List<string>();
-
     if (resolvedPlatform == FsusShortcutPlatform.macOS)
+    {
+      return cachedMacDisplayText ??= BuildDisplayText(isMac: true);
+    }
+    return cachedStandardDisplayText ??= BuildDisplayText(isMac: false);
+  }
+
+  private string BuildDisplayText(bool isMac)
+  {
+    var sb = new StringBuilder(24);
+    if (isMac)
     {
       if (Modifiers.HasFlag(KeyModifiers.Control) || Modifiers.HasFlag(KeyModifiers.Meta))
       {
-        parts.Add("Command");
+        sb.Append("Command+");
       }
       if (Modifiers.HasFlag(KeyModifiers.Alt))
       {
-        parts.Add("Option");
+        sb.Append("Option+");
       }
       if (Modifiers.HasFlag(KeyModifiers.Shift))
       {
-        parts.Add("Shift");
+        sb.Append("Shift+");
       }
     }
     else
     {
       if (Modifiers.HasFlag(KeyModifiers.Control))
       {
-        parts.Add("Ctrl");
+        sb.Append("Ctrl+");
       }
       if (Modifiers.HasFlag(KeyModifiers.Alt))
       {
-        parts.Add("Alt");
+        sb.Append("Alt+");
       }
       if (Modifiers.HasFlag(KeyModifiers.Shift))
       {
-        parts.Add("Shift");
+        sb.Append("Shift+");
       }
       if (Modifiers.HasFlag(KeyModifiers.Meta))
       {
-        parts.Add("Win");
+        sb.Append("Win+");
       }
     }
 
-    parts.Add(FormatDisplayKey(Key));
-    return string.Join("+", parts);
+    sb.Append(FormatDisplayKey(Key));
+    return sb.ToString();
   }
 
-  public override string ToString()
+  public override string ToString() => cachedSerializedText ??= BuildSerializedText();
+
+  private string BuildSerializedText()
   {
-    var parts = new List<string>();
+    var sb = new StringBuilder(24);
     if (Modifiers.HasFlag(KeyModifiers.Control))
     {
-      parts.Add("Ctrl");
+      sb.Append("Ctrl+");
     }
     if (Modifiers.HasFlag(KeyModifiers.Alt))
     {
-      parts.Add("Alt");
+      sb.Append("Alt+");
     }
     if (Modifiers.HasFlag(KeyModifiers.Shift))
     {
-      parts.Add("Shift");
+      sb.Append("Shift+");
     }
     if (Modifiers.HasFlag(KeyModifiers.Meta))
     {
-      parts.Add("Meta");
+      sb.Append("Meta+");
     }
 
-    parts.Add(FormatSerializedKey(Key));
-    return string.Join("+", parts);
+    sb.Append(FormatSerializedKey(Key));
+    return sb.ToString();
   }
 
   public static FsusShortcutGesture Parse(string text)
@@ -300,25 +321,8 @@ public sealed class FsusShortcutGesture : IEquatable<FsusShortcutGesture>
     return normalized;
   }
 
-  private static FsusShortcutPlatform ResolvePlatform(FsusShortcutPlatform platform)
-  {
-    if (platform != FsusShortcutPlatform.Auto)
-    {
-      return platform;
-    }
-
-    if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-    {
-      return FsusShortcutPlatform.macOS;
-    }
-
-    if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-    {
-      return FsusShortcutPlatform.Windows;
-    }
-
-    return FsusShortcutPlatform.Linux;
-  }
+  private static FsusShortcutPlatform ResolvePlatform(FsusShortcutPlatform platform) =>
+    platform != FsusShortcutPlatform.Auto ? platform : CurrentOsPlatform;
 
   private static string FormatDisplayKey(Key key) => key switch
   {
@@ -717,25 +721,29 @@ public class FsusShortcutRecorder : TemplatedControl
 
     if (ReservedShortcuts is not null)
     {
-      var isReserved = ReservedShortcuts.Any(candidate => candidate.Equals(Value));
-      if (isReserved)
+      foreach (var candidate in ReservedShortcuts)
       {
-        SetValidationState(
-          FsusShortcutValidationStatus.Reserved,
-          "Shortcut is reserved by system.");
-        return;
+        if (candidate.Equals(Value))
+        {
+          SetValidationState(
+            FsusShortcutValidationStatus.Reserved,
+            "Shortcut is reserved by system.");
+          return;
+        }
       }
     }
 
     if (ExistingShortcuts is not null)
     {
-      var isDuplicate = ExistingShortcuts.Any(candidate => candidate.Equals(Value));
-      if (isDuplicate)
+      foreach (var candidate in ExistingShortcuts)
       {
-        SetValidationState(
-          FsusShortcutValidationStatus.Duplicate,
-          "Shortcut conflicts with an existing assignment.");
-        return;
+        if (candidate.Equals(Value))
+        {
+          SetValidationState(
+            FsusShortcutValidationStatus.Duplicate,
+            "Shortcut conflicts with an existing assignment.");
+          return;
+        }
       }
     }
 

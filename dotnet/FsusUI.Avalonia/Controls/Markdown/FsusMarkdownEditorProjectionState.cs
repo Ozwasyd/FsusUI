@@ -11,7 +11,7 @@ namespace FsusUI.Avalonia.Controls;
 internal sealed class FsusMarkdownEditorProjectionState
 {
   private FsusMarkdownProjectionSnapshot? snapshot;
-  private IReadOnlyList<string> retainedNodeIds = [];
+  private IReadOnlyList<string>? retainedNodeIds;
   private FsusMarkdownProjectionMap? map;
   private string displayText = string.Empty;
 
@@ -19,7 +19,8 @@ internal sealed class FsusMarkdownEditorProjectionState
 
   public bool RequiresRefresh { get; private set; } = true;
 
-  public IReadOnlyList<string> RetainedNodeIds => retainedNodeIds;
+  public IReadOnlyList<string> RetainedNodeIds =>
+    retainedNodeIds ??= MaterializeRetainedNodeIds();
 
   public FsusMarkdownProjectionMap? Map => map;
 
@@ -58,7 +59,6 @@ internal sealed class FsusMarkdownEditorProjectionState
     var previous = GroupSpansByNode(snapshot?.Spans);
     var next = GroupSpansByNode(candidate.Spans);
     var retainedList = new List<string>(next.Count);
-    var retainedSet = new HashSet<string>(StringComparer.Ordinal);
     var rebuiltList = new List<string>(next.Count);
     foreach (var entry in next)
     {
@@ -66,7 +66,6 @@ internal sealed class FsusMarkdownEditorProjectionState
         SpanListsEqual(existing, entry.Value))
       {
         retainedList.Add(entry.Key);
-        retainedSet.Add(entry.Key);
       }
       else
       {
@@ -151,13 +150,13 @@ internal sealed class FsusMarkdownEditorProjectionState
       positionMap.TryGetSingleStageBounds(out var minFrom, out var maxTo, out var totalDelta) &&
       beforeSource.Length + totalDelta == source.Length;
 
-    var retainedCandidates = new List<FsusMarkdownProjectionSpan>(snapshot.Spans.Count);
-    var originalCounts = new Dictionary<string, int>(snapshot.Spans.Count, StringComparer.Ordinal);
-    var candidateCounts = new Dictionary<string, int>(snapshot.Spans.Count, StringComparer.Ordinal);
-    for (var i = 0; i < snapshot.Spans.Count; i += 1)
+    var spans = snapshot.Spans;
+    var spanCount = spans.Count;
+    var retainedCandidates = new List<FsusMarkdownProjectionSpan>(spanCount);
+    HashSet<string>? droppedNodeIds = null;
+    for (var i = 0; i < spanCount; i += 1)
     {
-      var span = snapshot.Spans[i];
-      originalCounts[span.NodeId] = originalCounts.GetValueOrDefault(span.NodeId) + 1;
+      var span = spans[i];
       if (hasSingleBounds)
       {
         var rStart = span.SourceRange.Start;
@@ -165,7 +164,6 @@ internal sealed class FsusMarkdownEditorProjectionState
         if (rEnd < minFrom && rEnd <= beforeSource.Length && rEnd <= source.Length)
         {
           retainedCandidates.Add(span);
-          candidateCounts[span.NodeId] = candidateCounts.GetValueOrDefault(span.NodeId) + 1;
           continue;
         }
         if (rStart > maxTo && rEnd <= beforeSource.Length && rEnd + totalDelta <= source.Length)
@@ -173,13 +171,13 @@ internal sealed class FsusMarkdownEditorProjectionState
           retainedCandidates.Add(totalDelta == 0
             ? span
             : span with { SourceRange = new(rStart + totalDelta, rEnd + totalDelta) });
-          candidateCounts[span.NodeId] = candidateCounts.GetValueOrDefault(span.NodeId) + 1;
           continue;
         }
       }
       var mapped = positionMap.MapRange(span.SourceRange);
       if (mapped.Range is null || mapped.Deleted || mapped.PartiallyDeleted)
       {
+        (droppedNodeIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(span.NodeId);
         continue;
       }
       var oldLength = span.SourceRange.End - span.SourceRange.Start;
@@ -190,28 +188,38 @@ internal sealed class FsusMarkdownEditorProjectionState
         !beforeSource.AsSpan(span.SourceRange.Start, oldLength)
           .SequenceEqual(source.AsSpan(mapped.Range.Start, newLength)))
       {
+        (droppedNodeIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(span.NodeId);
         continue;
       }
       retainedCandidates.Add(span with { SourceRange = mapped.Range });
-      candidateCounts[span.NodeId] = candidateCounts.GetValueOrDefault(span.NodeId) + 1;
     }
-    var retainedNodeIdSet = new HashSet<string>(candidateCounts.Count, StringComparer.Ordinal);
-    foreach (var entry in candidateCounts)
+
+    FsusMarkdownProjectionSpan[] retained;
+    if (droppedNodeIds is null)
     {
-      if (entry.Value == originalCounts[entry.Key])
+      retained = retainedCandidates.ToArray();
+    }
+    else
+    {
+      var keepCount = 0;
+      for (var i = 0; i < retainedCandidates.Count; i += 1)
       {
-        retainedNodeIdSet.Add(entry.Key);
+        if (!droppedNodeIds.Contains(retainedCandidates[i].NodeId))
+        {
+          keepCount += 1;
+        }
+      }
+      retained = keepCount == 0 ? [] : new FsusMarkdownProjectionSpan[keepCount];
+      var writeIdx = 0;
+      for (var i = 0; i < retainedCandidates.Count; i += 1)
+      {
+        var candidateSpan = retainedCandidates[i];
+        if (!droppedNodeIds.Contains(candidateSpan.NodeId))
+        {
+          retained[writeIdx++] = candidateSpan;
+        }
       }
     }
-    var retainedList = new List<FsusMarkdownProjectionSpan>(retainedCandidates.Count);
-    for (var i = 0; i < retainedCandidates.Count; i += 1)
-    {
-      if (retainedNodeIdSet.Contains(retainedCandidates[i].NodeId))
-      {
-        retainedList.Add(retainedCandidates[i]);
-      }
-    }
-    var retained = retainedList.ToArray();
 
     snapshot = new(
       snapshot.DocumentIdentity,
@@ -219,11 +227,29 @@ internal sealed class FsusMarkdownEditorProjectionState
       source,
       retained,
       snapshot.FeatureRevision);
-    var retainedIdsArr = new string[retainedNodeIdSet.Count];
-    retainedNodeIdSet.CopyTo(retainedIdsArr);
-    retainedNodeIds = retainedIdsArr;
+    retainedNodeIds = null;
     RequiresRefresh = true;
     RebuildPresentation();
+  }
+
+  private IReadOnlyList<string> MaterializeRetainedNodeIds()
+  {
+    var spans = snapshot?.Spans;
+    if (spans is null || spans.Count == 0)
+    {
+      return [];
+    }
+    var seen = new HashSet<string>(spans.Count, StringComparer.Ordinal);
+    var ids = new List<string>(spans.Count);
+    for (var i = 0; i < spans.Count; i += 1)
+    {
+      var nodeId = spans[i].NodeId;
+      if (seen.Add(nodeId))
+      {
+        ids.Add(nodeId);
+      }
+    }
+    return ids.ToArray();
   }
 
   public void Reset()
@@ -310,13 +336,24 @@ internal sealed class FsusMarkdownEditorProjectionState
     new(false, revision, [], [], [], reason);
 }
 
-internal sealed record FsusMarkdownViewportDiagnostics(
-  bool IsVirtualized,
-  int TotalLogicalLines,
-  int RealizedLogicalLines,
-  int RealizedVisualLines,
-  int RealizedCharacterCount,
-  int RetainedLayoutCount,
-  double EstimatedExtentHeight,
-  int FullIndexBuildCount,
-  int IncrementalIndexUpdateCount);
+internal sealed class FsusMarkdownViewportDiagnostics(
+  bool isVirtualized,
+  int totalLogicalLines,
+  int realizedLogicalLines,
+  int realizedVisualLines,
+  int realizedCharacterCount,
+  int retainedLayoutCount,
+  double estimatedExtentHeight,
+  int fullIndexBuildCount,
+  int incrementalIndexUpdateCount)
+{
+  public bool IsVirtualized { get; } = isVirtualized;
+  public int TotalLogicalLines { get; } = totalLogicalLines;
+  public int RealizedLogicalLines { get; } = realizedLogicalLines;
+  public int RealizedVisualLines { get; } = realizedVisualLines;
+  public int RealizedCharacterCount { get; } = realizedCharacterCount;
+  public int RetainedLayoutCount { get; } = retainedLayoutCount;
+  public double EstimatedExtentHeight { get; } = estimatedExtentHeight;
+  public int FullIndexBuildCount { get; } = fullIndexBuildCount;
+  public int IncrementalIndexUpdateCount { get; } = incrementalIndexUpdateCount;
+}

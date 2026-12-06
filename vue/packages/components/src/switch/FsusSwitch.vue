@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject } from 'vue'
 import { useFsusSize, type FsusSize } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import { FsusIconLoading } from '@fsusui/icons'
 import { FSUS_FORM_ITEM_KEY } from '../form/context'
 
 defineOptions({ name: 'FsusSwitch' })
@@ -62,7 +62,7 @@ const toggle = async () => {
     <span v-if="inactiveText && !model" class="fsus-switch__text">{{ inactiveText }}</span>
     <span class="fsus-switch__track">
       <span class="fsus-switch__thumb">
-        <FsusIcon v-if="loading" name="loading" spin :size="12" />
+        <FsusIconLoading v-if="loading" spin :size="12" />
       </span>
     </span>
     <span v-if="activeText && model" class="fsus-switch__text">{{ activeText }}</span>

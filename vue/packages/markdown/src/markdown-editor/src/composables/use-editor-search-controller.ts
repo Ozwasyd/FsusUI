@@ -108,21 +108,33 @@ export function useEditorSearchController(
     )
   }
 
-  const runSearch = () => {
-    if (!searchQuery.value) {
+  let lastSearchSignature = ''
+
+  const runSearch = (force = true) => {
+    const query = searchQuery.value
+    if (!query) {
+      lastSearchSignature = ''
       searchMatches.value = []
       searchCurrentIndex.value = null
       updateSearchState()
       return
     }
+    const source = getSource()
+    const revision = getRevision()
+    const mode = searchMode.value
+    const signature = `${revision}\0${mode}\0${query}\0${source.length}`
+    if (!force && signature === lastSearchSignature && searchTask.value !== null) {
+      return
+    }
+    lastSearchSignature = signature
     const session = executeMarkdownSearchSession({
       documentEpoch: documentIdentity.epoch,
       documentId: documentIdentity.id,
-      mode: searchMode.value,
+      mode,
       previousTask: searchTask.value ?? undefined,
-      queryText: searchQuery.value,
-      revision: getRevision(),
-      source: getSource(),
+      queryText: query,
+      revision,
+      source,
     })
     searchTask.value = session.task
     searchMatches.value = session.execution.matches
@@ -292,7 +304,7 @@ export function useEditorSearchController(
   }
 
   watch([editorValue, editorRevision, currentMode], () => {
-    if (searchUiState.value.open && searchQuery.value) runSearch()
+    if (searchUiState.value.open && searchQuery.value) runSearch(false)
   })
 
   return {

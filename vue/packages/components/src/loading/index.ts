@@ -1,6 +1,6 @@
 import { defineComponent, h, render, type Directive } from 'vue'
 import { isClient } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import { FsusIconLoading } from '@fsusui/icons'
 
 export interface FsusLoadingOptions {
   target?: HTMLElement
@@ -27,7 +27,7 @@ export const FsusLoading = defineComponent({
               'data-fullscreen': props.fullscreen ? '' : undefined,
             },
             [
-              h(FsusIcon, { name: 'loading', spin: true, size: 22 }),
+              h(FsusIconLoading, { spin: true, size: 22 }),
               props.text ? h('span', { class: 'fsus-loading__text' }, props.text) : null,
             ],
           )

@@ -215,8 +215,12 @@ int markdown_syntax_collect(const char* source_ptr, int source_len) {
   const auto& nodes = g_last_nodes;
   const std::size_t n = nodes.size();
 
-  // Flat CSR children list
-  std::vector<std::uint32_t> child_counts(n, 0);
+  // Flat CSR children list (reusable scratch buffers)
+  static thread_local std::vector<std::uint32_t> child_counts;
+  static thread_local std::vector<std::uint32_t> child_offsets;
+  static thread_local std::vector<std::uint32_t> child_write;
+  static thread_local std::vector<std::uint32_t> child_flat;
+  child_counts.assign(n, 0);
   std::uint32_t total_children = 0;
   for (std::size_t index = 0; index < n; ++index) {
     const std::size_t parent = nodes[index].parent_index;
@@ -225,12 +229,13 @@ int markdown_syntax_collect(const char* source_ptr, int source_len) {
       ++total_children;
     }
   }
-  std::vector<std::uint32_t> child_offsets(n + 1, 0);
+  child_offsets.resize(n + 1);
+  child_offsets[0] = 0;
   for (std::size_t i = 0; i < n; ++i) {
     child_offsets[i + 1] = child_offsets[i] + child_counts[i];
   }
-  std::vector<std::uint32_t> child_write = child_offsets;
-  std::vector<std::uint32_t> child_flat(total_children);
+  child_write.assign(child_offsets.begin(), child_offsets.end());
+  child_flat.resize(total_children);
   for (std::size_t index = 0; index < n; ++index) {
     const std::size_t parent = nodes[index].parent_index;
     if (parent < n) {

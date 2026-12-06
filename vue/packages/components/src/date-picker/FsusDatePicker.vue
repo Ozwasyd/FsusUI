@@ -10,8 +10,6 @@ import {
   getMonthGrid,
   getMonthNames,
   getWeekdayNames,
-  isBetweenDays,
-  isSameDay,
   parseDateByFormat,
   setTime,
   startOfWeek,
@@ -19,9 +17,24 @@ import {
   useFsusLocale,
   type FsusSize,
 } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import {
+  FsusIconArrowLeft,
+  FsusIconArrowRight,
+  FsusIconCalendar,
+  FsusIconCircleClose,
+  FsusIconDoubleLeft,
+  FsusIconDoubleRight,
+} from '@fsusui/icons'
 import FsusPopover from '../popover/FsusPopover.vue'
 import FsusButton from '../button/FsusButton.vue'
+import {
+  DELTA_KEY_MAP,
+  HOUR_LABELS,
+  HOURS_LIST,
+  SIXTY_LABELS,
+  SIXTY_LIST,
+  toDayKey,
+} from './picker-constants'
 
 defineOptions({ name: 'FsusDatePicker' })
 
@@ -171,16 +184,30 @@ const cells = computed(() =>
 const dayCellsWithDisabled = computed(() => {
   const fn = props.disabledDate
   const list = cells.value
-  if (!fn) return list.map((cell) => ({ ...cell, disabled: false }))
-  return list.map((cell) => ({ ...cell, disabled: Boolean(fn(cell.date)) }))
+  const out = new Array(list.length)
+  for (let i = 0; i < list.length; i += 1) {
+    const cell = list[i]!
+    out[i] = {
+      ...cell,
+      dayKey: toDayKey(cell.date),
+      disabled: fn ? Boolean(fn(cell.date)) : false,
+    }
+  }
+  return out
 })
 const weekRows = computed(() => {
-  const rows: Array<{ weekNumber: number; days: typeof dayCellsWithDisabled.value }> = []
+  const rows: Array<{
+    weekNumber: number
+    weekStartKey: number
+    days: typeof dayCellsWithDisabled.value
+  }> = []
   const list = dayCellsWithDisabled.value
   for (let i = 0; i < list.length; i += 7) {
     const slice = list.slice(i, i + 7)
+    const firstDate = slice[0]!.date
     rows.push({
-      weekNumber: getISOWeekNumber(slice[3]?.date ?? slice[0]!.date),
+      weekNumber: getISOWeekNumber(slice[3]?.date ?? firstDate),
+      weekStartKey: toDayKey(startOfWeek(firstDate, props.weekStart)),
       days: slice,
     })
   }
@@ -456,7 +483,7 @@ const onKeydown = (e: KeyboardEvent) => {
     return
   }
   if (activeView.value === 'day' && !isEditing.value) {
-    const delta = deltaKeyMap[e.key]
+    const delta = DELTA_KEY_MAP[e.key]
     if (delta !== undefined) {
       e.preventDefault()
       const nextFocused = addDays(focusedDate.value, delta)
@@ -493,18 +520,23 @@ const setTimePart = (part: 'h' | 'm' | 's', value: number) => {
   }
 }
 
-const hoursList = Array.from({ length: 24 }, (_, i) => i)
-const sixtyList = Array.from({ length: 60 }, (_, i) => i)
-const pad2 = (n: number) => (n < 10 ? `0${n}` : String(n))
-const hourLabels = hoursList.map(pad2)
-const sixtyLabels = sixtyList.map(pad2)
+const hoursList = HOURS_LIST
+const sixtyList = SIXTY_LIST
+const hourLabels = HOUR_LABELS
+const sixtyLabels = SIXTY_LABELS
 
-const deltaKeyMap: Record<string, number> = {
-  ArrowLeft: -1,
-  ArrowRight: 1,
-  ArrowUp: -7,
-  ArrowDown: 7,
-}
+const focusedDayKey = computed(() => toDayKey(focusedDate.value))
+const selectedStartKey = computed(() => toDayKey(selectedRange.value[0]))
+const selectedEndKey = computed(() => toDayKey(selectedRange.value[1]))
+const selectedRangeBounds = computed<[number, number]>(() => {
+  const a = selectedStartKey.value
+  const b = selectedEndKey.value
+  if (a < 0 || b < 0) return [-1, -1]
+  return a <= b ? [a, b] : [b, a]
+})
+const isRangeDayMode = computed(
+  () => props.mode === 'daterange' || props.mode === 'datetimerange',
+)
 
 const isMonthSelected = (monthIndex: number): boolean => {
   const year = cursor.value.getFullYear()
@@ -525,17 +557,11 @@ const isMonthInRange = (monthIndex: number): boolean => {
   return target >= (lo <= hi ? lo : hi) && target <= (lo <= hi ? hi : lo)
 }
 
-const selectedWeekStart = computed(() =>
+const selectedWeekStartKey = computed(() =>
   props.mode === 'week' && selectedRange.value[0]
-    ? startOfWeek(selectedRange.value[0], props.weekStart)
-    : null,
+    ? toDayKey(startOfWeek(selectedRange.value[0], props.weekStart))
+    : -1,
 )
-
-const isWeekSelected = (date: Date): boolean => {
-  const selStart = selectedWeekStart.value
-  if (!selStart) return false
-  return isSameDay(startOfWeek(date, props.weekStart), selStart)
-}
 
 const panelWidth = computed(() => {
   let w = 296
@@ -558,7 +584,7 @@ const panelWidth = computed(() => {
         :data-disabled="disabled ? '' : undefined"
         @keydown="onKeydown"
       >
-        <FsusIcon name="calendar" :size="14" class="fsus-date-picker__prefix" />
+        <FsusIconCalendar :size="14" class="fsus-date-picker__prefix" />
         <div class="fsus-select__selection">
           <input
             v-if="editable"
@@ -583,7 +609,7 @@ const panelWidth = computed(() => {
           :aria-label="t('common.clear')"
           @click="clear"
         >
-          <FsusIcon name="circle-close" :size="14" />
+          <FsusIconCircleClose :size="14" />
         </button>
       </div>
     </template>
@@ -615,7 +641,7 @@ const panelWidth = computed(() => {
               :aria-label="t('datePicker.prevYear')"
               @click="cursor = addYears(cursor, activeView === 'year' ? -10 : -1)"
             >
-              <FsusIcon name="d-arrow-left" :size="12" />
+              <FsusIconDoubleLeft :size="12" />
             </button>
             <button
               v-if="activeView === 'day'"
@@ -624,7 +650,7 @@ const panelWidth = computed(() => {
               :aria-label="t('datePicker.prevMonth')"
               @click="navigatePrev"
             >
-              <FsusIcon name="arrow-left" :size="12" />
+              <FsusIconArrowLeft :size="12" />
             </button>
           </div>
 
@@ -658,7 +684,7 @@ const panelWidth = computed(() => {
               :aria-label="t('datePicker.nextMonth')"
               @click="navigateNext"
             >
-              <FsusIcon name="arrow-right" :size="12" />
+              <FsusIconArrowRight :size="12" />
             </button>
             <button
               type="button"
@@ -666,7 +692,7 @@ const panelWidth = computed(() => {
               :aria-label="t('datePicker.nextYear')"
               @click="cursor = addYears(cursor, activeView === 'year' ? 10 : 1)"
             >
-              <FsusIcon name="d-arrow-right" :size="12" />
+              <FsusIconDoubleRight :size="12" />
             </button>
           </div>
         </header>
@@ -713,7 +739,11 @@ const panelWidth = computed(() => {
               v-for="wRow in weekRows"
               :key="wRow.days[0]!.key"
               class="fsus-date-panel__week-row"
-              :data-selected="isWeekSelected(wRow.days[0]!.date) ? '' : undefined"
+              :data-selected="
+                selectedWeekStartKey !== -1 && wRow.weekStartKey === selectedWeekStartKey
+                  ? ''
+                  : undefined
+              "
             >
               <span class="fsus-date-panel__week-num">{{ wRow.weekNumber }}</span>
               <button
@@ -746,15 +776,17 @@ const panelWidth = computed(() => {
               :disabled="cell.disabled"
               :data-outside="!cell.isCurrentMonth ? '' : undefined"
               :data-today="cell.isToday ? '' : undefined"
-              :data-focused="isSameDay(cell.date, focusedDate) ? '' : undefined"
+              :data-focused="cell.dayKey === focusedDayKey ? '' : undefined"
               :data-selected="
-                isSameDay(cell.date, selectedRange[0]) || isSameDay(cell.date, selectedRange[1])
+                cell.dayKey === selectedStartKey || cell.dayKey === selectedEndKey
                   ? ''
                   : undefined
               "
               :data-in-range="
-                (mode === 'daterange' || mode === 'datetimerange') &&
-                isBetweenDays(cell.date, selectedRange[0], selectedRange[1])
+                isRangeDayMode &&
+                selectedRangeBounds[0] !== -1 &&
+                cell.dayKey >= selectedRangeBounds[0] &&
+                cell.dayKey <= selectedRangeBounds[1]
                   ? ''
                   : undefined
               "

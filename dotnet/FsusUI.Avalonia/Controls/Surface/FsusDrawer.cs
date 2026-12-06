@@ -41,21 +41,33 @@ public class FsusDrawer : FsusModalSurface
     }
   }
 
+  private static readonly string[] DrawerPlacementClasses =
+  [
+    "fsus-drawer-left",
+    "fsus-drawer-right",
+    "fsus-drawer-top",
+    "fsus-drawer-bottom",
+  ];
+
   protected override void SyncState()
   {
     base.SyncState();
-    foreach (var className in new[]
+    var activePlacement = Placement switch
     {
-      "fsus-drawer-left",
-      "fsus-drawer-right",
-      "fsus-drawer-top",
-      "fsus-drawer-bottom",
-    })
+      FsusDrawerPlacement.Left => DrawerPlacementClasses[0],
+      FsusDrawerPlacement.Top => DrawerPlacementClasses[2],
+      FsusDrawerPlacement.Bottom => DrawerPlacementClasses[3],
+      _ => DrawerPlacementClasses[1],
+    };
+    for (var i = 0; i < DrawerPlacementClasses.Length; i += 1)
     {
-      FsusComponentClasses.Ensure(this, className, false);
+      if (!ReferenceEquals(DrawerPlacementClasses[i], activePlacement))
+      {
+        FsusComponentClasses.Ensure(this, DrawerPlacementClasses[i], false);
+      }
     }
 
-    FsusComponentClasses.Ensure(this, $"fsus-drawer-{PlacementName(Placement)}", true);
+    FsusComponentClasses.Ensure(this, activePlacement, true);
     AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Window);
     AutomationProperties.SetClassNameOverride(this, "Drawer");
   }

@@ -222,13 +222,21 @@ public static class FsusMarkdownEditorBlockInput
   private static int LineBoundsContentStart(int indentLength, int parsedEnd, string line) =>
     Math.Min(Math.Max(indentLength, parsedEnd), line.Length);
 
-  private sealed record ListMarker(
-    string Indent,
-    string Prefix,
-    int ContentStart,
-    bool Ordered,
-    int Number,
-    char Closer);
+  private sealed class ListMarker(
+    string indent,
+    string prefix,
+    int contentStart,
+    bool ordered,
+    int number,
+    char closer)
+  {
+    public string Indent { get; } = indent;
+    public string Prefix { get; } = prefix;
+    public int ContentStart { get; } = contentStart;
+    public bool Ordered { get; } = ordered;
+    public int Number { get; } = number;
+    public char Closer { get; } = closer;
+  }
 
   private static ListMarker? ListMarkerOf(string line, string kind)
   {

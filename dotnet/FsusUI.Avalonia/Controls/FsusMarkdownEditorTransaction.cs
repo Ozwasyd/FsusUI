@@ -950,14 +950,23 @@ public sealed class FsusMarkdownEditorTransactionStore
   private static bool IsValidOrigin(string value) =>
     value is "input" or "command" or "paste" or "drop" or "programmatic" or "external";
 
-  internal sealed record AppliedChanges(
+  internal sealed class AppliedChanges(
     string Value,
     FsusMarkdownEditorChange[] Inverse,
-    bool Changed);
+    bool Changed)
+  {
+    public string Value { get; } = Value;
+    public FsusMarkdownEditorChange[] Inverse { get; } = Inverse;
+    public bool Changed { get; } = Changed;
+  }
 
-  private sealed record HistoryStep(
-    IReadOnlyList<FsusMarkdownEditorChange> Changes,
-    IReadOnlyList<FsusMarkdownEditorChange> Inverse);
+  private sealed class HistoryStep(
+    IReadOnlyList<FsusMarkdownEditorChange> changes,
+    IReadOnlyList<FsusMarkdownEditorChange> inverse)
+  {
+    public IReadOnlyList<FsusMarkdownEditorChange> Changes { get; } = changes;
+    public IReadOnlyList<FsusMarkdownEditorChange> Inverse { get; } = inverse;
+  }
 
   private sealed class HistoryEntry(
     string beforeValue,

@@ -1,6 +1,12 @@
-import { defineComponent, h, reactive, render, type VNode } from 'vue'
+import { defineComponent, h, reactive, render, type Component, type VNode } from 'vue'
 import { isClient, type FsusTone } from '@fsusui/core'
-import { FsusIcon, type FsusIconName } from '@fsusui/icons'
+import {
+  FsusIconCircleCheckFilled,
+  FsusIconCircleCloseFilled,
+  FsusIconClose,
+  FsusIconInfoFilled,
+  FsusIconWarningFilled,
+} from '@fsusui/icons'
 
 export type FsusNotificationPosition = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left'
 
@@ -29,7 +35,13 @@ interface NotificationRecord {
   timer?: ReturnType<typeof setTimeout>
 }
 
-const items = reactive<NotificationRecord[]>([])
+let itemsRef: NotificationRecord[] | null = null
+const getItems = (): NotificationRecord[] => {
+  if (!itemsRef) {
+    itemsRef = reactive<NotificationRecord[]>([])
+  }
+  return itemsRef
+}
 let seed = 0
 let hostEl: HTMLElement | null = null
 const positions: FsusNotificationPosition[] = [
@@ -39,18 +51,19 @@ const positions: FsusNotificationPosition[] = [
   'bottom-left',
 ]
 
-const toneIcon: Record<FsusTone, FsusIconName> = {
-  neutral: 'info-filled',
-  info: 'info-filled',
-  success: 'circle-check-filled',
-  warning: 'warning-filled',
-  danger: 'circle-close-filled',
+const toneIcon: Record<FsusTone, Component> = {
+  neutral: FsusIconInfoFilled,
+  info: FsusIconInfoFilled,
+  success: FsusIconCircleCheckFilled,
+  warning: FsusIconWarningFilled,
+  danger: FsusIconCircleCloseFilled,
 }
 
 const remove = (id: number) => {
-  const idx = items.findIndex((n) => n.id === id)
+  if (!itemsRef) return
+  const idx = itemsRef.findIndex((n) => n.id === id)
   if (idx === -1) return
-  const [removed] = items.splice(idx, 1)
+  const [removed] = itemsRef.splice(idx, 1)
   if (removed?.timer) clearTimeout(removed.timer)
   removed?.onClose?.()
 }
@@ -58,6 +71,7 @@ const remove = (id: number) => {
 const NotificationHost = defineComponent({
   name: 'FsusNotificationHost',
   setup() {
+    const items = getItems()
     return () => {
       const buckets: Record<FsusNotificationPosition, NotificationRecord[]> = {
         'top-right': [],
@@ -80,7 +94,7 @@ const NotificationHost = defineComponent({
             { key: pos, class: 'fsus-notification-stack', 'data-position': pos },
             group.map((n) =>
               h('article', { key: n.id, class: 'fsus-notification', role: 'alert', 'data-tone': n.tone }, [
-                h(FsusIcon, { name: toneIcon[n.tone], class: 'fsus-notification__icon' }),
+                h(toneIcon[n.tone], { class: 'fsus-notification__icon' }),
                 h('div', { class: 'fsus-notification__body' }, [
                   h('div', { class: 'fsus-notification__title' }, n.title),
                   n.message ? h('div', { class: 'fsus-notification__message' }, [n.message]) : null,
@@ -94,7 +108,7 @@ const NotificationHost = defineComponent({
                         'aria-label': 'Close notification',
                         onClick: () => remove(n.id),
                       },
-                      [h(FsusIcon, { name: 'close', size: 14 })],
+                      [h(FsusIconClose, { size: 14 })],
                     )
                   : null,
               ]),
@@ -131,7 +145,7 @@ const show = (options: FsusNotificationOptions): FsusNotificationHandle => {
   if (duration > 0) {
     rec.timer = setTimeout(() => remove(id), duration)
   }
-  items.push(rec)
+  getItems().push(rec)
   ensureHost()
   return { close: () => remove(id) }
 }
@@ -141,15 +155,15 @@ const createTone =
   (options: Omit<FsusNotificationOptions, 'tone'>): FsusNotificationHandle =>
     show({ ...options, tone })
 
-export const FsusNotification = Object.assign(show, {
-  info: createTone('info'),
-  success: createTone('success'),
-  warning: createTone('warning'),
-  danger: createTone('danger'),
+export const FsusNotification = /*#__PURE__*/ Object.assign(show, {
+  info: /*#__PURE__*/ createTone('info'),
+  success: /*#__PURE__*/ createTone('success'),
+  warning: /*#__PURE__*/ createTone('warning'),
+  danger: /*#__PURE__*/ createTone('danger'),
   closeAll: () => {
-    if (items.length === 0) return
-    const snapshot = items.slice()
-    items.length = 0
+    if (!itemsRef || itemsRef.length === 0) return
+    const snapshot = itemsRef.slice()
+    itemsRef.length = 0
     for (let i = 0; i < snapshot.length; i += 1) {
       const n = snapshot[i]!
       if (n.timer) clearTimeout(n.timer)

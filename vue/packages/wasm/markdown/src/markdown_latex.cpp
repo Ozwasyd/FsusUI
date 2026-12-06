@@ -230,13 +230,29 @@ struct ast_node final {
   std::string_view text;
 };
 
+struct latex_frame final {
+  std::uint32_t id;
+  std::uint8_t close_tag; // 0 = visit node, else emit close tag
+};
+
+thread_local std::vector<ast_node> g_latex_nodes_scratch;
+thread_local std::vector<latex_frame> g_latex_stack_scratch;
+
 class parser final {
 public:
   explicit parser(std::string_view source, std::string& out)
     : tokenizer_(source),
       current_(tokenizer_.next()),
-      out_(out) {
-    nodes_.reserve(source.size() / 2 + 16);
+      out_(out),
+      nodes_(g_latex_nodes_scratch) {
+    nodes_.clear();
+    if (nodes_.capacity() > 4096 && source.size() < 512) {
+      nodes_.shrink_to_fit();
+    }
+    const std::size_t needed = source.size() / 2 + 16;
+    if (nodes_.capacity() < needed) {
+      nodes_.reserve(needed);
+    }
     // Index 0 is sentinel null node.
     nodes_.push_back({});
   }
@@ -462,18 +478,16 @@ private:
     return 0;
   }
 
-  struct frame final {
-    std::uint32_t id;
-    std::uint8_t close_tag; // 0 = visit node, else emit close tag
-  };
-
   void serialize_iterative(std::uint32_t root) {
-    std::vector<frame> stack;
-    stack.reserve(64);
+    auto& stack = g_latex_stack_scratch;
+    stack.clear();
+    if (stack.capacity() < 64) {
+      stack.reserve(64);
+    }
     stack.push_back({ root, 0 });
 
     while (!stack.empty()) {
-      const frame f = stack.back();
+      const latex_frame f = stack.back();
       stack.pop_back();
 
       if (f.close_tag != 0) {
@@ -586,7 +600,7 @@ private:
   tokenizer tokenizer_;
   token current_;
   std::string& out_;
-  std::vector<ast_node> nodes_;
+  std::vector<ast_node>& nodes_;
   bool ok_{ true };
 };
 

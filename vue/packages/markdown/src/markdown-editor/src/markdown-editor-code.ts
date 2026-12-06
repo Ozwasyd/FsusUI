@@ -2,9 +2,11 @@ import {
   MARKDOWN_CODE_LANGUAGES,
   resolveMarkdownCodeLanguageAvailability,
   type MarkdownDocumentIdentity,
+  type MarkdownStableProjection,
 } from '@fsusui/wasm/markdown-runtime'
 import type { MarkdownEditorMode } from './markdown-editor-live-contract'
 import { resolveMarkdownBlockInputIntent } from './markdown-editor-input-intent'
+import { resolveMarkdownEditorProjection } from './markdown-editor-syntax'
 import {
   createMarkdownTechnicalFeatureRequest,
   resolveMarkdownTechnicalAtomic,
@@ -63,7 +65,11 @@ export type MarkdownCodeMutationKind =
   | 'independent-keydown'
   | 'code-execution'
 
-const languageList = (): readonly string[] => Object.freeze([...MARKDOWN_CODE_LANGUAGES])
+const FROZEN_MARKDOWN_CODE_LANGUAGES: readonly string[] = Object.freeze([
+  ...MARKDOWN_CODE_LANGUAGES,
+])
+
+const languageList = (): readonly string[] => FROZEN_MARKDOWN_CODE_LANGUAGES
 
 const selectionOf = (
   start: number,
@@ -155,6 +161,7 @@ export const applyMarkdownCodeLanguageChange = (input: {
   readonly expectedRevision?: number
   readonly language: string
   readonly nodeId?: string
+  readonly projection?: MarkdownStableProjection
   readonly revision?: number
   readonly selection?: MarkdownEditorSelection
   readonly source: string
@@ -171,6 +178,7 @@ export const applyMarkdownCodeLanguageChange = (input: {
     documentIdentity: identity,
     kind: 'code',
     nodeId: input.nodeId,
+    projection: input.projection,
     revision: input.revision,
     selection: input.selection,
     source: input.source,
@@ -241,6 +249,7 @@ export const resolveMarkdownCodeInput = (input: {
   readonly documentIdentity?: MarkdownDocumentIdentity
   readonly key: MarkdownCodeInputKey
   readonly mode?: MarkdownEditorMode
+  readonly projection?: MarkdownStableProjection
   readonly revision?: number
   readonly selection: MarkdownEditorSelection
   readonly source: string
@@ -260,6 +269,7 @@ export const resolveMarkdownCodeInput = (input: {
         documentIdentity: input.documentIdentity,
         kind: 'code',
         mode: input.mode,
+        projection: input.projection,
         revision: input.revision,
         selection: input.selection,
         source: input.source,
@@ -286,6 +296,7 @@ export const resolveMarkdownCodeInput = (input: {
     composing: input.composing,
     documentIdentity: input.documentIdentity,
     key,
+    projection: input.projection,
     selection: input.selection,
     source: input.source,
   })
@@ -299,6 +310,7 @@ export const resolveMarkdownCodeInput = (input: {
 export const resolveMarkdownCodeCopy = (input: {
   readonly copyKind: 'source' | 'visible'
   readonly documentIdentity?: MarkdownDocumentIdentity
+  readonly projection?: MarkdownStableProjection
   readonly revision?: number
   readonly selection: MarkdownEditorSelection
   readonly source: string
@@ -307,6 +319,7 @@ export const resolveMarkdownCodeCopy = (input: {
     action: input.copyKind === 'visible' ? 'copy-visible' : 'copy-source',
     documentIdentity: input.documentIdentity,
     kind: 'code',
+    projection: input.projection,
     revision: input.revision,
     selection: input.selection,
     source: input.source,
@@ -317,6 +330,7 @@ export const resolveMarkdownCodeSession = (input: {
   readonly language?: string
   readonly mode?: MarkdownEditorMode
   readonly nodeId?: string
+  readonly projection?: MarkdownStableProjection
   readonly revision?: number
   readonly selection?: MarkdownEditorSelection
   readonly source: string
@@ -329,10 +343,16 @@ export const resolveMarkdownCodeSession = (input: {
   readonly request: MarkdownTechnicalFeatureRequest | null
 } => {
   const identity = input.documentIdentity ?? { epoch: 0, id: 'technical' }
+  const projection = resolveMarkdownEditorProjection(
+    input.source,
+    identity,
+    input.projection,
+  )
   const node = resolveMarkdownTechnicalNode({
     documentIdentity: identity,
     kind: 'code',
     nodeId: input.nodeId,
+    projection,
     revision: input.revision,
     selection: input.selection,
     source: input.source,
@@ -347,6 +367,7 @@ export const resolveMarkdownCodeSession = (input: {
       kind: 'code',
       mode: input.mode,
       nodeId: node?.nodeId,
+      projection,
       revision: input.revision,
       selection: input.selection ?? selectionOf(node?.rawRange.start ?? 0),
       source: input.source,
@@ -357,6 +378,7 @@ export const resolveMarkdownCodeSession = (input: {
           documentIdentity: input.documentIdentity,
           kind: 'code',
           nodeId: node?.nodeId,
+          projection,
           source: input.source,
         }),
     language,
@@ -370,6 +392,7 @@ export const resolveMarkdownCodeSession = (input: {
       kind: 'code',
       mode: input.mode,
       nodeId: node?.nodeId,
+      projection,
       revision: input.revision,
       source: input.source,
     }),

@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, ref, unref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, shallowRef, unref, watch } from 'vue'
 import {
   arrow as floatingArrow,
   autoUpdate,
@@ -38,7 +38,7 @@ export const useFloating = (
   const strategy = ref<Strategy>(unref(options.strategy) ?? 'fixed')
   const arrowX = ref<number | undefined>()
   const arrowY = ref<number | undefined>()
-  const floatingStyle = ref<Record<string, string>>({
+  const floatingStyle = shallowRef<Record<string, string>>({
     position: strategy.value,
     top: '0px',
     left: '0px',
@@ -155,7 +155,7 @@ export const useFloating = (
         stop()
       }
     },
-    { flush: 'post', immediate: true },
+    { flush: 'post', immediate: unref(options.open) !== false },
   )
 
   onBeforeUnmount(stop)
@@ -227,8 +227,12 @@ export const useClickOutside = (
     },
   }
   let mounted = false
+  let subscribed = false
   const sync = () => {
-    if (mounted && unref(enabled)) {
+    const shouldSubscribe = mounted && Boolean(unref(enabled))
+    if (shouldSubscribe === subscribed) return
+    subscribed = shouldSubscribe
+    if (shouldSubscribe) {
       clickOutsideSubscribers.add(subscriber)
     } else {
       clickOutsideSubscribers.delete(subscriber)
@@ -242,8 +246,11 @@ export const useClickOutside = (
   watch(() => Boolean(unref(enabled)), sync)
   onBeforeUnmount(() => {
     mounted = false
-    clickOutsideSubscribers.delete(subscriber)
-    syncClickOutsideListener()
+    if (subscribed) {
+      subscribed = false
+      clickOutsideSubscribers.delete(subscriber)
+      syncClickOutsideListener()
+    }
   })
 }
 
@@ -287,13 +294,19 @@ export const useEscapeKeydown = (
 ) => {
   if (!isClient) return
   const entry: EscapeStackEntry = { handler }
+  let active = false
   const activate = () => {
-    const existing = escapeStack.indexOf(entry)
-    if (existing !== -1) escapeStack.splice(existing, 1)
+    if (active) {
+      const existing = escapeStack.indexOf(entry)
+      if (existing !== -1) escapeStack.splice(existing, 1)
+    }
+    active = true
     escapeStack.push(entry)
     syncEscapeDocumentListener()
   }
   const deactivate = () => {
+    if (!active) return
+    active = false
     const idx = escapeStack.indexOf(entry)
     if (idx !== -1) {
       escapeStack.splice(idx, 1)
@@ -306,7 +319,7 @@ export const useEscapeKeydown = (
       if (isEnabled) activate()
       else deactivate()
     },
-    { immediate: true },
+    { immediate: Boolean(unref(enabled)) },
   )
   onBeforeUnmount(deactivate)
 }
@@ -340,7 +353,9 @@ export const useScrollLock = (locked: MaybeRef<boolean>) => {
       document.body.style.paddingRight = savedBodyPaddingRight
     }
   }
-  watch(() => unref(locked), (val) => (val ? lock() : unlock()), { immediate: true })
+  watch(() => unref(locked), (val) => (val ? lock() : unlock()), {
+    immediate: Boolean(unref(locked)),
+  })
   onBeforeUnmount(unlock)
   return { lock, unlock }
 }
@@ -395,8 +410,11 @@ export const useFocusTrap = (
   }
 
   const entry: FocusTrapEntry = { container, onKeydown }
+  let inStack = false
 
   const removeFromStack = () => {
+    if (!inStack) return
+    inStack = false
     const idx = focusTrapStack.indexOf(entry)
     if (idx !== -1) {
       focusTrapStack.splice(idx, 1)
@@ -410,8 +428,11 @@ export const useFocusTrap = (
       if (!isClient) return
       if (isActive) {
         previousFocused = document.activeElement as HTMLElement | null
-        const idx = focusTrapStack.indexOf(entry)
-        if (idx !== -1) focusTrapStack.splice(idx, 1)
+        if (inStack) {
+          const idx = focusTrapStack.indexOf(entry)
+          if (idx !== -1) focusTrapStack.splice(idx, 1)
+        }
+        inStack = true
         focusTrapStack.push(entry)
         syncFocusTrapListener()
         queueMicrotask(() => {
@@ -429,7 +450,7 @@ export const useFocusTrap = (
         previousFocused = null
       }
     },
-    { immediate: true },
+    { immediate: Boolean(unref(active)) },
   )
 
   onBeforeUnmount(() => {

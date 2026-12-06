@@ -4,6 +4,7 @@ import {
   createMarkdownEditorProjection,
   type MarkdownStableProjection,
 } from '@fsusui/wasm/markdown-runtime'
+import { findNarrowestMarkdownSyntaxNodeAtOffset } from '../markdown-editor-syntax'
 import {
   decomposeMarkdownImageNode,
   planMarkdownImageAltEdit,
@@ -66,24 +67,37 @@ export const useEditorMediaProperties = (options: {
   const activeImage = computed(() => {
     void options.selectionTick.value
     if (options.currentMode.value === 'preview') return null
-    const selection = options.getSelection()
     const source = options.editorValue.value
+    if (!source.includes('![')) return null
+    const selection = options.getSelection()
     const projection =
       options.editorProjection?.value ?? createMarkdownEditorProjection(source)
     const nodes = projection.nodes
     let imageNode: (typeof nodes)[number] | undefined
-    let bestSpan = Infinity
-    for (let i = 0; i < nodes.length; i += 1) {
-      const node = nodes[i]!
-      if (
-        node.kind === 'image' &&
-        selection.start >= node.rawRange.start &&
-        selection.end <= node.rawRange.end
-      ) {
-        const span = node.rawRange.end - node.rawRange.start
-        if (span < bestSpan) {
-          bestSpan = span
-          imageNode = node
+    if (options.editorProjection?.value) {
+      imageNode =
+        findNarrowestMarkdownSyntaxNodeAtOffset(
+          options.editorProjection.value.nodes,
+          selection.start,
+          (node) =>
+            node.kind === 'image' &&
+            selection.start >= node.rawRange.start &&
+            selection.end <= node.rawRange.end,
+        ) ?? undefined
+    } else {
+      let bestSpan = Infinity
+      for (let i = 0; i < nodes.length; i += 1) {
+        const node = nodes[i]!
+        if (
+          node.kind === 'image' &&
+          selection.start >= node.rawRange.start &&
+          selection.end <= node.rawRange.end
+        ) {
+          const span = node.rawRange.end - node.rawRange.start
+          if (span < bestSpan) {
+            bestSpan = span
+            imageNode = node
+          }
         }
       }
     }

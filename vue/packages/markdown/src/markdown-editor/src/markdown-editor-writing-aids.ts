@@ -124,6 +124,51 @@ export interface MarkdownEditorFocusInput {
   readonly currentEpoch?: number
 }
 
+type FocusProjectionNode = NonNullable<
+  NonNullable<MarkdownEditorFocusInput['projection']>['nodes']
+>[number]
+
+const focusRootNodesCache = new WeakMap<
+  readonly FocusProjectionNode[],
+  { readonly nodes: readonly FocusProjectionNode[]; readonly sorted: boolean }
+>()
+
+const getFocusRootNodes = (
+  rawList: readonly FocusProjectionNode[],
+): { readonly nodes: readonly FocusProjectionNode[]; readonly sorted: boolean } => {
+  const cached = focusRootNodesCache.get(rawList)
+  if (cached) return cached
+  const out: FocusProjectionNode[] = []
+  let sorted = true
+  let prevStart = -1
+  for (let i = 0; i < rawList.length; i += 1) {
+    const node = rawList[i]!
+    if (node.parentRawRange == null) {
+      if (node.rawRange.start < prevStart) sorted = false
+      prevStart = node.rawRange.start
+      out.push(node)
+    }
+  }
+  const entry = { nodes: out, sorted }
+  focusRootNodesCache.set(rawList, entry)
+  return entry
+}
+
+const DISABLED_FOCUS_STATE: MarkdownEditorFocusState = Object.freeze({
+  enabled: false,
+  activeBlockId: null,
+  activeBlockIds: Object.freeze([]),
+  activeRange: null,
+  exemptNodeIds: Object.freeze([]),
+  blocks: Object.freeze([]),
+  presentation: Object.freeze({
+    dimmedOpacity: 1.0,
+    blur: false as const,
+    hidden: false as const,
+    mask: false as const,
+  }),
+})
+
 export const resolveFocusState = (
   input: MarkdownEditorFocusInput,
 ): MarkdownEditorFocusState => {
@@ -147,28 +192,14 @@ export const resolveFocusState = (
     !isEditableMode ||
     !isSameDoc
   ) {
-    return Object.freeze({
-      enabled: false,
-      activeBlockId: null,
-      activeBlockIds: Object.freeze([]),
-      activeRange: null,
-      exemptNodeIds: Object.freeze([]),
-      blocks: Object.freeze([]),
-      presentation: Object.freeze({
-        dimmedOpacity: 1.0,
-        blur: false as const,
-        hidden: false as const,
-        mask: false as const,
-      }),
-    })
+    return DISABLED_FOCUS_STATE
   }
 
-  const rawNodes = (input.projection?.nodes ?? []).filter(
-    (node) => node.parentRawRange == null,
-  )
-  const nodes =
-    rawNodes.length > 0
-      ? rawNodes
+  const rawList = input.projection?.nodes
+  const cachedRoots = rawList ? getFocusRootNodes(rawList) : null
+  const nodes: readonly FocusProjectionNode[] =
+    cachedRoots && cachedRoots.nodes.length > 0
+      ? cachedRoots.nodes
       : [
           {
             id: 'block:0',
@@ -176,6 +207,7 @@ export const resolveFocusState = (
             rawRange: { start: 0, end: input.source.length },
           },
         ]
+  const nodesSorted = cachedRoots ? cachedRoots.sorted : true
 
   const sel = input.selection ?? {
     start: input.caret ?? 0,
@@ -188,17 +220,46 @@ export const resolveFocusState = (
   const activeBlockIds: string[] = []
   let activeRange: MarkdownEditorFocusRange | null = null
 
+  const upperBoundStart = (target: number) => {
+    let lo = 0
+    let hi = nodes.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (nodes[mid]!.rawRange.start <= target) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+
   if (isCollapsed) {
-    let found = nodes.find(
-      (n) => n.rawRange.start <= selStart && selStart <= n.rawRange.end,
-    )
-    if (!found && nodes.length > 0) {
-      if (selStart >= nodes[nodes.length - 1]!.rawRange.end) {
-        found = nodes[nodes.length - 1]
-      } else {
-        found = nodes.reduce((prev, curr) =>
-          curr.rawRange.start <= selStart ? curr : prev,
-        )
+    let found: FocusProjectionNode | undefined
+    if (nodesSorted && nodes.length > 0) {
+      const idx = upperBoundStart(selStart) - 1
+      if (idx >= 0) {
+        const candidate = nodes[idx]!
+        if (candidate.rawRange.start <= selStart && selStart <= candidate.rawRange.end) {
+          found = candidate
+        }
+      }
+      if (!found) {
+        if (selStart >= nodes[nodes.length - 1]!.rawRange.end) {
+          found = nodes[nodes.length - 1]
+        } else {
+          found = idx >= 0 ? nodes[idx] : nodes[0]
+        }
+      }
+    } else {
+      found = nodes.find(
+        (n) => n.rawRange.start <= selStart && selStart <= n.rawRange.end,
+      )
+      if (!found && nodes.length > 0) {
+        if (selStart >= nodes[nodes.length - 1]!.rawRange.end) {
+          found = nodes[nodes.length - 1]
+        } else {
+          found = nodes.reduce((prev, curr) =>
+            curr.rawRange.start <= selStart ? curr : prev,
+          )
+        }
       }
     }
     if (found) {
@@ -209,16 +270,38 @@ export const resolveFocusState = (
       })
     }
   } else {
-    const intersecting = nodes.filter(
-      (n) => n.rawRange.end > selStart && n.rawRange.start < selEnd,
-    )
-    if (intersecting.length > 0) {
-      for (const b of intersecting) {
-        activeBlockIds.push(b.id)
+    let minStart = Infinity
+    let maxEnd = -Infinity
+    if (nodesSorted && nodes.length > 0) {
+      const upper = upperBoundStart(selEnd)
+      let firstHit = upper
+      for (let i = upper - 1; i >= 0; i -= 1) {
+        const n = nodes[i]!
+        if (n.rawRange.end <= selStart) break
+        if (n.rawRange.start < selEnd) firstHit = i
       }
+      for (let i = firstHit; i < upper; i += 1) {
+        const n = nodes[i]!
+        if (n.rawRange.end > selStart && n.rawRange.start < selEnd) {
+          activeBlockIds.push(n.id)
+          if (n.rawRange.start < minStart) minStart = n.rawRange.start
+          if (n.rawRange.end > maxEnd) maxEnd = n.rawRange.end
+        }
+      }
+    } else {
+      for (let i = 0; i < nodes.length; i += 1) {
+        const n = nodes[i]!
+        if (n.rawRange.end > selStart && n.rawRange.start < selEnd) {
+          activeBlockIds.push(n.id)
+          if (n.rawRange.start < minStart) minStart = n.rawRange.start
+          if (n.rawRange.end > maxEnd) maxEnd = n.rawRange.end
+        }
+      }
+    }
+    if (activeBlockIds.length > 0) {
       activeRange = Object.freeze({
-        start: Math.min(...intersecting.map((n) => n.rawRange.start)),
-        end: Math.max(...intersecting.map((n) => n.rawRange.end)),
+        start: minStart,
+        end: maxEnd,
       })
     }
   }
@@ -353,9 +436,18 @@ export const createMarkdownFocusSegments = (
   }
 
   const segments: MarkdownEditorFocusSegment[] = []
-  const ordered = [...state.blocks].sort(
-    (left, right) => left.sourceRange[0] - right.sourceRange[0],
-  )
+  let blocksSorted = true
+  for (let i = 1; i < state.blocks.length; i += 1) {
+    if (state.blocks[i]!.sourceRange[0] < state.blocks[i - 1]!.sourceRange[0]) {
+      blocksSorted = false
+      break
+    }
+  }
+  const ordered = blocksSorted
+    ? state.blocks
+    : [...state.blocks].sort(
+        (left, right) => left.sourceRange[0] - right.sourceRange[0],
+      )
   let offset = 0
   for (const block of ordered) {
     const start = Math.max(

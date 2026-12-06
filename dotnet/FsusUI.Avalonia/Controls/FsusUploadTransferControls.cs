@@ -543,6 +543,7 @@ public class FsusTransfer : ContentControl
   {
     base.OnAttachedToVisualTree(e);
     isViewAttached = true;
+    selectionSubscriptionsDirty = true;
     SyncState();
   }
 
@@ -559,46 +560,70 @@ public class FsusTransfer : ContentControl
 
   private void OnSelectedItemDisabledChanged(object? sender, EventArgs e) => SyncState();
 
+  private readonly HashSet<FsusTransferItem> desiredSelectionsScratch = [];
+  private readonly List<FsusTransferItem> removedSelectionsScratch = [];
+  private bool selectionSubscriptionsDirty = true;
+
   private void SyncSelectedItemSubscriptions()
   {
-    if (!isViewAttached) return;
-    var selectedItems = new HashSet<FsusTransferItem>();
-    for (var i = 0; i < Items.Count; i += 1)
+    if (!isViewAttached || !selectionSubscriptionsDirty) return;
+    selectionSubscriptionsDirty = false;
+    desiredSelectionsScratch.Clear();
+    if (selectedLeftValueSet.Count > 0 || selectedRightValueSet.Count > 0)
     {
-      var item = Items[i];
-      if (selectedLeftValueSet.Contains(item.Value) || selectedRightValueSet.Contains(item.Value))
+      var foundAll = true;
+      for (var i = 0; i < selectedLeftValues.Count; i += 1)
       {
-        selectedItems.Add(item);
+        var val = selectedLeftValues[i];
+        var item = val is null ? leftNullItem : leftByValue.TryGetValue(val, out var found) ? found : null;
+        if (item is not null) desiredSelectionsScratch.Add(item);
+        else foundAll = false;
+      }
+      for (var i = 0; i < selectedRightValues.Count; i += 1)
+      {
+        var val = selectedRightValues[i];
+        var item = val is null ? rightNullItem : rightByValue.TryGetValue(val, out var found) ? found : null;
+        if (item is not null) desiredSelectionsScratch.Add(item);
+        else foundAll = false;
+      }
+      if (!foundAll)
+      {
+        for (var i = 0; i < Items.Count; i += 1)
+        {
+          var item = Items[i];
+          if (selectedLeftValueSet.Contains(item.Value) || selectedRightValueSet.Contains(item.Value))
+          {
+            desiredSelectionsScratch.Add(item);
+          }
+        }
       }
     }
     if (observedSelections.Count > 0)
     {
-      List<FsusTransferItem>? toRemove = null;
+      removedSelectionsScratch.Clear();
       foreach (var item in observedSelections)
       {
-        if (!selectedItems.Contains(item))
+        if (!desiredSelectionsScratch.Contains(item))
         {
-          toRemove ??= [];
-          toRemove.Add(item);
+          removedSelectionsScratch.Add(item);
         }
       }
-      if (toRemove is not null)
+      for (var i = 0; i < removedSelectionsScratch.Count; i += 1)
       {
-        for (var i = 0; i < toRemove.Count; i += 1)
-        {
-          var item = toRemove[i];
-          item.DisabledChanged -= OnSelectedItemDisabledChanged;
-          observedSelections.Remove(item);
-        }
+        var item = removedSelectionsScratch[i];
+        item.DisabledChanged -= OnSelectedItemDisabledChanged;
+        observedSelections.Remove(item);
       }
+      removedSelectionsScratch.Clear();
     }
-    foreach (var item in selectedItems)
+    foreach (var item in desiredSelectionsScratch)
     {
       if (observedSelections.Add(item))
       {
         item.DisabledChanged += OnSelectedItemDisabledChanged;
       }
     }
+    desiredSelectionsScratch.Clear();
   }
 
   private void RefreshIfNeeded()
@@ -611,6 +636,7 @@ public class FsusTransfer : ContentControl
 
   private void RebuildFilteredLists()
   {
+    selectionSubscriptionsDirty = true;
     filteredLeftItems.Clear();
     filteredRightItems.Clear();
     leftByValue.Clear();
@@ -797,15 +823,19 @@ public class FsusTransfer : ContentControl
     return -1;
   }
 
-  private static void ToggleValue(List<object?> values, HashSet<object?> valueSet, object? value)
+  private void ToggleValue(List<object?> values, HashSet<object?> valueSet, object? value)
   {
+    selectionSubscriptionsDirty = true;
     if (!valueSet.Add(value))
     {
       valueSet.Remove(value);
-      var index = values.FindIndex((candidate) => ValuesEqual(candidate, value));
-      if (index >= 0)
+      for (var i = 0; i < values.Count; i += 1)
       {
-        values.RemoveAt(index);
+        if (ValuesEqual(values[i], value))
+        {
+          values.RemoveAt(i);
+          break;
+        }
       }
       return;
     }

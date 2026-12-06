@@ -9,6 +9,9 @@ import {
 
 export type FsusWorkerTaskLane = 'latency' | 'throughput' | 'background'
 
+const EMPTY_TRANSFER_LIST: readonly Transferable[] = /*#__PURE__*/ Object.freeze([])
+const EMPTY_TRANSFERRED_BUFFERS = /*#__PURE__*/ new Set<ArrayBuffer>()
+
 export type FsusWorkerExecutorEventType =
   | 'pool-idle-terminate'
   | 'protocol-error'
@@ -973,10 +976,14 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
     }
     if (runOptions.key) latestGenerations.set(runOptions.key, generation)
 
-    const transfer = runOptions.transfer ?? []
-    const transferredBuffers = new Set<ArrayBuffer>()
-    for (const item of transfer) {
-      if (item instanceof ArrayBuffer) transferredBuffers.add(item)
+    const transfer = runOptions.transfer ?? EMPTY_TRANSFER_LIST
+    let transferredBuffers: Set<ArrayBuffer> = EMPTY_TRANSFERRED_BUFFERS
+    if (transfer.length > 0) {
+      transferredBuffers = new Set<ArrayBuffer>()
+      for (let i = 0; i < transfer.length; i += 1) {
+        const item = transfer[i]
+        if (item instanceof ArrayBuffer) transferredBuffers.add(item)
+      }
     }
     const cloneBytes =
       runOptions.cloneBytes ??

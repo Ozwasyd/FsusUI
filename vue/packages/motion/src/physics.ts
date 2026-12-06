@@ -541,6 +541,20 @@ export type FsusInteractiveMotionKind =
   | 'spinner'
   | 'touch'
 
+const ZERO_INTERACTIVE_METRICS: FsusInteractiveMotionMetrics = Object.freeze({
+  blurPx: 0,
+  edgeSizePx: 0,
+  glowSizePx: 0,
+  offsetPx: 0,
+  offsetX: 0,
+  offsetY: 0,
+  scale: 1,
+  settleMs: 1,
+  strength: 0,
+  thumbSpreadPx: 0,
+  trailOpacity: 0,
+})
+
 export const resolveFsusInteractiveMotion = (input: {
   axis?: 'x' | 'y' | 'both'
   deltaX?: number
@@ -550,24 +564,18 @@ export const resolveFsusInteractiveMotion = (input: {
   kind?: FsusInteractiveMotionKind
   runtime?: Partial<FsusMotionRuntime>
 }): FsusInteractiveMotionMetrics => {
-  const rt = { ...defaultRuntime, ...input.runtime }
   const dx = input.deltaX ?? 0
   const dy = input.deltaY ?? 0
+  if (dx === 0 && dy === 0) {
+    return ZERO_INTERACTIVE_METRICS
+  }
+  const rt = input.runtime ? { ...defaultRuntime, ...input.runtime } : defaultRuntime
+  if (!rt.enabled) {
+    return ZERO_INTERACTIVE_METRICS
+  }
   const distance = Math.hypot(dx, dy)
-  if (!rt.enabled || distance <= 0) {
-    return {
-      blurPx: 0,
-      edgeSizePx: 0,
-      glowSizePx: 0,
-      offsetPx: 0,
-      offsetX: 0,
-      offsetY: 0,
-      scale: 1,
-      settleMs: 1,
-      strength: 0,
-      thumbSpreadPx: 0,
-      trailOpacity: 0,
-    }
+  if (distance <= 0) {
+    return ZERO_INTERACTIVE_METRICS
   }
   const safeElapsed = clamp(input.elapsedMs ?? 16, 8, 120)
   const strength = clamp(
@@ -608,4 +616,4 @@ export const applyFsusInteractiveMotionVars = (
 }
 
 export const resetFsusInteractiveMotionVars = (el: HTMLElement | null | undefined) =>
-  applyFsusInteractiveMotionVars(el, resolveFsusInteractiveMotion({ deltaX: 0, deltaY: 0 }))
+  applyFsusInteractiveMotionVars(el, ZERO_INTERACTIVE_METRICS)

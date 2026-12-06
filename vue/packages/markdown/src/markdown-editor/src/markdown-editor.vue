@@ -793,6 +793,7 @@ import {
   type MarkdownEditorTransaction,
 } from './markdown-editor-transaction'
 import { resolveMarkdownEditorStatus } from './markdown-editor-status'
+import { forEachMarkdownSyntaxNodeCoveringOffset } from './markdown-editor-syntax'
 import { resolveMarkdownLanguageToolCapability } from './markdown-editor-language-tools'
 import {
   bindMarkdownWebLanguageTools,
@@ -1003,12 +1004,15 @@ const focusSegments = computed(() =>
 
 let previousEditorProjection: MarkdownStableProjection | undefined
 let previousEditorProjectionSource = ''
+let pendingProjectionChange: MarkdownEditorMetricsChange | undefined
 const editorProjection = computed(() => {
   const source = editorValue.value
   try {
     const change = previousEditorProjection
-      ? deriveMarkdownEditorChange(previousEditorProjectionSource, source)
+      ? (pendingProjectionChange ??
+        deriveMarkdownEditorChange(previousEditorProjectionSource, source))
       : undefined
+    pendingProjectionChange = undefined
     const projection = stabilizeMarkdownEditorProjection(
       createMarkdownEditorProjection(source),
       documentIdentity,
@@ -1019,6 +1023,7 @@ const editorProjection = computed(() => {
     previousEditorProjectionSource = source
     return projection
   } catch {
+    pendingProjectionChange = undefined
     return undefined
   }
 })
@@ -1083,9 +1088,13 @@ const refreshWritingAidsDocument = () => {
   const selection = kernel.selection
   const caret =
     selection.direction === 'backward' ? selection.start : selection.end
-  const currentBlock = projection?.nodes.find(
-    (node) => node.rawRange.start <= caret && caret <= node.rawRange.end,
-  )
+  let currentBlock: MarkdownStableProjection['nodes'][number] | undefined
+  if (projection) {
+    forEachMarkdownSyntaxNodeCoveringOffset(projection.nodes, caret, (node) => {
+      currentBlock = node
+      return true
+    })
+  }
   writingAidsController.updateDocument({
     currentBlock,
     caretAnchor: currentBlock
@@ -1156,6 +1165,10 @@ const languageToolsConfig = () => ({
   nativeWritingTools: props.nativeWritingTools,
   spellcheck: props.spellcheck,
 })
+const languageToolsConfigKeyOf = (
+  config: ReturnType<typeof languageToolsConfig>,
+) =>
+  `${config.lang ?? ''}\0${String(config.nativeWritingTools ?? '')}\0${String(config.spellcheck ?? '')}`
 
 const nativeMachine = createMarkdownEditorNativeEventMachine({
   documentIdentity,
@@ -1170,15 +1183,15 @@ const syncLanguageToolsState = () => {
   const controller = languageToolsController
   if (!controller) return null
   const config = languageToolsConfig()
-  const configKey = `${config.lang ?? ''}\0${String(config.nativeWritingTools ?? '')}\0${String(config.spellcheck ?? '')}`
+  const configKey = languageToolsConfigKeyOf(config)
   if (
     languageToolsRevision !== kernel.revision ||
     languageToolsSource !== kernel.value ||
     languageToolsConfigKey !== configKey
   ) {
     controller.updateState({
-      anchorMap: editorAnchorMap.value,
       config,
+      getAnchorMap: () => editorAnchorMap.value,
       projection: editorProjection.value,
       projectionRevision: kernel.revision,
       revision: kernel.revision,
@@ -1188,7 +1201,6 @@ const syncLanguageToolsState = () => {
     languageToolsSource = kernel.value
     languageToolsConfigKey = configKey
   }
-  controller.switchMode(currentMode.value)
   return controller.updateContext({
     disabled: inputDisabled.value,
     isComposing: nativeMachine.composing,
@@ -1321,6 +1333,7 @@ const {
 } = useEditorLiveViewport({
   currentMode,
   documentIdentity,
+  editorAnchorMap,
   editorProjection,
   editorValue,
   focusLayerRef,
@@ -1352,6 +1365,7 @@ const dispatchEditorOperation = (operation: MarkdownEditorKernelOperation) => {
   const { result } = outcome
   if (outcome.valueChanged) {
     pendingMetricsChange = outcome.metricsChange
+    pendingProjectionChange = outcome.metricsChange
     previousEditorProjection = editorProjection.value
     previousEditorProjectionSource = outcome.previousValue
   }
@@ -1361,7 +1375,7 @@ const dispatchEditorOperation = (operation: MarkdownEditorKernelOperation) => {
   contextualRevisionBridge.notify?.(result.revision)
   emit('transaction', outcome.event)
 
-  if (outcome.valueChanged) {
+  if (outcome.valueChanged && attachmentJobs.value.length > 0) {
     for (const job of attachmentJobs.value) {
       if (job.itemId === outcome.ownedAttachmentItemId || job.phase === 'deleted') {
         continue
@@ -1632,6 +1646,7 @@ const applyLiveSelectionMotion = (
   } = {},
 ) => {
   const plan = resolveMarkdownLiveSelectionMotion({
+    anchorMap: editorAnchorMap.value,
     composing: isComposing.value,
     documentIdentity,
     dragOffset: extras.dragOffset,
@@ -1866,6 +1881,7 @@ const {
   pasteAsMarkdownGate,
   props,
   restoreTextareaSelection,
+  selectionToolbarEnabled: computed(() => surfaceOptions.value.selectionToolbar),
   textareaRef,
 })
 
@@ -2043,6 +2059,8 @@ const {
   dispatchTransaction,
   documentIdentity,
   editingBlocked,
+  editorAnchorMap,
+  editorProjection,
   editorValue,
   emitSave,
   emitSubmit,
@@ -2082,6 +2100,7 @@ const { revealHeading, revealSourceRange } = useEditorOutlineReveal({
   applyTypewriterScroll,
   currentMode,
   documentIdentity,
+  editorAnchorMap,
   editorProjection,
   getRevision: () => kernel.revision,
   getSource: () => kernel.value,
@@ -2359,10 +2378,11 @@ watch(
 onMounted(() => {
   const textarea = textareaRef.value
   if (textarea) {
+    const config = languageToolsConfig()
     languageToolsController = bindMarkdownWebLanguageTools(textarea, {
-      anchorMap: editorAnchorMap.value,
-      config: languageToolsConfig(),
+      config,
       documentIdentity,
+      getAnchorMap: () => editorAnchorMap.value,
       mode: currentMode.value,
       projection: editorProjection.value,
       projectionRevision: kernel.revision,
@@ -2371,7 +2391,7 @@ onMounted(() => {
     })
     languageToolsRevision = kernel.revision
     languageToolsSource = kernel.value
-    languageToolsConfigKey = JSON.stringify(languageToolsConfig())
+    languageToolsConfigKey = languageToolsConfigKeyOf(config)
     syncLanguageToolsState()
   }
   mountViewportListeners()

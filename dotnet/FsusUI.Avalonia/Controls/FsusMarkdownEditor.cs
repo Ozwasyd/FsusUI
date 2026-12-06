@@ -100,10 +100,10 @@ public partial class FsusMarkdownEditor : TemplatedControl
     new(new FsusMarkdownDocumentIdentity("doc", 0));
   private readonly Dictionary<FsusMarkdownDocumentIdentity, FsusMarkdownEditorHistorySnapshot> archivedHistories = new();
   private readonly List<FsusMarkdownDocumentIdentity> archivedHistoryOrder = [];
-  private FsusMarkdownSourceCoordinateMap sourceCoordinates =
-    FsusMarkdownSourceCoordinateMap.Create(string.Empty);
-  private FsusMarkdownProjectionMap sourceProjectionMap =
-    new(string.Empty, []);
+  private FsusMarkdownSourceCoordinateMap? cachedSourceCoordinates;
+  private string? cachedSourceCoordinatesValue;
+  private FsusMarkdownProjectionMap? cachedSourceProjectionMap;
+  private string? cachedSourceProjectionMapValue;
   private readonly FsusMarkdownEditorProjectionState projection = new();
   private ContentPresenter? contentPresenter;
   private ScrollViewer? scrollViewer;
@@ -112,23 +112,35 @@ public partial class FsusMarkdownEditor : TemplatedControl
   private FsusMarkdownEditorProjectionView? projectionView;
   private bool synchronizingDocument;
   private bool synchronizingInput;
+  private bool selfHandlersAttached;
   private double lastAppliedContentFloor = double.NaN;
-  private readonly record struct ProjectionRequestKey(
-    string IdentityId,
-    int IdentityEpoch,
-    int Revision,
-    long FeatureRevision,
-    string Value)
+  private double lastObservedScrollOffsetY = double.NaN;
+  private double lastObservedViewportHeight = double.NaN;
+  private double lastObservedBoundsHeight = double.NaN;
+  private bool lastObservedVirtualized;
+  private readonly struct ProjectionRequestKey(
+    string identityId,
+    int identityEpoch,
+    int revision,
+    long featureRevision,
+    string value)
   {
-    public bool Equals(ProjectionRequestKey other) =>
-      IdentityEpoch == other.IdentityEpoch &&
-      Revision == other.Revision &&
-      FeatureRevision == other.FeatureRevision &&
-      string.Equals(IdentityId, other.IdentityId, StringComparison.Ordinal) &&
-      (ReferenceEquals(Value, other.Value) || string.Equals(Value, other.Value, StringComparison.Ordinal));
+    private readonly string identityId = identityId;
+    private readonly int identityEpoch = identityEpoch;
+    private readonly int revision = revision;
+    private readonly long featureRevision = featureRevision;
+    private readonly string value = value;
 
-    public override int GetHashCode() =>
-      HashCode.Combine(IdentityId, IdentityEpoch, Revision, FeatureRevision);
+    public static bool operator ==(ProjectionRequestKey a, ProjectionRequestKey b) =>
+      a.identityEpoch == b.identityEpoch &&
+      a.revision == b.revision &&
+      a.featureRevision == b.featureRevision &&
+      string.Equals(a.identityId, b.identityId, StringComparison.Ordinal) &&
+      (ReferenceEquals(a.value, b.value) || string.Equals(a.value, b.value, StringComparison.Ordinal));
+
+    public static bool operator !=(ProjectionRequestKey a, ProjectionRequestKey b) => !(a == b);
+    public override bool Equals(object? obj) => obj is ProjectionRequestKey other && this == other;
+    public override int GetHashCode() => HashCode.Combine(identityId, identityEpoch, revision, featureRevision);
   }
 
   private ProjectionRequestKey? lastProjectionRequestKey;
@@ -138,11 +150,17 @@ public partial class FsusMarkdownEditor : TemplatedControl
   private FsusMarkdownEditorTextInputMethodClient? imeClient;
   private bool pendingCompositionEnd;
 
-  private sealed record FsusMarkdownPasteSnapshot(
-    string Source,
-    FsusMarkdownEditorSelection Selection,
-    int Revision,
-    FsusMarkdownDocumentIdentity DocumentIdentity);
+  private sealed class FsusMarkdownPasteSnapshot(
+    string source,
+    FsusMarkdownEditorSelection selection,
+    int revision,
+    FsusMarkdownDocumentIdentity documentIdentity)
+  {
+    public string Source { get; } = source;
+    public FsusMarkdownEditorSelection Selection { get; } = selection;
+    public int Revision { get; } = revision;
+    public FsusMarkdownDocumentIdentity DocumentIdentity { get; } = documentIdentity;
+  }
 
   public FsusMarkdownEditor()
   {
@@ -159,9 +177,43 @@ public partial class FsusMarkdownEditor : TemplatedControl
   protected override AutomationPeer OnCreateAutomationPeer() =>
     new MarkdownEditorAutomationPeer(this);
 
+  private FsusMarkdownSourceCoordinateMap sourceCoordinates => EnsureSourceCoordinates();
+
+  private FsusMarkdownProjectionMap sourceProjectionMap => EnsureSourceProjectionMap();
+
+  private FsusMarkdownSourceCoordinateMap EnsureSourceCoordinates()
+  {
+    var current = store.Value;
+    if (cachedSourceCoordinates is null || !ReferenceEquals(cachedSourceCoordinatesValue, current))
+    {
+      cachedSourceCoordinatesValue = current;
+      cachedSourceCoordinates = FsusMarkdownSourceCoordinateMap.Create(current);
+    }
+    return cachedSourceCoordinates;
+  }
+
+  private FsusMarkdownProjectionMap EnsureSourceProjectionMap()
+  {
+    var current = store.Value;
+    if (cachedSourceProjectionMap is null || !ReferenceEquals(cachedSourceProjectionMapValue, current))
+    {
+      cachedSourceProjectionMapValue = current;
+      cachedSourceProjectionMap = new(current, []);
+    }
+    return cachedSourceProjectionMap;
+  }
+
+  private void InvalidateSourceMaps()
+  {
+    cachedSourceCoordinates = null;
+    cachedSourceCoordinatesValue = null;
+    cachedSourceProjectionMap = null;
+    cachedSourceProjectionMapValue = null;
+  }
+
   public FsusMarkdownEditorTransactionStore TransactionStore => store;
 
-  public FsusMarkdownSourceCoordinateMap SourceCoordinateMap => sourceCoordinates;
+  public FsusMarkdownSourceCoordinateMap SourceCoordinateMap => EnsureSourceCoordinates();
 
   public FsusMarkdownProjectionMap? ProjectionMap => projection.Map;
 
@@ -289,8 +341,7 @@ public partial class FsusMarkdownEditor : TemplatedControl
     {
       var identity = DocumentIdentity ?? new FsusMarkdownDocumentIdentity("doc", 0);
       SwitchStore(identity);
-      sourceCoordinates = FsusMarkdownSourceCoordinateMap.Create(Document);
-      sourceProjectionMap = new(Document, []);
+      InvalidateSourceMaps();
       projection.Reset();
       lastProjectionRequestKey = null;
       ResetAdjacentState(preserveSearchQuery: false);
@@ -353,8 +404,7 @@ public partial class FsusMarkdownEditor : TemplatedControl
     if (!store.Identity.Equals(identity))
     {
       SwitchStore(identity);
-      sourceCoordinates = FsusMarkdownSourceCoordinateMap.Create(Document);
-      sourceProjectionMap = new(Document, []);
+      InvalidateSourceMaps();
     }
   }
 
@@ -430,8 +480,7 @@ public partial class FsusMarkdownEditor : TemplatedControl
     }
     if (result.Accepted && result.Value != previousValue)
     {
-      sourceCoordinates = FsusMarkdownSourceCoordinateMap.Create(result.Value);
-      sourceProjectionMap = new(result.Value, []);
+      InvalidateSourceMaps();
       if (transaction.Origin == "external" && transaction.ExternalUpdate == "reset")
       {
         projection.Reset();
@@ -518,15 +567,19 @@ public partial class FsusMarkdownEditor : TemplatedControl
     inputOwner.PointerPressed += OnInputPointerPressed;
     inputOwner.PointerMoved += OnInputPointerMoved;
     inputOwner.PointerReleased += OnInputPointerReleased;
-    this.AddHandler(
-      InputElement.GotFocusEvent,
-      OnSelfGotFocus,
-      RoutingStrategies.Bubble);
-    AddHandler(
-      TextInputMethodClientRequestedEvent,
-      OnInputMethodClientRequested,
-      RoutingStrategies.Bubble,
-      handledEventsToo: true);
+    if (!selfHandlersAttached)
+    {
+      selfHandlersAttached = true;
+      this.AddHandler(
+        InputElement.GotFocusEvent,
+        OnSelfGotFocus,
+        RoutingStrategies.Bubble);
+      AddHandler(
+        TextInputMethodClientRequestedEvent,
+        OnInputMethodClientRequested,
+        RoutingStrategies.Bubble,
+        handledEventsToo: true);
+    }
     inputOwner.AddHandler(
       InputElement.KeyDownEvent,
       OnInputPreviewKeyDown,
@@ -572,6 +625,12 @@ public partial class FsusMarkdownEditor : TemplatedControl
       scrollViewer.LayoutUpdated -= OnScrollLayoutUpdated;
       scrollViewer.ScrollChanged -= OnScrollChanged;
     }
+    if (selfHandlersAttached)
+    {
+      selfHandlersAttached = false;
+      this.RemoveHandler(InputElement.GotFocusEvent, OnSelfGotFocus);
+      RemoveHandler(TextInputMethodClientRequestedEvent, OnInputMethodClientRequested);
+    }
     if (inputOwner is not null)
     {
       inputOwner.TextChanged -= OnInputTextChanged;
@@ -581,6 +640,8 @@ public partial class FsusMarkdownEditor : TemplatedControl
       inputOwner.PointerMoved -= OnInputPointerMoved;
       inputOwner.PointerReleased -= OnInputPointerReleased;
       inputOwner.PointerWheelChanged -= OnInputPointerWheelChanged;
+      inputOwner.RemoveHandler(InputElement.KeyDownEvent, OnInputPreviewKeyDown);
+      inputOwner.RemoveHandler(InputElement.TextInputEvent, OnInputPreviewTextInput);
     }
     projectionView?.ReleaseRetainedState();
     if (contentPresenter is not null &&
@@ -694,14 +755,18 @@ public partial class FsusMarkdownEditor : TemplatedControl
         !nativeMachine.FreezeSmartInput)
       {
         lastProjectionRequestKey = requestKey;
-        ProjectionRequested?.Invoke(
-          this,
-          new(
-            store.Identity,
-            store.Revision,
-            store.Value,
-            ProjectionFeatureRevision,
-            sourceCoordinates));
+        var projectionHandler = ProjectionRequested;
+        if (projectionHandler is not null)
+        {
+          projectionHandler.Invoke(
+            this,
+            new(
+              store.Identity,
+              store.Revision,
+              store.Value,
+              ProjectionFeatureRevision,
+              EnsureSourceCoordinates()));
+        }
       }
     }
 
@@ -774,9 +839,23 @@ public partial class FsusMarkdownEditor : TemplatedControl
   private void OnScrollLayoutUpdated(object? sender, EventArgs args)
   {
     UpdateScrollContentFloor();
-    projectionView?.UpdateViewport(
-      scrollViewer?.Offset.Y ?? 0,
-      scrollViewer?.Viewport.Height ?? Bounds.Height);
+    var offsetY = scrollViewer?.Offset.Y ?? 0;
+    var viewportHeight = scrollViewer?.Viewport.Height ?? Bounds.Height;
+    var boundsHeight = Bounds.Height;
+    var isVirtualized = projectionView?.ViewportDiagnostics.IsVirtualized ?? false;
+    var viewportChanged = projectionView?.UpdateViewport(offsetY, viewportHeight) ?? false;
+    if (!viewportChanged &&
+      Math.Abs(lastObservedScrollOffsetY - offsetY) < 0.5 &&
+      Math.Abs(lastObservedViewportHeight - viewportHeight) < 0.5 &&
+      Math.Abs(lastObservedBoundsHeight - boundsHeight) < 0.5 &&
+      lastObservedVirtualized == isVirtualized)
+    {
+      return;
+    }
+    lastObservedScrollOffsetY = offsetY;
+    lastObservedViewportHeight = viewportHeight;
+    lastObservedBoundsHeight = boundsHeight;
+    lastObservedVirtualized = isVirtualized;
     UpdateInputOwnerViewport();
     InvalidateAutomationChildren();
   }

@@ -473,9 +473,19 @@ public class FsusCodeEditor : TemplatedControl
       return;
     }
     var insert = text ?? string.Empty;
-    var preview = composition.Value
-      .Remove(composition.Selection.Start, composition.Selection.End - composition.Selection.Start)
-      .Insert(composition.Selection.Start, insert);
+    var baseValue = composition.Value;
+    var selStart = composition.Selection.Start;
+    var selEnd = composition.Selection.End;
+    var suffixLength = baseValue.Length - selEnd;
+    var preview = string.Create(
+      selStart + insert.Length + suffixLength,
+      (baseValue, selStart, selEnd, insert, suffixLength),
+      static (dest, state) =>
+      {
+        state.baseValue.AsSpan(0, state.selStart).CopyTo(dest);
+        state.insert.AsSpan().CopyTo(dest.Slice(state.selStart));
+        state.baseValue.AsSpan(state.selEnd, state.suffixLength).CopyTo(dest.Slice(state.selStart + state.insert.Length));
+      });
     synchronizingText = true;
     try
     {
@@ -740,7 +750,13 @@ public class FsusCodeEditor : TemplatedControl
 
   private double CalculateGutterWidth()
   {
-    var digits = Math.Max(2, LineCount.ToString(CultureInfo.InvariantCulture).Length);
+    var lineCount = LineCount;
+    var digits = lineCount < 100 ? 2
+      : lineCount < 1000 ? 3
+      : lineCount < 10000 ? 4
+      : lineCount < 100000 ? 5
+      : lineCount < 1000000 ? 6
+      : (int)Math.Floor(Math.Log10(lineCount)) + 1;
     return Math.Ceiling(digits * FontSize * 0.65 + FontSize * 1.5);
   }
 
@@ -1043,34 +1059,89 @@ public class FsusCodeEditor : TemplatedControl
   private void RaiseSelectionChanged() =>
     SelectionChanged?.Invoke(this, new(Selection, CaretPosition));
 
+  private int lastAutoStateBits = -1;
+  private string? lastAutoName;
+  private int lastAutoCaretLine = -1;
+  private int lastAutoCaretColumn = -1;
+  private int lastAutoLineCount = -1;
+  private int lastAutoMatchCount = -1;
+  private TextBox? lastAutoInputOwner;
+
   private void SyncAutomation()
   {
+    var initialized = lastAutoStateBits >= 0;
     var name = FsusComponentClasses.ResolveName(AccessibleName, "Code editor");
     var caret = CaretPosition;
-    var status =
-      $"line {caret.Line.ToString(CultureInfo.InvariantCulture)}, " +
-      $"column {caret.Column.ToString(CultureInfo.InvariantCulture)}, " +
-      $"{LineCount.ToString(CultureInfo.InvariantCulture)} lines, " +
-      $"{matches.Count.ToString(CultureInfo.InvariantCulture)} matches";
-    AutomationProperties.SetName(this, name);
-    AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Edit);
-    AutomationProperties.SetItemStatus(this, status);
-    if (inputOwner is not null)
+    var lineCount = LineCount;
+    var matchCount = matches.Count;
+    var stateBits =
+      (WordWrap ? 1 : 0) |
+      (ShowLineNumbers ? 2 : 0) |
+      (IsReadOnly ? 4 : 0) |
+      (!IsEnabled ? 8 : 0) |
+      (IsVirtualized ? 16 : 0);
+    var nameChanged = !initialized || !string.Equals(lastAutoName, name, StringComparison.Ordinal);
+    var statusChanged = !initialized ||
+      lastAutoCaretLine != caret.Line ||
+      lastAutoCaretColumn != caret.Column ||
+      lastAutoLineCount != lineCount ||
+      lastAutoMatchCount != matchCount;
+    var ownerChanged = !ReferenceEquals(lastAutoInputOwner, inputOwner);
+
+    if (nameChanged)
+    {
+      lastAutoName = name;
+      AutomationProperties.SetName(this, name);
+    }
+    if (!initialized)
+    {
+      AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
+      AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Edit);
+    }
+    if (statusChanged || (inputOwner is not null && ownerChanged))
+    {
+      lastAutoCaretLine = caret.Line;
+      lastAutoCaretColumn = caret.Column;
+      lastAutoLineCount = lineCount;
+      lastAutoMatchCount = matchCount;
+      var status =
+        $"line {caret.Line.ToString(CultureInfo.InvariantCulture)}, " +
+        $"column {caret.Column.ToString(CultureInfo.InvariantCulture)}, " +
+        $"{LineCount.ToString(CultureInfo.InvariantCulture)} lines, " +
+        $"{matches.Count.ToString(CultureInfo.InvariantCulture)} matches";
+      if (statusChanged)
+      {
+        AutomationProperties.SetItemStatus(this, status);
+      }
+      if (inputOwner is not null)
+      {
+        AutomationProperties.SetItemStatus(inputOwner, status);
+      }
+    }
+    if (inputOwner is not null && (nameChanged || ownerChanged))
     {
       AutomationProperties.SetName(inputOwner, name);
-      AutomationProperties.SetItemStatus(inputOwner, status);
     }
-    FsusComponentClasses.Ensure(this, "fsus-wrap", WordWrap);
-    FsusComponentClasses.Ensure(this, "fsus-line-numbers", ShowLineNumbers);
-    FsusComponentClasses.Ensure(this, "fsus-readonly", IsReadOnly);
-    FsusComponentClasses.Ensure(this, "fsus-disabled", !IsEnabled);
-    FsusComponentClasses.Ensure(this, "fsus-virtualized", IsVirtualized);
+    lastAutoInputOwner = inputOwner;
+
+    if (lastAutoStateBits != stateBits)
+    {
+      lastAutoStateBits = stateBits;
+      FsusComponentClasses.Ensure(this, "fsus-wrap", WordWrap);
+      FsusComponentClasses.Ensure(this, "fsus-line-numbers", ShowLineNumbers);
+      FsusComponentClasses.Ensure(this, "fsus-readonly", IsReadOnly);
+      FsusComponentClasses.Ensure(this, "fsus-disabled", !IsEnabled);
+      FsusComponentClasses.Ensure(this, "fsus-virtualized", IsVirtualized);
+    }
   }
 
-  private sealed record CompositionState(
-    string Value,
-    FsusMarkdownEditorSelection Selection);
+  private sealed class CompositionState(
+    string value,
+    FsusMarkdownEditorSelection selection)
+  {
+    public string Value { get; } = value;
+    public FsusMarkdownEditorSelection Selection { get; } = selection;
+  }
 
   private sealed class RelayCommand(
     Action<object?> execute,

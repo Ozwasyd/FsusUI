@@ -15,8 +15,23 @@ import {
   type PropType,
   type VNode,
 } from 'vue'
-import { useFsusConfig, useFsusId, useFsusLocale, useRovingFocus } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import {
+  useFsusConfig,
+  useFsusId,
+  useFsusLocale,
+  useResizeObserver,
+  useRovingFocus,
+} from '@fsusui/core'
+import {
+  FsusIconArrowDown,
+  FsusIconArrowLeft,
+  FsusIconArrowRight,
+  FsusIconBack,
+  FsusIconCheck,
+  FsusIconClose,
+  FsusIconMore,
+  FsusIconPlus,
+} from '@fsusui/icons'
 import { resolveMotionScrollBehavior } from '@fsusui/motion'
 
 const flattenTopVNodes = (nodes: VNode[]): VNode[] => {
@@ -58,7 +73,6 @@ export const FsusMenu = defineComponent({
     const sliceIndex = ref(-1)
     const moreOpen = ref(false)
     let cachedItemWidths: number[] = []
-    let resizeObserver: ResizeObserver | null = null
 
     const { onKeydown } = useRovingFocus(
       menuRef,
@@ -112,26 +126,17 @@ export const FsusMenu = defineComponent({
       sliceIndex.value = fitCount
     }
 
-    const syncOverflowObserver = () => {
-      resizeObserver?.disconnect()
-      resizeObserver = null
-      if (props.mode === 'horizontal' && props.ellipsis && typeof ResizeObserver !== 'undefined' && menuRef.value) {
-        resizeObserver = new ResizeObserver(() => {
-          recalculateOverflow()
-        })
-        resizeObserver.observe(menuRef.value)
-      }
-    }
+    const observeTarget = computed(() =>
+      props.mode === 'horizontal' && props.ellipsis ? menuRef.value : null,
+    )
+    useResizeObserver(observeTarget, () => {
+      recalculateOverflow()
+    })
 
     onMounted(() => {
       if (props.mode === 'horizontal' && props.ellipsis) {
         void nextTick(recalculateOverflow)
       }
-      syncOverflowObserver()
-    })
-
-    onBeforeUnmount(() => {
-      resizeObserver?.disconnect()
     })
 
     watch(
@@ -139,7 +144,6 @@ export const FsusMenu = defineComponent({
       () => {
         cachedItemWidths = []
         sliceIndex.value = -1
-        syncOverflowObserver()
         if (props.mode === 'horizontal' && props.ellipsis) {
           void nextTick(recalculateOverflow)
         }
@@ -209,7 +213,7 @@ export const FsusMenu = defineComponent({
                       'aria-expanded': moreOpen.value ? 'true' : 'false',
                       onClick: () => (moreOpen.value = !moreOpen.value),
                     },
-                    [h(FsusIcon, { name: 'more', size: 16 })],
+                    [h(FsusIconMore, { size: 16 })],
                   ),
                   moreOpen.value
                     ? h('ul', { class: 'fsus-submenu__list fsus-menu__more-list', role: 'menu' }, overflowNodes)
@@ -291,7 +295,7 @@ export const FsusSubMenu = defineComponent({
           },
           [
             h('span', slots.title ? slots.title() : props.title),
-            h(FsusIcon, { name: open.value ? 'arrow-down' : 'arrow-right', size: 12 }),
+            h(open.value ? FsusIconArrowDown : FsusIconArrowRight, { size: 12 }),
           ],
         ),
         open.value ? h('ul', { class: 'fsus-submenu__list', role: 'menu' }, slots.default?.()) : null,
@@ -384,7 +388,6 @@ export const FsusTabs = defineComponent({
     const indicatorReady = ref(false)
     const indicatorAnimated = ref(false)
     const hasSwitched = ref(false)
-    let resizeObserver: ResizeObserver | null = null
     let indicatorFrame = 0
     const tabsBaseId = useFsusId('tabs')
     const paneKeySuffix = new Map<string, string>()
@@ -469,19 +472,16 @@ export const FsusTabs = defineComponent({
       updateScrollState()
     }
 
+    useResizeObserver(navScrollRef, syncNavLayout)
+    useResizeObserver(tabListRef, syncNavLayout)
+
     onMounted(() => {
       void nextTick(syncNavLayout)
-      if (typeof ResizeObserver !== 'undefined') {
-        resizeObserver = new ResizeObserver(syncNavLayout)
-        if (navScrollRef.value) resizeObserver.observe(navScrollRef.value)
-        if (tabListRef.value) resizeObserver.observe(tabListRef.value)
-      }
       if (typeof document !== 'undefined' && document.fonts?.ready) {
         void document.fonts.ready.then(syncNavLayout)
       }
     })
     onBeforeUnmount(() => {
-      resizeObserver?.disconnect()
       if (indicatorFrame && typeof window !== 'undefined') {
         window.cancelAnimationFrame(indicatorFrame)
       }
@@ -587,7 +587,7 @@ export const FsusTabs = defineComponent({
                   'aria-label': 'Scroll tabs left',
                   onClick: () => scrollNavBy(-160),
                 },
-                [h(FsusIcon, { name: 'arrow-left', size: 12 })],
+                [h(FsusIconArrowLeft, { size: 12 })],
               )
             : null,
           h(
@@ -595,7 +595,7 @@ export const FsusTabs = defineComponent({
             {
               ref: navScrollRef,
               class: 'fsus-tabs__nav-scroll',
-              onScroll: updateScrollState,
+              onScrollPassive: updateScrollState,
             },
             [
               h(
@@ -641,7 +641,7 @@ export const FsusTabs = defineComponent({
                                   onRemove(pane.name)
                                 },
                               },
-                              [h(FsusIcon, { name: 'close', size: 12 })],
+                              [h(FsusIconClose, { size: 12 })],
                             )
                           : null,
                       ],
@@ -673,7 +673,7 @@ export const FsusTabs = defineComponent({
                   'aria-label': 'Scroll tabs right',
                   onClick: () => scrollNavBy(160),
                 },
-                [h(FsusIcon, { name: 'arrow-right', size: 12 })],
+                [h(FsusIconArrowRight, { size: 12 })],
               )
             : null,
           showAdd
@@ -685,7 +685,7 @@ export const FsusTabs = defineComponent({
                   'aria-label': 'Add tab',
                   onClick: onAdd,
                 },
-                [h(FsusIcon, { name: 'plus', size: 14 })],
+                [h(FsusIconPlus, { size: 14 })],
               )
             : null,
         ]),
@@ -750,7 +750,7 @@ export const FsusPageHeader = defineComponent({
                     class: 'fsus-page-header__back',
                     onClick: () => emit('back'),
                   },
-                  [h(FsusIcon, { name: 'back', size: 16 }), h('span', props.backLabel ?? t('common.back'))],
+                  [h(FsusIconBack, { size: 16 }), h('span', props.backLabel ?? t('common.back'))],
                 )
               : null,
             h('div', { class: 'fsus-page-header__headings' }, [
@@ -820,7 +820,7 @@ export const FsusStep = defineComponent({
       h('li', { class: 'fsus-step', 'data-status': resolvedStatus.value }, [
         h('span', { class: 'fsus-step__indicator' }, [
           resolvedStatus.value === 'finish'
-            ? h(FsusIcon, { name: 'check', size: 12 })
+            ? h(FsusIconCheck, { size: 12 })
             : String(index + 1),
         ]),
         h('div', { class: 'fsus-step__body' }, [

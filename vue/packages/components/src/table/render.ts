@@ -1,6 +1,14 @@
 import { h, type VNode } from 'vue'
 import { addUnit, getByPath } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import {
+  FsusIconCaretBottom,
+  FsusIconCaretRight,
+  FsusIconFilter,
+  FsusIconSortDown,
+  FsusIconSortUp,
+} from '@fsusui/icons'
+
+const stopEventPropagation = (e: MouseEvent) => e.stopPropagation()
 import { resolveCellSpan, resolveColumnWidthPx } from './column-model'
 import type {
   FsusSortOrder,
@@ -125,8 +133,7 @@ export const renderTableHeader = (ctx: RenderTableHeaderContext): VNode =>
               h('span', { class: 'fsus-table__th-inner' }, [
                 h('span', { class: 'fsus-table__th-label' }, col.label),
                 isLeaf && col.sortable
-                  ? h(FsusIcon, {
-                      name: activeSort && ctx.sortOrder === 'desc' ? 'sort-down' : 'sort-up',
+                  ? h(activeSort && ctx.sortOrder === 'desc' ? FsusIconSortDown : FsusIconSortUp, {
                       size: 12,
                       class: 'fsus-table__sort-icon',
                     })
@@ -142,7 +149,7 @@ export const renderTableHeader = (ctx: RenderTableHeaderContext): VNode =>
                         'data-active': filterActive ? '' : undefined,
                         onClick: (e: MouseEvent) => ctx.onToggleFilterPopover(col, e),
                       },
-                      [h(FsusIcon, { name: 'filter', size: 12 })],
+                      [h(FsusIconFilter, { size: 12 })],
                     )
                   : null,
               ]),
@@ -153,7 +160,7 @@ export const renderTableHeader = (ctx: RenderTableHeaderContext): VNode =>
                       class: 'fsus-table__filter-panel',
                       role: 'dialog',
                       'aria-label': `${col.label} filters`,
-                      onClick: (e: MouseEvent) => e.stopPropagation(),
+                      onClick: stopEventPropagation,
                     },
                     [
                       h(
@@ -209,7 +216,7 @@ export const renderTableHeader = (ctx: RenderTableHeaderContext): VNode =>
                     'aria-orientation': 'vertical',
                     'aria-label': `Resize ${col.label}`,
                     onPointerdown: (e: PointerEvent) => ctx.onStartResize(col, e),
-                    onClick: (e: MouseEvent) => e.stopPropagation(),
+                    onClick: stopEventPropagation,
                   })
                 : null,
             ],
@@ -321,7 +328,7 @@ export const renderTableBody = (ctx: RenderTableBodyContext): VNode => {
                 ctx.onToggleExpandRow(row, rKey)
               },
             },
-            [h(FsusIcon, { name: isExpanded ? 'caret-bottom' : 'caret-right', size: 12 })],
+            [h(isExpanded ? FsusIconCaretBottom : FsusIconCaretRight, { size: 12 })],
           ),
         ]),
       )
@@ -332,7 +339,7 @@ export const renderTableBody = (ctx: RenderTableBodyContext): VNode => {
           h('input', {
             type: 'checkbox',
             checked: selected,
-            onClick: (e: MouseEvent) => e.stopPropagation(),
+            onClick: stopEventPropagation,
             onChange: () => ctx.onToggleRow(rKey),
           }),
         ]),
@@ -384,8 +391,7 @@ export const renderTableBody = (ctx: RenderTableBodyContext): VNode => {
                       },
                     },
                     [
-                      h(FsusIcon, {
-                        name: treeExpanded ? 'caret-bottom' : 'caret-right',
+                      h(treeExpanded ? FsusIconCaretBottom : FsusIconCaretRight, {
                         size: 12,
                       }),
                     ],

@@ -503,6 +503,13 @@ public class FsusNativeTitleBar : ContentControl, IDisposable
     SyncState();
   }
 
+  private static readonly string[] PlatformClasses =
+  [
+    "fsus-platform-windows",
+    "fsus-platform-macos",
+    "fsus-platform-linux",
+  ];
+
   private void SyncState()
   {
     leadingPresenter.Content = LeadingActions;
@@ -532,24 +539,20 @@ public class FsusNativeTitleBar : ContentControl, IDisposable
       maximizeButton,
       IsMaximized ? "Restore window" : "Maximize window");
 
-    foreach (var platformClass in new[]
+    var activePlatform = EffectivePlatform switch
     {
-      "fsus-platform-windows",
-      "fsus-platform-macos",
-      "fsus-platform-linux",
-    })
+      FsusDesktopPlatform.Windows => "fsus-platform-windows",
+      FsusDesktopPlatform.MacOS => "fsus-platform-macos",
+      _ => "fsus-platform-linux",
+    };
+    for (var i = 0; i < PlatformClasses.Length; i += 1)
     {
-      FsusComponentClasses.Ensure(this, platformClass, false);
-    }
-    FsusComponentClasses.Ensure(
-      this,
-      EffectivePlatform switch
+      if (!ReferenceEquals(PlatformClasses[i], activePlatform))
       {
-        FsusDesktopPlatform.Windows => "fsus-platform-windows",
-        FsusDesktopPlatform.MacOS => "fsus-platform-macos",
-        _ => "fsus-platform-linux",
-      },
-      true);
+        FsusComponentClasses.Ensure(this, PlatformClasses[i], false);
+      }
+    }
+    FsusComponentClasses.Ensure(this, activePlatform, true);
     FsusComponentClasses.Ensure(this, "fsus-maximized", IsMaximized);
     FsusComponentClasses.Ensure(this, "fsus-fullscreen", IsFullScreen);
 

@@ -71,6 +71,12 @@ public class FsusSlider : ContentControl
   private double gestureStartValue;
   private double lastValue;
   private bool isDragging;
+  private int sliderStateBits = -1;
+  private string? lastSliderAutoName;
+  private string? lastSliderItemStatus;
+  private double lastSliderMin = double.NaN;
+  private double lastSliderMax = double.NaN;
+  private double lastSliderStep = double.NaN;
 
   public FsusSlider()
   {
@@ -185,22 +191,55 @@ public class FsusSlider : ContentControl
 
   protected virtual void SyncState()
   {
-    FsusComponentClasses.SyncSize(this, Size);
-    FsusComponentClasses.Ensure(this, "fsus-disabled", !CanInteract);
-    FsusComponentClasses.Ensure(this, "fsus-has-marks", Marks.Count > 0);
-    FsusComponentClasses.Ensure(this, "fsus-dragging", isDragging);
-    FsusComponentClasses.Ensure(this, "fsus-focus-visible", IsKeyboardFocusWithin);
-    PseudoClasses.Set(":dragging", isDragging);
-    PseudoClasses.Set(":disabled", !CanInteract);
-    AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
-    AutomationProperties.SetName(
+    var initialized = sliderStateBits >= 0;
+    var stateBits =
+      ((int)Size << 4) |
+      (!CanInteract ? 1 : 0) |
+      (Marks.Count > 0 ? 2 : 0) |
+      (isDragging ? 4 : 0) |
+      (IsKeyboardFocusWithin ? 8 : 0);
+    if (sliderStateBits != stateBits)
+    {
+      sliderStateBits = stateBits;
+      FsusComponentClasses.SyncSize(this, Size);
+      FsusComponentClasses.Ensure(this, "fsus-disabled", !CanInteract);
+      PseudoClasses.Set(":disabled", !CanInteract);
+      FsusComponentClasses.Ensure(this, "fsus-has-marks", Marks.Count > 0);
+      FsusComponentClasses.Ensure(this, "fsus-dragging", isDragging);
+      PseudoClasses.Set(":dragging", isDragging);
+      FsusComponentClasses.Ensure(this, "fsus-focus-visible", IsKeyboardFocusWithin);
+    }
+    if (!initialized)
+    {
+      AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
+      AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Slider);
+    }
+    var accessibleName = AccessibleName;
+    if (!initialized || !string.Equals(lastSliderAutoName, accessibleName, StringComparison.Ordinal))
+    {
+      lastSliderAutoName = accessibleName;
+      AutomationProperties.SetName(
       this,
       string.IsNullOrWhiteSpace(AccessibleName) ? "Slider" : AccessibleName);
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Slider);
-    AutomationProperties.SetItemStatus(this, ResolveAccessibleValueText());
-    AutomationProperties.SetHelpText(
-      this,
-      $"Range {Format(Math.Min(Min, Max))} to {Format(Math.Max(Min, Max))}; step {Format(Step)}");
+    }
+    var itemStatus = ResolveAccessibleValueText();
+    if (!initialized || !string.Equals(lastSliderItemStatus, itemStatus, StringComparison.Ordinal))
+    {
+      lastSliderItemStatus = itemStatus;
+      AutomationProperties.SetItemStatus(this, itemStatus);
+    }
+    var min = Min;
+    var max = Max;
+    var step = Step;
+    if (!initialized || lastSliderMin != min || lastSliderMax != max || lastSliderStep != step)
+    {
+      lastSliderMin = min;
+      lastSliderMax = max;
+      lastSliderStep = step;
+      AutomationProperties.SetHelpText(
+        this,
+        $"Range {Format(Math.Min(Min, Max))} to {Format(Math.Max(Min, Max))}; step {Format(Step)}");
+    }
     UpdateVisuals();
   }
 

@@ -237,7 +237,7 @@ public sealed class FsusThemeManager
   private static TEnum NormalizeEnum<TEnum>(TEnum value, TEnum fallback)
     where TEnum : struct, Enum
   {
-    return Enum.IsDefined(typeof(TEnum), value) ? value : fallback;
+    return Enum.IsDefined(value) ? value : fallback;
   }
 
   private static void ApplyPalette(
@@ -285,9 +285,9 @@ public sealed class FsusThemeManager
       FsusThemeResourceKeys.DisabledSurfaceBrush,
       palette.DisabledSurface);
     SetBrush(resources, FsusThemeResourceKeys.LoadingBrush, palette.Loading);
-    resources[FsusThemeResourceKeys.DisabledOpacity] = palette.DisabledOpacity;
-    resources[FsusThemeResourceKeys.FocusThickness] = palette.FocusThickness;
-    resources[FocusBorderThicknessResourceKey] = new Thickness(palette.FocusThickness);
+    SetResourceIfChanged(resources, FsusThemeResourceKeys.DisabledOpacity, palette.DisabledOpacity);
+    SetResourceIfChanged(resources, FsusThemeResourceKeys.FocusThickness, palette.FocusThickness);
+    SetResourceIfChanged(resources, FocusBorderThicknessResourceKey, new Thickness(palette.FocusThickness));
   }
 
   private static void ApplyAccent(IResourceDictionary resources, Color? accent)
@@ -297,11 +297,20 @@ public sealed class FsusThemeManager
       return;
     }
 
-    var brush = new SolidColorBrush(accent.Value);
-    resources[FsusThemeResourceKeys.FocusBrush] = brush;
-    resources[FsusTokens.ColorActionPrimaryBrushResourceKey] = brush;
-    resources[FsusTokens.ColorFocusRingBrushResourceKey] = brush;
-    resources[FsusTokens.ComponentStateButtonPrimaryBackgroundHoverResourceKey] = brush;
+    var color = accent.Value;
+    SolidColorBrush? brush = null;
+    if (resources.TryGetValue(FsusThemeResourceKeys.FocusBrush, out var existingFocus) &&
+      existingFocus is SolidColorBrush existingSolid &&
+      existingSolid.Color == color)
+    {
+      brush = existingSolid;
+    }
+    brush ??= new SolidColorBrush(color);
+
+    SetBrushReferenceIfChanged(resources, FsusThemeResourceKeys.FocusBrush, brush, color);
+    SetBrushReferenceIfChanged(resources, FsusTokens.ColorActionPrimaryBrushResourceKey, brush, color);
+    SetBrushReferenceIfChanged(resources, FsusTokens.ColorFocusRingBrushResourceKey, brush, color);
+    SetBrushReferenceIfChanged(resources, FsusTokens.ComponentStateButtonPrimaryBackgroundHoverResourceKey, brush, color);
   }
 
   private static void ApplyDensity(IResourceDictionary resources, FsusDensity density)
@@ -313,8 +322,8 @@ public sealed class FsusThemeManager
       _ => (DefaultY: 44d, CompactY: 40d),
     };
 
-    resources[FsusThemeResourceKeys.DensityControlDefaultY] = values.DefaultY;
-    resources[FsusThemeResourceKeys.DensityControlCompactY] = values.CompactY;
+    SetResourceIfChanged(resources, FsusThemeResourceKeys.DensityControlDefaultY, values.DefaultY);
+    SetResourceIfChanged(resources, FsusThemeResourceKeys.DensityControlCompactY, values.CompactY);
   }
 
   private static void ApplyTypography(
@@ -333,12 +342,16 @@ public sealed class FsusThemeManager
       options.UseSystemFallback
     );
 
-    resources[FsusThemeResourceKeys.BodyFontStack] = bodyStack;
-    resources[FsusThemeResourceKeys.MonospaceFontStack] = monospaceStack;
-    resources[FsusTokens.TypographyFamilyBodyResourceKey] =
-      ResolveFontFamily(bodyStack, ref cachedBodyStack, ref cachedBodyFont);
-    resources[FsusTokens.TypographyFamilyMonospaceResourceKey] =
-      ResolveFontFamily(monospaceStack, ref cachedMonospaceStack, ref cachedMonospaceFont);
+    SetResourceIfChanged(resources, FsusThemeResourceKeys.BodyFontStack, bodyStack);
+    SetResourceIfChanged(resources, FsusThemeResourceKeys.MonospaceFontStack, monospaceStack);
+    SetResourceIfChanged(
+      resources,
+      FsusTokens.TypographyFamilyBodyResourceKey,
+      ResolveFontFamily(bodyStack, ref cachedBodyStack, ref cachedBodyFont));
+    SetResourceIfChanged(
+      resources,
+      FsusTokens.TypographyFamilyMonospaceResourceKey,
+      ResolveFontFamily(monospaceStack, ref cachedMonospaceStack, ref cachedMonospaceFont));
   }
 
   private static string BuildFontStack(
@@ -374,19 +387,70 @@ public sealed class FsusThemeManager
 
   private static void ApplyMotion(IResourceDictionary resources, FsusMotionMode motionMode)
   {
-    resources[FsusThemeResourceKeys.MotionModeCurrent] = motionMode switch
+    SetResourceIfChanged(
+      resources,
+      FsusThemeResourceKeys.MotionModeCurrent,
+      motionMode switch
+      {
+        FsusMotionMode.Enabled => "enabled",
+        FsusMotionMode.Reduced => "reduced",
+        FsusMotionMode.Disabled => "disabled",
+        _ => "system",
+      });
+    SetResourceIfChanged(
+      resources,
+      FsusThemeResourceKeys.MotionDurationEffective,
+      motionMode is FsusMotionMode.Reduced or FsusMotionMode.Disabled
+        ? TimeSpan.FromMilliseconds(1)
+        : FsusTokens.MotionDurationControlTimeSpan);
+    SetResourceIfChanged(
+      resources,
+      FsusThemeResourceKeys.MotionEasingEffective,
+      FsusTokens.MotionEasingStandardEasing);
+  }
+
+  private static void SetResourceIfChanged(IResourceDictionary resources, string key, double value)
+  {
+    if (resources.TryGetValue(key, out var existing) && existing is double d && d == value)
     {
-      FsusMotionMode.Enabled => "enabled",
-      FsusMotionMode.Reduced => "reduced",
-      FsusMotionMode.Disabled => "disabled",
-      _ => "system",
-    };
-    resources[FsusThemeResourceKeys.MotionDurationEffective] = motionMode is
-      FsusMotionMode.Reduced or FsusMotionMode.Disabled
-      ? TimeSpan.FromMilliseconds(1)
-      : FsusTokens.MotionDurationControlTimeSpan;
-    resources[FsusThemeResourceKeys.MotionEasingEffective] =
-      FsusTokens.MotionEasingStandardEasing;
+      return;
+    }
+    resources[key] = value;
+  }
+
+  private static void SetResourceIfChanged(IResourceDictionary resources, string key, string value)
+  {
+    if (resources.TryGetValue(key, out var existing) && existing is string s && string.Equals(s, value, StringComparison.Ordinal))
+    {
+      return;
+    }
+    resources[key] = value;
+  }
+
+  private static void SetResourceIfChanged<T>(IResourceDictionary resources, string key, T value)
+  {
+    if (resources.TryGetValue(key, out var existing) &&
+      existing is T typed &&
+      EqualityComparer<T>.Default.Equals(typed, value))
+    {
+      return;
+    }
+    resources[key] = value;
+  }
+
+  private static void SetBrushReferenceIfChanged(
+    IResourceDictionary resources,
+    string key,
+    SolidColorBrush brush,
+    Color color)
+  {
+    if (resources.TryGetValue(key, out var existing) &&
+      existing is SolidColorBrush sb &&
+      sb.Color == color)
+    {
+      return;
+    }
+    resources[key] = brush;
   }
 
   private static void SetBrush(IResourceDictionary resources, string key, Color color)

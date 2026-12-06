@@ -158,7 +158,13 @@ export const FsusTable = defineComponent({
     )
     const hasTreeData = computed(() => hasTreeChildren(sortedData.value, props.childrenKey))
     const flatRows = computed(() =>
-      flattenTreeRows(sortedData.value, props.rowKey, props.childrenKey, state.treeExpandedKeys.value),
+      flattenTreeRows(
+        sortedData.value,
+        props.rowKey,
+        props.childrenKey,
+        state.treeExpandedKeys.value,
+        hasTreeData.value,
+      ),
     )
 
     const isVirtualized = computed(() =>
@@ -214,7 +220,11 @@ export const FsusTable = defineComponent({
     return () => {
       const cols = leafColumns.value
       const slice = visibleSlice.value
-      const rows = flatRows.value.slice(slice.start, slice.end)
+      const allFlat = flatRows.value
+      const rows =
+        slice.start === 0 && slice.end === allFlat.length
+          ? allFlat
+          : allFlat.slice(slice.start, slice.end)
       const totalColCount = cols.length + (props.selectable ? 1 : 0) + (props.expandable ? 1 : 0)
       const isHorizontallyScrollable =
         state.canScrollLeft.value || state.canScrollRight.value
@@ -233,7 +243,7 @@ export const FsusTable = defineComponent({
           'data-scroll-left': state.canScrollLeft.value ? '' : undefined,
           'data-scroll-right': state.canScrollRight.value ? '' : undefined,
           style: props.height !== undefined ? { maxHeight: addUnit(props.height) } : undefined,
-          onScroll: state.handleScroll,
+          onScrollPassive: state.handleScroll,
         },
         [
           h('table', { class: 'fsus-table__table' }, [
@@ -273,7 +283,12 @@ export const FsusTable = defineComponent({
               columnWidths: state.columnWidths,
               fixedOffsets: fixedOffsets.value,
               spanMethod: props.spanMethod,
-              emptyContent: slots.empty ? slots.empty() : (props.emptyText ?? t('table.empty')),
+              emptyContent:
+                rows.length === 0
+                  ? slots.empty
+                    ? slots.empty()
+                    : (props.emptyText ?? t('table.empty'))
+                  : '',
               getCellSlot: (colKey) => slots[`cell-${colKey}`],
               renderExpandSlot: (scope) => slots.expand?.(scope),
               onRowClick: (row, realIdx) => emit('rowClick', row, realIdx),

@@ -250,9 +250,9 @@ export const resolveFsusRenderPipelineUnitAttrs = ({
   return attrs
 }
 
-const sharedRefreshProfile = shallowRef(DEFAULT_60HZ_REFRESH_PROFILE)
-const sharedVisibilityVersion = ref(0)
-const sharedLowPower = ref(renderPipelineLowPower)
+const sharedRefreshProfile = /*#__PURE__*/ shallowRef(DEFAULT_60HZ_REFRESH_PROFILE)
+const sharedVisibilityVersion = /*#__PURE__*/ ref(0)
+const sharedLowPower = /*#__PURE__*/ ref(renderPipelineLowPower)
 let hardwareMonitorRefCount = 0
 let sharedStopSampler: (() => void) | null = null
 

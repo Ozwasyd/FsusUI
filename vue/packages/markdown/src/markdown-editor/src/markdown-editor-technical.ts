@@ -22,7 +22,7 @@ import {
   type MarkdownAtomicNodePlan,
 } from './markdown-editor-live-selection'
 import {
-  findNarrowestMarkdownSyntaxNode,
+  findNarrowestMarkdownSyntaxNodeAtOffset,
   resolveMarkdownEditorProjection,
 } from './markdown-editor-syntax'
 import type { MarkdownEditorSelection } from './markdown-editor-transaction'
@@ -214,21 +214,33 @@ const featureKindOf = (
 ): MarkdownTechnicalFeatureKind =>
   kind === 'code' ? 'code-highlight' : kind
 
+const projectionCoordinatesCache = new WeakMap<
+  MarkdownStableProjection,
+  { readonly source: string; readonly map: MarkdownSourceCoordinateMap }
+>()
+
+const getTechnicalCoordinateMap = (
+  projection: MarkdownStableProjection,
+  source: string,
+): MarkdownSourceCoordinateMap => {
+  const cached = projectionCoordinatesCache.get(projection)
+  if (cached && cached.source === source) return cached.map
+  const map = createMarkdownSourceCoordinateMap(source)
+  projectionCoordinatesCache.set(projection, { source, map })
+  return map
+}
+
 const coveringTechnical = (
   projection: MarkdownStableProjection,
   offset: number,
   kind?: string,
 ): MarkdownStableSyntaxNode | null => {
-  const covering = findNarrowestMarkdownSyntaxNode(
+  const covering = findNarrowestMarkdownSyntaxNodeAtOffset(
     projection.nodes,
+    offset,
     (node) => {
       const technicalKind = technicalKindOf(node)
-      return (
-        technicalKind !== null &&
-        (!kind || technicalKind === kind) &&
-        node.rawRange.start <= offset &&
-        offset <= node.rawRange.end
-      )
+      return technicalKind !== null && (!kind || technicalKind === kind)
     },
   )
   if (covering) return covering
@@ -370,7 +382,7 @@ export const resolveMarkdownTechnicalNode = (input: {
   if (!located) return null
   const kind = technicalKindOf(located)
   if (!kind) return null
-  const coordinates = createMarkdownSourceCoordinateMap(input.source)
+  const coordinates = getTechnicalCoordinateMap(projection, input.source)
   return Object.freeze({
     documentIdentity: identity,
     kind,
@@ -485,11 +497,16 @@ export const resolveMarkdownTechnicalDiagnostic = (input: {
   readonly source: string
 }): MarkdownTechnicalDiagnostic | null => {
   const identity = input.documentIdentity ?? { epoch: 0, id: 'technical' }
+  const projection = resolveMarkdownEditorProjection(
+    input.source,
+    identity,
+    input.projection,
+  )
   const node = resolveMarkdownTechnicalNode({
     documentIdentity: identity,
     kind: input.kind,
     nodeId: input.nodeId,
-    projection: input.projection,
+    projection,
     selection: input.selection,
     source: input.source,
   })
@@ -504,7 +521,12 @@ export const resolveMarkdownTechnicalDiagnostic = (input: {
       : `${node.kind} feature failed`)
   const range = unclosed ? node.ranges.opening.raw : node.ranges.body.raw
   return diagnosticOf(
-    { documentIdentity: identity, selection: input.selection, source: input.source },
+    {
+      documentIdentity: identity,
+      projection,
+      selection: input.selection,
+      source: input.source,
+    },
     node.nodeId,
     range.start === range.end ? node.rawRange : range,
     code,
@@ -559,7 +581,11 @@ export const commitMarkdownTechnicalFeatureResult = (input: {
       'error',
       'aborted',
       diagnosticOf(
-        { documentIdentity: identity, source: input.source },
+        {
+          documentIdentity: identity,
+          projection: input.projection,
+          source: input.source,
+        },
         input.request.nodeId,
         input.request.ranges.body.raw,
         'unsafe-output',
@@ -570,10 +596,15 @@ export const commitMarkdownTechnicalFeatureResult = (input: {
   if (!matchesMarkdownEditorDocument(identity, input.currentIdentity ?? input.request.documentIdentity)) {
     return failed('document-switched', 'stale-document')
   }
+  const projection = resolveMarkdownEditorProjection(
+    input.source,
+    identity,
+    input.projection,
+  )
   const present = resolveMarkdownTechnicalNode({
     documentIdentity: identity,
     nodeId: input.request.nodeId,
-    projection: input.projection,
+    projection,
     revision: currentRevision,
     source: input.source,
   })
@@ -601,7 +632,7 @@ export const commitMarkdownTechnicalFeatureResult = (input: {
       'error',
       'aborted',
       diagnosticOf(
-        { documentIdentity: identity, source: input.source },
+        { documentIdentity: identity, projection, source: input.source },
         present.nodeId,
         present.ranges.body.raw,
         'unsafe-output',
@@ -617,6 +648,7 @@ export const commitMarkdownTechnicalFeatureResult = (input: {
         : resolveMarkdownTechnicalDiagnostic({
             documentIdentity: identity,
             nodeId: present.nodeId,
+            projection,
             source: input.source,
           }),
       editorCapability: 'supported',
@@ -637,7 +669,7 @@ export const commitMarkdownTechnicalFeatureResult = (input: {
 
 type MarkdownTechnicalPreviewCommitInput = Omit<
   Parameters<typeof commitMarkdownTechnicalFeatureResult>[0],
-  'projection' | 'request'
+  'request'
 > & {
   readonly consumerSvg?: string
   readonly plan: {
@@ -675,6 +707,7 @@ export const commitMarkdownTechnicalPreview = (
         currentIdentity: input.currentIdentity,
         currentRevision: input.currentRevision,
         documentIdentity: input.documentIdentity,
+        projection: input.projection,
         request: input.plan.request,
         source: input.source,
       }),
@@ -691,6 +724,7 @@ export const commitMarkdownTechnicalPreview = (
       documentIdentity,
       innerHTML,
       output: input.output,
+      projection: input.projection,
       request: input.plan.request,
       source: input.source,
     }),
@@ -759,6 +793,7 @@ export const resolveMarkdownTechnicalHeight = (input: {
         : 'shiki-result'
   return resolveMarkdownLiveLayoutStability({
     documentIdentity: input.documentIdentity,
+    projection,
     revision: input.revision,
     selection: input.selection,
     source: input.source,

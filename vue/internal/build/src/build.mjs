@@ -68,31 +68,36 @@ const resolveWorkspacePlugin = () => ({
 
 const PURE_FACTORY_RE =
   /(^|[^\w$.])(defineComponent|createFsusIcon|createStaticFsusIcon|createFsusUI)\s*\(/g
+const LITERAL_SPREAD_RE =
+  /\.\.\.\{\s*((?:[A-Za-z_$][\w$]*\s*:\s*(?:"[^"\\]*"|'[^'\\]*'|true|false|null|undefined|-?\d+(?:\.\d+)?)\s*,?\s*)+)\}/g
 
 const pureAnnotationsPlugin = () => ({
   name: 'fsusui-pure-annotations',
   transform(code, id) {
     const cleanId = id.split('?')[0]
     if (!/\.(?:ts|tsx|mts|vue|mjs|js)$/.test(cleanId)) return null
-    if (
-      !code.includes('defineComponent(') &&
-      !code.includes('createFsusIcon(') &&
-      !code.includes('createStaticFsusIcon(') &&
-      !code.includes('createFsusUI(')
-    ) {
-      return null
+    let next = code
+    if (cleanId.endsWith('.vue') && next.includes('...{')) {
+      next = next.replace(LITERAL_SPREAD_RE, (_m, inner) => inner.trim().replace(/,\s*$/, ''))
     }
-    const next = code.replace(PURE_FACTORY_RE, (match, prefix, fn, offset, full) => {
-      const before = full.slice(Math.max(0, offset - 20), offset + prefix.length)
-      if (
-        /\/\*#__PURE__\*\/\s*$/.test(before) ||
-        /\bfunction\s+$/.test(before) ||
-        /\bimport\b/.test(before)
-      ) {
-        return match
-      }
-      return `${prefix}/*#__PURE__*/ ${fn}(`
-    })
+    if (
+      next.includes('defineComponent(') ||
+      next.includes('createFsusIcon(') ||
+      next.includes('createStaticFsusIcon(') ||
+      next.includes('createFsusUI(')
+    ) {
+      next = next.replace(PURE_FACTORY_RE, (match, prefix, fn, offset, full) => {
+        const before = full.slice(Math.max(0, offset - 20), offset + prefix.length)
+        if (
+          /\/\*#__PURE__\*\/\s*$/.test(before) ||
+          /\bfunction\s+$/.test(before) ||
+          /\bimport\b/.test(before)
+        ) {
+          return match
+        }
+        return `${prefix}/*#__PURE__*/ ${fn}(`
+      })
+    }
     return next === code ? null : { code: next, map: null }
   },
 })

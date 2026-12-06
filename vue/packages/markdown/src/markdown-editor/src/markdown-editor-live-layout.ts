@@ -5,14 +5,17 @@ import {
   type MarkdownStableProjection,
   type MarkdownStableSyntaxNode,
 } from '@fsusui/wasm/markdown-runtime'
-import type { MarkdownVisualPoint } from './markdown-editor-anchor-map'
+import type {
+  MarkdownAnchorMap,
+  MarkdownVisualPoint,
+} from './markdown-editor-anchor-map'
 import {
   matchesMarkdownEditorDocument,
   type MarkdownEditorMode,
 } from './markdown-editor-live-contract'
 import { createMarkdownLiveAnchorMap } from './markdown-editor-live-selection'
 import {
-  findNarrowestMarkdownSyntaxNode,
+  findNarrowestMarkdownSyntaxNodeAtOffset,
   resolveMarkdownEditorProjection,
 } from './markdown-editor-syntax'
 import type { MarkdownEditorSelection } from './markdown-editor-transaction'
@@ -134,6 +137,7 @@ const caretOf = (selection: MarkdownEditorSelection) =>
   selection.direction === 'backward' ? selection.start : selection.end
 
 export const captureMarkdownLiveLayoutAnchor = (input: {
+  readonly anchorMap?: MarkdownAnchorMap
   readonly documentIdentity: MarkdownDocumentIdentity
   readonly projection?: MarkdownStableProjection
   readonly revision: number
@@ -145,19 +149,18 @@ export const captureMarkdownLiveLayoutAnchor = (input: {
     input.documentIdentity,
     input.projection,
   )
-  const map = createMarkdownLiveAnchorMap({
-    documentIdentity: input.documentIdentity,
-    projection,
-    source: input.source,
-  })
+  const map =
+    input.anchorMap ??
+    createMarkdownLiveAnchorMap({
+      documentIdentity: input.documentIdentity,
+      projection,
+      source: input.source,
+    })
   const offset = clampOffset(input.source, caretOf(input.selection))
   const affinity =
     input.selection.direction === 'backward' ? 'before' : 'after'
   const visual = map.sourcePositionToVisual({ affinity, offset })
-  const node = findNarrowestMarkdownSyntaxNode(
-    projection.nodes,
-    (node) => node.rawRange.start <= offset && offset <= node.rawRange.end,
-  )
+  const node = findNarrowestMarkdownSyntaxNodeAtOffset(projection.nodes, offset)
   return Object.freeze({
     affinity,
     documentIdentity: input.documentIdentity,
@@ -174,6 +177,7 @@ export const captureMarkdownLiveLayoutAnchor = (input: {
 }
 
 export const resolveMarkdownLiveLayoutStability = (input: {
+  readonly anchorMap?: MarkdownAnchorMap
   readonly composing?: boolean
   readonly currentIdentity?: MarkdownDocumentIdentity
   readonly documentIdentity?: MarkdownDocumentIdentity
@@ -236,6 +240,7 @@ export const resolveMarkdownLiveLayoutStability = (input: {
         })
       : input.selection
   const anchor = captureMarkdownLiveLayoutAnchor({
+    anchorMap: input.anchorMap,
     documentIdentity: identity,
     projection: input.projection,
     revision,
@@ -258,23 +263,41 @@ export const resolveMarkdownLiveLayoutStability = (input: {
 }
 
 export const retainMarkdownLiveLayoutAcrossModes = (input: {
+  readonly anchorMap?: MarkdownAnchorMap
   readonly documentIdentity: MarkdownDocumentIdentity
   readonly from: MarkdownEditorMode
+  readonly projection?: MarkdownStableProjection
   readonly revision: number
   readonly selection: MarkdownEditorSelection
   readonly source: string
   readonly to: MarkdownEditorMode
 }) => {
+  const projection = resolveMarkdownEditorProjection(
+    input.source,
+    input.documentIdentity,
+    input.projection,
+  )
+  const anchorMap =
+    input.anchorMap ??
+    createMarkdownLiveAnchorMap({
+      documentIdentity: input.documentIdentity,
+      projection,
+      source: input.source,
+    })
   const first = resolveMarkdownLiveLayoutStability({
+    anchorMap,
     documentIdentity: input.documentIdentity,
+    projection,
     revision: input.revision,
     selection: input.selection,
     source: input.source,
     trigger: 'mode-switch',
   })
   const second = resolveMarkdownLiveLayoutStability({
+    anchorMap,
     documentIdentity: input.documentIdentity,
     previousAnchor: first.anchor,
+    projection,
     revision: input.revision,
     selection: input.selection,
     source: input.source,

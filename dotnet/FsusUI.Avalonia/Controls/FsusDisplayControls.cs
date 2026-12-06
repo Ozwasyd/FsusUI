@@ -92,37 +92,78 @@ public class FsusProgress : ProgressBar
     }
   }
 
+  private static readonly string[] PercentLabels = BuildPercentLabels();
+
+  private static string[] BuildPercentLabels()
+  {
+    var labels = new string[101];
+    for (var i = 0; i <= 100; i += 1)
+    {
+      labels[i] = i.ToString(CultureInfo.InvariantCulture) + "%";
+    }
+    return labels;
+  }
+
+  private int lastProgressClassBits = -1;
+  private bool progressAutoInitialized;
+  private string? lastProgressAutoName;
+  private string? lastProgressItemStatus;
+
   private void SyncProgressText()
   {
+    string nextText;
     if (!string.IsNullOrWhiteSpace(Text))
     {
-      ProgressText = Text!;
-      return;
+      nextText = Text!;
     }
-
-    if (Maximum <= Minimum)
+    else if (Maximum <= Minimum)
     {
-      ProgressText = "0%";
-      return;
+      nextText = PercentLabels[0];
+    }
+    else
+    {
+      var ratio = Math.Clamp((Value - Minimum) / (Maximum - Minimum), 0d, 1d);
+      var percent = (int)Math.Round(ratio * 100d, MidpointRounding.AwayFromZero);
+      nextText = PercentLabels[Math.Clamp(percent, 0, 100)];
     }
 
-    var ratio = Math.Clamp((Value - Minimum) / (Maximum - Minimum), 0d, 1d);
-    var percent = Math.Round(ratio * 100d, MidpointRounding.AwayFromZero);
-    ProgressText = percent.ToString("0", CultureInfo.InvariantCulture) + "%";
+    if (!string.Equals(ProgressText, nextText, StringComparison.Ordinal))
+    {
+      ProgressText = nextText;
+    }
   }
 
   private void SyncClasses()
   {
-    FsusComponentClasses.SyncVariant(this, Variant);
-    FsusComponentClasses.Ensure(this, "fsus-show-text", ShowText);
-    FsusComponentClasses.Ensure(this, "fsus-indeterminate", IsIndeterminate);
+    var bits = ((int)Variant << 2) | (ShowText ? 1 : 0) | (IsIndeterminate ? 2 : 0);
+    if (lastProgressClassBits != bits)
+    {
+      lastProgressClassBits = bits;
+      FsusComponentClasses.SyncVariant(this, Variant);
+      FsusComponentClasses.Ensure(this, "fsus-show-text", ShowText);
+      FsusComponentClasses.Ensure(this, "fsus-indeterminate", IsIndeterminate);
+    }
   }
 
   private void SyncAutomation()
   {
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.ProgressBar);
-    AutomationProperties.SetName(this, AccessibleName ?? string.Empty);
-    AutomationProperties.SetItemStatus(this, ProgressText);
+    if (!progressAutoInitialized)
+    {
+      AutomationProperties.SetControlTypeOverride(this, AutomationControlType.ProgressBar);
+    }
+    var name = AccessibleName ?? string.Empty;
+    if (!progressAutoInitialized || !string.Equals(lastProgressAutoName, name, StringComparison.Ordinal))
+    {
+      lastProgressAutoName = name;
+      AutomationProperties.SetName(this, name);
+    }
+    var status = ProgressText;
+    if (!progressAutoInitialized || !string.Equals(lastProgressItemStatus, status, StringComparison.Ordinal))
+    {
+      lastProgressItemStatus = status;
+      AutomationProperties.SetItemStatus(this, status);
+    }
+    progressAutoInitialized = true;
   }
 }
 

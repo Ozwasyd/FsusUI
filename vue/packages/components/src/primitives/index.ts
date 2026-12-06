@@ -1,6 +1,13 @@
 import { computed, defineComponent, h, onBeforeUnmount, ref, type PropType } from 'vue'
 import { useFsusLocale } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import {
+  FsusIconCheck,
+  FsusIconClose,
+  FsusIconCopy,
+  FsusIconMenu,
+  FsusIconSearch,
+  FsusIconWarning,
+} from '@fsusui/icons'
 import FsusPagination from '../pagination/FsusPagination.vue'
 import FsusButton from '../button/FsusButton.vue'
 import FsusInput from '../input/FsusInput.vue'
@@ -159,7 +166,7 @@ export const FsusPublicShell = defineComponent({
                               'aria-label': props.desktopSearchTriggerLabel,
                               onClick: () => (searchDisclosed.value = !searchDisclosed.value),
                             },
-                            [h(FsusIcon, { name: 'search', size: 16 })],
+                            [h(FsusIconSearch, { size: 16 })],
                           ),
                         ]
                       : null,
@@ -186,7 +193,7 @@ export const FsusPublicShell = defineComponent({
                             'aria-label': props.mobileNavMenuLabel,
                             onClick: () => (mobileMenuOpen.value = !mobileMenuOpen.value),
                           },
-                          [h(FsusIcon, { name: mobileMenuOpen.value ? 'close' : 'menu', size: 18 })],
+                          [h(mobileMenuOpen.value ? FsusIconClose : FsusIconMenu, { size: 18 })],
                         )
                       : null,
                   ],
@@ -709,12 +716,12 @@ export const FsusCopyableDetail = defineComponent({
     }
 
     return () => {
-      const iconName =
+      const iconComp =
         status.value === 'copied'
-          ? 'check'
+          ? FsusIconCheck
           : status.value === 'error'
-            ? 'warning'
-            : 'copy-document'
+            ? FsusIconWarning
+            : FsusIconCopy
       const buttonLabel =
         status.value === 'copied'
           ? resolveCopiedLabel.value
@@ -744,7 +751,7 @@ export const FsusCopyableDetail = defineComponent({
               'data-failed': status.value === 'error' ? '' : undefined,
               onClick: copy,
             },
-            [h(FsusIcon, { name: iconName, size: 14, 'aria-hidden': 'true' })],
+            [h(iconComp, { size: 14, 'aria-hidden': 'true' })],
           ),
           h(
             'span',

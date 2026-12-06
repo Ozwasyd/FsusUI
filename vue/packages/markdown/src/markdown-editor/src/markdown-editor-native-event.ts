@@ -162,16 +162,36 @@ const hashAppendStr = (hash: number, value: string): number => {
 const hashAppendColon = (hash: number): number =>
   Math.imul(hash ^ 58 /* ':' */, 16777619)
 
-// 4-slot O(1) cache for repeated (prefixHash, value) hashing (zero alloc, bit-exact FNV-1a)
-const identityCachePrefix = new Int32Array(4)
-const identityCacheValue: (string | undefined)[] = [
+const hashAppendInt = (hash: number, value: number): number => {
+  const n = value | 0
+  hash = Math.imul(hash ^ (n & 0xffff), 16777619)
+  return Math.imul(hash ^ (n >>> 16), 16777619)
+}
+
+// 4-slot O(1) cache for independent document-value FNV-1a hashing.
+// Separates prefix metadata (kind/revision/selection) from full-document value hashing
+// so repeated events over the same document string stay O(1) regardless of document size.
+const valHashCacheValue: (string | undefined)[] = [
   undefined,
   undefined,
   undefined,
   undefined,
 ]
-const identityCacheResult: string[] = ['', '', '', '']
-let identityCacheSlot = 0
+const valHashCacheHash = new Int32Array(4)
+let valHashCacheSlot = 0
+
+const getCachedValueHash = (val: string): number => {
+  for (let s = 0; s < 4; s += 1) {
+    if (valHashCacheValue[s] === val) {
+      return valHashCacheHash[s]!
+    }
+  }
+  const h = hashAppendStr(2166136261 | 0, val)
+  valHashCacheValue[valHashCacheSlot] = val
+  valHashCacheHash[valHashCacheSlot] = h
+  valHashCacheSlot = (valHashCacheSlot + 1) & 3
+  return h
+}
 
 export const markdownNativeEventIdentity = (event: MarkdownNativeEventInput) => {
   const selection = event.selection
@@ -184,34 +204,25 @@ export const markdownNativeEventIdentity = (event: MarkdownNativeEventInput) => 
   hash = hashAppendColon(hash)
   if (event.clipboardIdentity) hash = hashAppendStr(hash, event.clipboardIdentity)
   hash = hashAppendColon(hash)
-  hash = hashAppendStr(hash, String(event.revision ?? 0))
+  hash = hashAppendInt(hash, event.revision ?? 0)
   hash = hashAppendColon(hash)
   if (selection?.start !== undefined) {
-    hash = hashAppendStr(hash, String(selection.start))
+    hash = hashAppendInt(hash, selection.start)
   }
   hash = hashAppendColon(hash)
   if (selection?.end !== undefined) {
-    hash = hashAppendStr(hash, String(selection.end))
+    hash = hashAppendInt(hash, selection.end)
   }
   hash = hashAppendColon(hash)
 
   const val = event.value ?? ''
   if (val.length >= 64) {
-    for (let s = 0; s < 4; s += 1) {
-      if (identityCachePrefix[s] === hash && identityCacheValue[s] === val) {
-        return identityCacheResult[s]!
-      }
-    }
-    const finalHash = hashAppendStr(hash, val)
-    const result = `native:${(finalHash >>> 0).toString(36)}`
-    identityCachePrefix[identityCacheSlot] = hash
-    identityCacheValue[identityCacheSlot] = val
-    identityCacheResult[identityCacheSlot] = result
-    identityCacheSlot = (identityCacheSlot + 1) & 3
-    return result
+    const valHash = getCachedValueHash(val)
+    hash = hashAppendInt(hash, valHash)
+    hash = hashAppendInt(hash, val.length)
+  } else if (val.length > 0) {
+    hash = hashAppendStr(hash, val)
   }
-
-  if (val.length > 0) hash = hashAppendStr(hash, val)
   return `native:${(hash >>> 0).toString(36)}`
 }
 
@@ -265,7 +276,9 @@ export const createMarkdownEditorNativeEventMachine = (
   const trace: MarkdownNativeTraceEntry[] = []
 
   const plan = (event: MarkdownNativeEventInput): MarkdownNativeEventPlan => {
-    const identity = markdownNativeEventIdentity(event)
+    let cachedIdentity: string | undefined
+    const getIdentity = () =>
+      (cachedIdentity ??= markdownNativeEventIdentity(event))
 
     if (
       event.kind !== 'document-switch' &&
@@ -283,7 +296,7 @@ export const createMarkdownEditorNativeEventMachine = (
           event.expectedRevision !== event.revision))
     ) {
       return planOf('prevent', phase, {
-        identity,
+        identity: getIdentity(),
         rejected: 'stale-document',
       })
     }
@@ -298,14 +311,14 @@ export const createMarkdownEditorNativeEventMachine = (
       phase = wasLive ? 'aborted' : 'idle'
       return planOf(wasLive ? 'abort' : 'ignore', phase, {
         freezeSmartInput: false,
-        identity,
+        identity: getIdentity(),
         restoreDisplay: wasLive,
       })
     }
 
     if (event.disabled) {
       return planOf('prevent', phase, {
-        identity,
+        identity: getIdentity(),
         rejected: 'disabled',
       })
     }
@@ -316,20 +329,20 @@ export const createMarkdownEditorNativeEventMachine = (
       snapshot = undefined
       return planOf('ignore', phase, {
         freezeSmartInput: true,
-        identity,
+        identity: getIdentity(),
       })
     }
 
     if (event.kind === 'compositionupdate') {
       if (phase !== 'composing') {
         return planOf('prevent', phase, {
-          identity,
+          identity: getIdentity(),
           rejected: 'orphaned-composition',
         })
       }
       return planOf('ignore', phase, {
         freezeSmartInput: true,
-        identity,
+        identity: getIdentity(),
       })
     }
 
@@ -338,7 +351,7 @@ export const createMarkdownEditorNativeEventMachine = (
         phase = 'draining'
         return planOf('prevent', phase, {
           freezeSmartInput: false,
-          identity,
+          identity: getIdentity(),
           rejected: 'orphaned-composition',
         })
       }
@@ -359,13 +372,14 @@ export const createMarkdownEditorNativeEventMachine = (
           })
         }
         if (event.data) {
+          const identity = getIdentity()
           phase = 'idle'
           lastCommitValue = (event.previousValue ?? '') + event.data
           lastIdentity = identity
           return compositionCommit(phase, identity)
         }
         return planOf('prevent', phase, {
-          identity,
+          identity: getIdentity(),
           rejected: 'orphaned-composition',
         })
       }
@@ -375,6 +389,7 @@ export const createMarkdownEditorNativeEventMachine = (
         if (event.data) {
           // WebKit hangul: compositionend.data holds the committed text
           // before the textarea value updates.
+          const identity = getIdentity()
           phase = 'idle'
           lastCommitValue = previous + event.data
           lastIdentity = identity
@@ -383,9 +398,10 @@ export const createMarkdownEditorNativeEventMachine = (
         phase = 'committing'
         return planOf('ignore', phase, {
           freezeSmartInput: true,
-          identity,
+          identity: getIdentity(),
         })
       }
+      const identity = getIdentity()
       phase = 'idle'
       lastCommitValue = value
       lastIdentity = identity
@@ -396,11 +412,11 @@ export const createMarkdownEditorNativeEventMachine = (
       if (phase === 'composing' || phase === 'committing') {
         return planOf('prevent', phase, {
           freezeSmartInput: true,
-          identity,
+          identity: getIdentity(),
           rejected: 'composition-active',
         })
       }
-      lastClipboardIdentity = event.clipboardIdentity ?? identity
+      lastClipboardIdentity = event.clipboardIdentity ?? getIdentity()
       lastIdentity = lastClipboardIdentity
       return planOf('ignore', phase, {
         identity: lastClipboardIdentity,
@@ -411,22 +427,22 @@ export const createMarkdownEditorNativeEventMachine = (
     if (event.kind === 'beforeinput') {
       if (event.inputType === 'historyUndo') {
         return planOf('undo', phase, {
-          identity,
+          identity: getIdentity(),
           rejected: 'native-undo',
         })
       }
       if (event.inputType === 'historyRedo') {
-        return planOf('redo', phase, { identity })
+        return planOf('redo', phase, { identity: getIdentity() })
       }
       if (phase === 'draining') {
-        return planOf('prevent', phase, { identity })
+        return planOf('prevent', phase, { identity: getIdentity() })
       }
       if (
         (phase === 'aborted' || phase === 'idle') &&
         isCompositionInputType(event.inputType, event.isComposing)
       ) {
         return planOf('prevent', phase, {
-          identity,
+          identity: getIdentity(),
           rejected: 'orphaned-composition',
         })
       }
@@ -447,7 +463,7 @@ export const createMarkdownEditorNativeEventMachine = (
         value: event.previousValue ?? event.value ?? '',
       })
       return planOf('snapshot', phase, {
-        identity,
+        identity: getIdentity(),
         snapshot,
       })
     }
@@ -471,13 +487,13 @@ export const createMarkdownEditorNativeEventMachine = (
     if (phase === 'draining') {
       phase = 'idle'
       snapshot = undefined
-      return planOf('prevent', phase, { identity })
+      return planOf('prevent', phase, { identity: getIdentity() })
     }
 
     if (phase === 'aborted') {
       if (isCompositionInputType(event.inputType, event.isComposing)) {
         return planOf('prevent', phase, {
-          identity,
+          identity: getIdentity(),
           rejected: 'orphaned-composition',
         })
       }
@@ -487,7 +503,7 @@ export const createMarkdownEditorNativeEventMachine = (
     if (phase === 'composing') {
       return planOf('ignore', phase, {
         freezeSmartInput: true,
-        identity,
+        identity: getIdentity(),
       })
     }
 
@@ -501,6 +517,7 @@ export const createMarkdownEditorNativeEventMachine = (
       })
     }
 
+    const identity = getIdentity()
     if (phase === 'committing') {
       phase = 'idle'
       lastCommitValue = value

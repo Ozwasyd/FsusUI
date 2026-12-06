@@ -86,6 +86,7 @@ export interface MarkdownWebLanguageController {
   updateState(input: {
     readonly anchorMap?: MarkdownAnchorMap
     readonly config?: MarkdownLanguageToolConfig
+    readonly getAnchorMap?: () => MarkdownAnchorMap | undefined
     readonly projection?: MarkdownStableProjection
     readonly projectionRevision?: number
     readonly revision: number
@@ -174,6 +175,7 @@ export const bindMarkdownWebLanguageTools = (
     readonly anchorMap?: MarkdownAnchorMap
     readonly config?: MarkdownLanguageToolConfig
     readonly documentIdentity?: MarkdownEditorDocumentIdentity
+    readonly getAnchorMap?: () => MarkdownAnchorMap | undefined
     readonly mode?: MarkdownEditorMode
     readonly projection?: MarkdownStableProjection
     readonly projectionRevision?: number
@@ -188,29 +190,41 @@ export const bindMarkdownWebLanguageTools = (
   let currentConfig = options.config
   let currentMode: MarkdownEditorMode = options.mode ?? 'source'
   let currentAnchorMap = options.anchorMap
+  let currentAnchorMapGetter = options.getAnchorMap
   let currentProjection = options.projection
   let currentProjectionRevision = options.projection
     ? options.projectionRevision
     : undefined
   let currentCapability = resolveMarkdownLanguageToolCapability(currentConfig)
   let currentSession: MarkdownLanguageToolSession | null = null
+  let cachedBaseConfig = currentConfig
+  let cachedBaseCapability = currentCapability
+  let lastAppliedAttrKey = ''
 
-  const baseCapability = () =>
-    resolveMarkdownLanguageToolCapability(currentConfig)
+  const baseCapability = () => {
+    if (cachedBaseConfig !== currentConfig) {
+      cachedBaseConfig = currentConfig
+      cachedBaseCapability = resolveMarkdownLanguageToolCapability(currentConfig)
+    }
+    return cachedBaseCapability
+  }
 
   const applyAttributes = () => {
     const base = baseCapability()
+    const autocorrect = base.autocorrect ? 'on' : 'off'
+    const writingSuggestions =
+      base.nativeWritingTools === 'disabled' ? 'false' : 'true'
+    const lang = base.lang ?? ''
+    const attrKey = `${base.spellcheck ? 1 : 0}\0${lang}\0${autocorrect}\0${writingSuggestions}`
+    if (attrKey === lastAppliedAttrKey) return
+    lastAppliedAttrKey = attrKey
     textarea.spellcheck = base.spellcheck
-    textarea.lang = base.lang ?? ''
+    textarea.lang = lang
     textarea.autocapitalize = 'sentences'
     textarea.autocomplete = 'off'
-    const autocorrect = base.autocorrect ? 'on' : 'off'
     if (textarea.setAttribute) {
       textarea.setAttribute('autocorrect', autocorrect)
-      textarea.setAttribute(
-        'writingsuggestions',
-        base.nativeWritingTools === 'disabled' ? 'false' : 'true',
-      )
+      textarea.setAttribute('writingsuggestions', writingSuggestions)
     } else {
       textarea.autocorrect = autocorrect
     }
@@ -288,7 +302,8 @@ export const bindMarkdownWebLanguageTools = (
   ): MarkdownLanguageToolCommitResult => {
     const unavailableReason = unavailableReasonFor(kind)
     if (unavailableReason) return rejected(unavailableReason)
-    if (!currentProjection || !currentAnchorMap) {
+    const resolvedAnchorMap = currentAnchorMap ?? currentAnchorMapGetter?.()
+    if (!currentProjection || !resolvedAnchorMap) {
       return rejected('projection-unavailable')
     }
     if (currentProjectionRevision === undefined) {
@@ -296,7 +311,7 @@ export const bindMarkdownWebLanguageTools = (
     }
     if (!currentSession) return rejected('session-required')
     return planMarkdownWebReplacement({
-      anchorMap: currentAnchorMap,
+      anchorMap: resolvedAnchorMap,
       currentDocumentIdentity: documentIdentity,
       currentRevision,
       currentSelection: targetSelection,
@@ -374,6 +389,7 @@ export const bindMarkdownWebLanguageTools = (
     updateState(input: {
       readonly anchorMap?: MarkdownAnchorMap
       readonly config?: MarkdownLanguageToolConfig
+      readonly getAnchorMap?: () => MarkdownAnchorMap | undefined
       readonly projection?: MarkdownStableProjection
       readonly projectionRevision?: number
       readonly revision: number
@@ -383,12 +399,13 @@ export const bindMarkdownWebLanguageTools = (
       currentSource = input.source
       currentConfig = input.config ?? currentConfig
       currentAnchorMap = input.anchorMap
+      currentAnchorMapGetter = input.getAnchorMap
       currentProjection = input.projection
       currentProjectionRevision = input.projection
         ? input.projectionRevision
         : undefined
       currentSession = null
-      currentCapability = resolveMarkdownLanguageToolCapability(currentConfig)
+      currentCapability = baseCapability()
       applyAttributes()
       return currentCapability
     },
@@ -401,9 +418,13 @@ export const bindMarkdownWebLanguageTools = (
       readonly readonly?: boolean
       readonly selection?: MarkdownEditorSelection
     }) {
+      if (input.mode !== undefined) currentMode = input.mode
       currentCapability = localCapability(input)
       // Context suppression remains local; do not disable the textarea globally.
-      textarea.spellcheck = baseCapability().spellcheck
+      const baseSpellcheck = baseCapability().spellcheck
+      if (textarea.spellcheck !== baseSpellcheck) {
+        textarea.spellcheck = baseSpellcheck
+      }
       return currentCapability
     },
 

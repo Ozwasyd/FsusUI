@@ -145,6 +145,25 @@ public class FsusSiteHeader : ContentControl
 
   public bool HasMobileSecondaryActions => MobileSecondaryActionsContent is not null;
 
+  internal void ApplyShellState(
+    string nextAccessibleName,
+    bool nextSticky,
+    object? nextBrandContent,
+    object? nextDesktopNav,
+    object? nextDesktopActions,
+    object? nextMobilePrimary,
+    object? nextMobileSecondary)
+  {
+    accessibleName = nextAccessibleName;
+    isSticky = nextSticky;
+    brandContent = nextBrandContent;
+    desktopNavigationContent = nextDesktopNav;
+    desktopActionsContent = nextDesktopActions;
+    mobilePrimaryActionsContent = nextMobilePrimary;
+    mobileSecondaryActionsContent = nextMobileSecondary;
+    SyncState();
+  }
+
   internal void SyncState()
   {
     FsusComponentClasses.Ensure(this, "fsus-sticky", isSticky);
@@ -195,8 +214,11 @@ public class FsusSiteHeader : ContentControl
 public class FsusPublicShell : ContentControl
 {
   private readonly List<FsusPublicShellNavigationState> desktopNavigationItems = [];
+  private readonly ReadOnlyCollection<FsusPublicShellNavigationState> desktopNavigationItemsReadOnly;
   private readonly List<FsusPublicShellNavigationState> mobileNavigationItems = [];
+  private readonly ReadOnlyCollection<FsusPublicShellNavigationState> mobileNavigationItemsReadOnly;
   private readonly List<string> keyboardOrder = [];
+  private readonly ReadOnlyCollection<string> keyboardOrderReadOnly;
   private string accessibleName = "Public shell";
   private string brand = string.Empty;
   private string brandHref = "/";
@@ -207,6 +229,9 @@ public class FsusPublicShell : ContentControl
 
   public FsusPublicShell()
   {
+    desktopNavigationItemsReadOnly = desktopNavigationItems.AsReadOnly();
+    mobileNavigationItemsReadOnly = mobileNavigationItems.AsReadOnly();
+    keyboardOrderReadOnly = keyboardOrder.AsReadOnly();
     FsusComponentClasses.SetBaseClasses(this, "fsus-public-shell");
     Focusable = true;
     SyncState();
@@ -217,12 +242,12 @@ public class FsusPublicShell : ContentControl
   public Collection<FsusPublicShellNavigationItem> NavigationItems { get; } = [];
 
   public IReadOnlyList<FsusPublicShellNavigationState> DesktopNavigationItems =>
-    desktopNavigationItems.AsReadOnly();
+    desktopNavigationItemsReadOnly;
 
   public IReadOnlyList<FsusPublicShellNavigationState> MobileNavigationItems =>
-    mobileNavigationItems.AsReadOnly();
+    mobileNavigationItemsReadOnly;
 
-  public IReadOnlyList<string> KeyboardOrder => keyboardOrder.AsReadOnly();
+  public IReadOnlyList<string> KeyboardOrder => keyboardOrderReadOnly;
 
   public string AccessibleName
   {
@@ -318,9 +343,15 @@ public class FsusPublicShell : ContentControl
       return ValueTask.FromResult(false);
     }
 
-    var currentIndex = Math.Max(
-      0,
-      NavigationItems.ToList().FindIndex((item) => item.Key == FocusedNavigationKey));
+    var currentIndex = 0;
+    for (var i = 0; i < NavigationItems.Count; i += 1)
+    {
+      if (NavigationItems[i].Key == FocusedNavigationKey)
+      {
+        currentIndex = i;
+        break;
+      }
+    }
     var nextIndex = key switch
     {
       Key.Right or Key.Down => Math.Min(NavigationItems.Count - 1, currentIndex + 1),
@@ -342,18 +373,27 @@ public class FsusPublicShell : ContentControl
 
   private void SyncState()
   {
-    if (NavigationItems.Count > 0 &&
-      !NavigationItems.Any((item) => item.Key == FocusedNavigationKey))
+    var navCount = NavigationItems.Count;
+    var hasFocused = false;
+    var hasActive = false;
+    for (var i = 0; i < navCount; i += 1)
     {
-      FocusedNavigationKey = NavigationItems.Any((item) => item.Key == activeNav)
-        ? activeNav
-        : NavigationItems[0].Key;
+      var key = NavigationItems[i].Key;
+      if (key == FocusedNavigationKey) hasFocused = true;
+      if (key == activeNav) hasActive = true;
+    }
+    if (navCount > 0 && !hasFocused)
+    {
+      FocusedNavigationKey = hasActive ? activeNav : NavigationItems[0].Key;
     }
 
     desktopNavigationItems.Clear();
     mobileNavigationItems.Clear();
-    foreach (var item in NavigationItems)
+    keyboardOrder.Clear();
+    keyboardOrder.Add("brand");
+    for (var i = 0; i < navCount; i += 1)
     {
+      var item = NavigationItems[i];
       var state = new FsusPublicShellNavigationState(
         item.Key,
         item.Label,
@@ -362,29 +402,26 @@ public class FsusPublicShell : ContentControl
         item.Key == FocusedNavigationKey);
       desktopNavigationItems.Add(state);
       mobileNavigationItems.Add(state);
+      keyboardOrder.Add(item.Key);
     }
 
     HasActiveNavIndicator =
-      ActiveNavMotion == FsusPublicShellActiveNavMotion.Indicator &&
-      NavigationItems.Any((item) => item.Key == activeNav);
+      ActiveNavMotion == FsusPublicShellActiveNavMotion.Indicator && hasActive;
 
-    keyboardOrder.Clear();
-    keyboardOrder.Add("brand");
-    keyboardOrder.AddRange(NavigationItems.Select((item) => item.Key));
-    if (HasAuthLink)
+    var hasAuth = HasAuthLink;
+    if (hasAuth)
     {
       keyboardOrder.Add("auth");
     }
 
-    Header.AccessibleName = "Site header";
-    Header.IsSticky = sticky;
-    Header.BrandContent = string.IsNullOrWhiteSpace(brand) ? null : brand;
-    Header.DesktopNavigationContent =
-      desktopNavigationItems.Count == 0 ? null : desktopNavigationItems.AsReadOnly();
-    Header.DesktopActionsContent = HasAuthLink ? authLabel : null;
-    Header.MobilePrimaryActionsContent = IsMobile && HasAuthLink ? authLabel : null;
-    Header.MobileSecondaryActionsContent =
-      IsMobile && mobileNavigationItems.Count > 0 ? mobileNavigationItems.AsReadOnly() : null;
+    Header.ApplyShellState(
+      "Site header",
+      sticky,
+      string.IsNullOrWhiteSpace(brand) ? null : brand,
+      desktopNavigationItems.Count == 0 ? null : desktopNavigationItemsReadOnly,
+      hasAuth ? authLabel : null,
+      IsMobile && hasAuth ? authLabel : null,
+      IsMobile && mobileNavigationItems.Count > 0 ? mobileNavigationItemsReadOnly : null);
 
     FsusLayoutMetrics.SyncBreakpointClasses(this, Breakpoint);
     FsusComponentClasses.Ensure(this, "fsus-mobile", IsMobile);
@@ -409,10 +446,12 @@ public class FsusPublicShell : ContentControl
 public class FsusResponsiveCollection : ContentControl
 {
   private readonly List<string> visibleItemKeys = [];
+  private readonly ReadOnlyCollection<string> visibleItemKeysReadOnly;
   private string accessibleName = "Responsive collection";
 
   public FsusResponsiveCollection()
   {
+    visibleItemKeysReadOnly = visibleItemKeys.AsReadOnly();
     FsusComponentClasses.SetBaseClasses(this, "fsus-responsive-collection");
     Focusable = true;
     SyncState();
@@ -420,7 +459,7 @@ public class FsusResponsiveCollection : ContentControl
 
   public Collection<FsusResponsiveCollectionItem> Items { get; } = [];
 
-  public IReadOnlyList<string> VisibleItemKeys => visibleItemKeys.AsReadOnly();
+  public IReadOnlyList<string> VisibleItemKeys => visibleItemKeysReadOnly;
 
   public string AccessibleName
   {
@@ -463,7 +502,15 @@ public class FsusResponsiveCollection : ContentControl
       return ValueTask.FromResult(false);
     }
 
-    var currentIndex = Math.Max(0, Items.ToList().FindIndex((item) => item.Key == FocusedKey));
+    var currentIndex = 0;
+    for (var i = 0; i < Items.Count; i += 1)
+    {
+      if (Items[i].Key == FocusedKey)
+      {
+        currentIndex = i;
+        break;
+      }
+    }
     var nextIndex = key switch
     {
       Key.Down or Key.Right => Math.Min(Items.Count - 1, currentIndex + 1),
@@ -486,9 +533,15 @@ public class FsusResponsiveCollection : ContentControl
   private void SyncState()
   {
     visibleItemKeys.Clear();
-    visibleItemKeys.AddRange(Items.Select((item) => item.Key));
+    var hasFocusedKey = false;
+    for (var i = 0; i < Items.Count; i += 1)
+    {
+      var key = Items[i].Key;
+      visibleItemKeys.Add(key);
+      if (key == FocusedKey) hasFocusedKey = true;
+    }
 
-    if (Items.Count > 0 && !Items.Any((item) => item.Key == FocusedKey))
+    if (Items.Count > 0 && !hasFocusedKey)
     {
       FocusedKey = Items[0].Key;
     }

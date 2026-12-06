@@ -9,7 +9,7 @@ import {
   type PropType,
 } from 'vue'
 import { useFsusSize, type FsusSize } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import { FsusIconCheck, FsusIconMinus } from '@fsusui/icons'
 import { FSUS_FORM_ITEM_KEY } from '../form/context'
 
 export type FsusCheckboxValue = string | number | boolean
@@ -36,8 +36,8 @@ export const FsusCheckboxGroup = defineComponent({
   setup(props, { emit, slots }) {
     const formItem = inject(FSUS_FORM_ITEM_KEY, undefined)
     const resolvedSize = useFsusSize(
-      computed(() => props.size),
-      computed(() => formItem?.value.size),
+      () => props.size,
+      () => formItem?.value.size,
     )
     const checkedSet = computed(() => new Set(props.modelValue))
 
@@ -86,8 +86,8 @@ export const FsusCheckbox = defineComponent({
     const group = inject(CHECKBOX_GROUP_KEY, undefined)
     const formItem = inject(FSUS_FORM_ITEM_KEY, undefined)
     const resolvedSize = useFsusSize(
-      computed(() => props.size),
-      computed(() => group?.size.value ?? formItem?.value.size),
+      () => props.size,
+      () => group?.size.value ?? formItem?.value.size,
     )
     const isChecked = computed(() =>
       group && props.value !== undefined
@@ -131,9 +131,9 @@ export const FsusCheckbox = defineComponent({
           }),
           h('span', { class: 'fsus-checkbox__box', 'aria-hidden': 'true' }, [
             props.indeterminate
-              ? h(FsusIcon, { name: 'minus', size: 12 })
+              ? h(FsusIconMinus, { size: 12 })
               : isChecked.value
-                ? h(FsusIcon, { name: 'check', size: 12 })
+                ? h(FsusIconCheck, { size: 12 })
                 : null,
           ]),
           slots.default || props.label
@@ -156,8 +156,8 @@ export const FsusCheckboxButton = defineComponent({
     const group = inject(CHECKBOX_GROUP_KEY, undefined)
     const formItem = inject(FSUS_FORM_ITEM_KEY, undefined)
     const resolvedSize = useFsusSize(
-      computed(() => props.size),
-      computed(() => group?.size.value ?? formItem?.value.size),
+      () => props.size,
+      () => group?.size.value ?? formItem?.value.size,
     )
     const isChecked = computed(() => Boolean(group?.checkedSet.value.has(props.value)))
     const isDisabled = computed(

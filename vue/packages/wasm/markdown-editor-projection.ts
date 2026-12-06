@@ -6,8 +6,12 @@ import {
 import { mergeMarkdownDirectiveSyntax } from './markdown-directive-syntax'
 import {
   collectMarkdownSyntaxNodesFromParser,
+  collectMarkdownSyntaxTapeFromParser,
   readMarkdownParserSyntaxKinds,
 } from './markdown-syntax-collect'
+import { collectMarkdownAnchorNodes } from './markdown-anchor-grammar'
+import { collectMarkdownCaptionNodes } from './markdown-caption-directive'
+import { collectMarkdownEmbedNodes } from './markdown-embed-directive'
 import { createMarkdownSourceCoordinateMap } from './markdown-source-coordinate-map'
 
 export const MARKDOWN_EDITOR_PROJECTION_PARSER = MARKDOWN_RENDER_PARSER
@@ -387,6 +391,290 @@ export const createMarkdownEditorProjection = (
     normalizedSource,
     {},
   )
+
+  // Fast fused path: when no custom directives exist (99%+ of docs), decode the WASM
+  // binary tape directly into frozen MarkdownEditorSyntaxNode objects with zero
+  // intermediate MarkdownParserSyntaxNode / range allocations and zero duplicate ASCII scan.
+  const embeds = collectMarkdownEmbedNodes(normalizedSource)
+  const captions = collectMarkdownCaptionNodes(normalizedSource)
+  const anchors = collectMarkdownAnchorNodes(normalizedSource)
+  if (embeds.length === 0 && captions.length === 0 && anchors.length === 0) {
+    const tapeResult = collectMarkdownSyntaxTapeFromParser(normalizedSource)
+    if (tapeResult !== null) {
+      const { tape, kinds, diagCodes, alignments, isAscii } = tapeResult
+      const nodeCount = tape.length > 0 ? tape[0]! : 0
+      const toUtf16 = isAscii ? null : utf8OffsetToNormalizedUtf16(normalizedSource)
+      const nodes: MarkdownEditorSyntaxNode[] = new Array(nodeCount)
+      const diagnostics: MarkdownEditorProjectionDiagnostic[] = []
+      const mapRange = (start: number, end: number): MarkdownEditorSourceRange =>
+        Object.freeze({
+          start: toUtf16 ? toUtf16(start) : start,
+          end: toUtf16 ? toUtf16(end) : end,
+        })
+      const toRawRangeFromNorm = (norm: MarkdownEditorSourceRange) =>
+        sameRawAndNormalized ? norm : Object.freeze(coordinates.toRawRange(norm))
+
+      let pos = 1
+      let prevStart = -1
+      let prevEnd = 0
+      let prevKind = ''
+      let alreadySorted = true
+      const rawOrderMeta = new Array<{
+        start: number
+        end: number
+        kind: string
+        node: MarkdownEditorSyntaxNode
+      }>(nodeCount)
+
+      for (let i = 0; i < nodeCount; i += 1) {
+        const kindIdx = tape[pos++]!
+        const kind = kinds[kindIdx] ?? 'malformed'
+        const u8Start = tape[pos++]!
+        const u8End = tape[pos++]!
+        const status: 'valid' | 'malformed' = tape[pos++]! === 1 ? 'malformed' : 'valid'
+        const diagCode = diagCodes[tape[pos++]!] ?? null
+        const hasParent = tape[pos++]! === 1
+        const parentU8Start = tape[pos++]!
+        const parentU8End = tape[pos++]!
+
+        if (
+          alreadySorted &&
+          i > 0 &&
+          (prevStart > u8Start ||
+            (prevStart === u8Start &&
+              (prevEnd < u8End || (prevEnd === u8End && prevKind > kind))))
+        ) {
+          alreadySorted = false
+        }
+        prevStart = u8Start
+        prevEnd = u8End
+        prevKind = kind
+
+        const contentCount = tape[pos++]!
+        let normalizedContentRanges: readonly MarkdownEditorSourceRange[]
+        let rawContentRanges: readonly MarkdownEditorSourceRange[]
+        if (contentCount === 0) {
+          normalizedContentRanges = EMPTY_FROZEN_RANGES
+          rawContentRanges = EMPTY_FROZEN_RANGES
+        } else if (sameRawAndNormalized) {
+          const list = new Array<MarkdownEditorSourceRange>(contentCount)
+          for (let j = 0; j < contentCount; j += 1) {
+            list[j] = mapRange(tape[pos++]!, tape[pos++]!)
+          }
+          const frozen = Object.freeze(list)
+          normalizedContentRanges = frozen
+          rawContentRanges = frozen
+        } else {
+          const nList = new Array<MarkdownEditorSourceRange>(contentCount)
+          const rList = new Array<MarkdownEditorSourceRange>(contentCount)
+          for (let j = 0; j < contentCount; j += 1) {
+            const norm = mapRange(tape[pos++]!, tape[pos++]!)
+            nList[j] = norm
+            rList[j] = Object.freeze(coordinates.toRawRange(norm))
+          }
+          normalizedContentRanges = Object.freeze(nList)
+          rawContentRanges = Object.freeze(rList)
+        }
+
+        const markerCount = tape[pos++]!
+        let normalizedMarkerRanges: readonly MarkdownEditorSourceRange[]
+        let rawMarkerRanges: readonly MarkdownEditorSourceRange[]
+        if (markerCount === 0) {
+          normalizedMarkerRanges = EMPTY_FROZEN_RANGES
+          rawMarkerRanges = EMPTY_FROZEN_RANGES
+        } else if (sameRawAndNormalized) {
+          const list = new Array<MarkdownEditorSourceRange>(markerCount)
+          for (let j = 0; j < markerCount; j += 1) {
+            list[j] = mapRange(tape[pos++]!, tape[pos++]!)
+          }
+          const frozen = Object.freeze(list)
+          normalizedMarkerRanges = frozen
+          rawMarkerRanges = frozen
+        } else {
+          const nList = new Array<MarkdownEditorSourceRange>(markerCount)
+          const rList = new Array<MarkdownEditorSourceRange>(markerCount)
+          for (let j = 0; j < markerCount; j += 1) {
+            const norm = mapRange(tape[pos++]!, tape[pos++]!)
+            nList[j] = norm
+            rList[j] = Object.freeze(coordinates.toRawRange(norm))
+          }
+          normalizedMarkerRanges = Object.freeze(nList)
+          rawMarkerRanges = Object.freeze(rList)
+        }
+
+        const childCount = tape[pos++]!
+        let childNormalizedRanges: readonly MarkdownEditorSourceRange[]
+        let childRawRanges: readonly MarkdownEditorSourceRange[]
+        if (childCount === 0) {
+          childNormalizedRanges = EMPTY_FROZEN_RANGES
+          childRawRanges = EMPTY_FROZEN_RANGES
+        } else if (sameRawAndNormalized) {
+          const list = new Array<MarkdownEditorSourceRange>(childCount)
+          for (let j = 0; j < childCount; j += 1) {
+            list[j] = mapRange(tape[pos++]!, tape[pos++]!)
+          }
+          const frozen = Object.freeze(list)
+          childNormalizedRanges = frozen
+          childRawRanges = frozen
+        } else {
+          const nList = new Array<MarkdownEditorSourceRange>(childCount)
+          const rList = new Array<MarkdownEditorSourceRange>(childCount)
+          for (let j = 0; j < childCount; j += 1) {
+            const norm = mapRange(tape[pos++]!, tape[pos++]!)
+            nList[j] = norm
+            rList[j] = Object.freeze(coordinates.toRawRange(norm))
+          }
+          childNormalizedRanges = Object.freeze(nList)
+          childRawRanges = Object.freeze(rList)
+        }
+
+        const tableRowCount = tape[pos++]!
+        let table: MarkdownEditorTableSyntaxProjection | undefined
+        if (tableRowCount > 0) {
+          const separatorRow = tape[pos++]!
+          const alignCount = tape[pos++]!
+          const tableAlignments = new Array<MarkdownEditorTableAlignment>(alignCount)
+          for (let a = 0; a < alignCount; a += 1) {
+            tableAlignments[a] = alignments[tape[pos++]!] ?? 'none'
+          }
+          const rows = new Array<MarkdownEditorTableSyntaxRow>(tableRowCount)
+          for (let r = 0; r < tableRowCount; r += 1) {
+            const rowNorm = mapRange(tape[pos++]!, tape[pos++]!)
+            const cellCount = tape[pos++]!
+            let normalizedCellRanges: readonly MarkdownEditorSourceRange[]
+            let rawCellRanges: readonly MarkdownEditorSourceRange[]
+            if (cellCount === 0) {
+              normalizedCellRanges = EMPTY_FROZEN_RANGES
+              rawCellRanges = EMPTY_FROZEN_RANGES
+            } else if (sameRawAndNormalized) {
+              const cList = new Array<MarkdownEditorSourceRange>(cellCount)
+              for (let c = 0; c < cellCount; c += 1) {
+                cList[c] = mapRange(tape[pos++]!, tape[pos++]!)
+              }
+              const frozen = Object.freeze(cList)
+              normalizedCellRanges = frozen
+              rawCellRanges = frozen
+            } else {
+              const nList = new Array<MarkdownEditorSourceRange>(cellCount)
+              const rList = new Array<MarkdownEditorSourceRange>(cellCount)
+              for (let c = 0; c < cellCount; c += 1) {
+                const norm = mapRange(tape[pos++]!, tape[pos++]!)
+                nList[c] = norm
+                rList[c] = Object.freeze(coordinates.toRawRange(norm))
+              }
+              normalizedCellRanges = Object.freeze(nList)
+              rawCellRanges = Object.freeze(rList)
+            }
+            rows[r] = Object.freeze({
+              normalizedRange: rowNorm,
+              rawRange: toRawRangeFromNorm(rowNorm),
+              normalizedCellRanges,
+              rawCellRanges,
+            })
+          }
+          table = Object.freeze({
+            rows: Object.freeze(rows),
+            separatorRow,
+            alignments: Object.freeze(tableAlignments),
+          })
+        }
+
+        const normalizedRange = mapRange(u8Start, u8End)
+        const rawRange = toRawRangeFromNorm(normalizedRange)
+        const parentNormalizedRange = hasParent
+          ? mapRange(parentU8Start, parentU8End)
+          : null
+        const parentRawRange = parentNormalizedRange
+          ? toRawRangeFromNorm(parentNormalizedRange)
+          : null
+        const blockIdentity = `block:${sourceIdentity}:${i}`
+        const frozenNode: MarkdownEditorSyntaxNode = Object.freeze({
+          blockIdentity,
+          kind,
+          status,
+          diagnosticCode: diagCode,
+          presentation:
+            status === 'malformed'
+              ? ('unsupported-error' as const)
+              : presentationForSyntaxKind(kind),
+          normalizedRange,
+          rawRange,
+          normalizedContentRanges,
+          rawContentRanges,
+          normalizedMarkerRanges,
+          rawMarkerRanges,
+          parentNormalizedRange,
+          parentRawRange,
+          childNormalizedRanges,
+          childRawRanges,
+          ...(table ? { table } : {}),
+        })
+        nodes[i] = frozenNode
+        rawOrderMeta[i] = { start: u8Start, end: u8End, kind, node: frozenNode }
+        if (status === 'malformed') {
+          const code = diagCode ?? 'malformed-syntax'
+          diagnostics.push(
+            Object.freeze({
+              code,
+              message: `malformed markdown syntax: ${code}`,
+              blockIdentity,
+              normalizedRange,
+              rawRange,
+            }),
+          )
+        }
+      }
+
+      if (!alreadySorted) {
+        rawOrderMeta.sort((left, right) => {
+          if (left.start !== right.start) return left.start - right.start
+          if (left.end !== right.end) return right.end - left.end
+          return left.kind < right.kind ? -1 : left.kind > right.kind ? 1 : 0
+        })
+        diagnostics.length = 0
+        for (let i = 0; i < nodeCount; i += 1) {
+          const base = rawOrderMeta[i]!.node
+          const blockIdentity = `block:${sourceIdentity}:${i}`
+          const rekeyed: MarkdownEditorSyntaxNode =
+            base.blockIdentity === blockIdentity
+              ? base
+              : Object.freeze({ ...base, blockIdentity })
+          nodes[i] = rekeyed
+          if (rekeyed.status === 'malformed') {
+            const code = rekeyed.diagnosticCode ?? 'malformed-syntax'
+            diagnostics.push(
+              Object.freeze({
+                code,
+                message: `malformed markdown syntax: ${code}`,
+                blockIdentity,
+                normalizedRange: rekeyed.normalizedRange,
+                rawRange: rekeyed.rawRange,
+              }),
+            )
+          }
+        }
+      }
+
+      return Object.freeze({
+        identity: Object.freeze({
+          parser: MARKDOWN_EDITOR_PROJECTION_PARSER,
+          rawSource: coordinates.rawSource,
+          normalizedSource,
+          version: MARKDOWN_RENDERER_VERSION,
+          sourceIdentity,
+        }),
+        nodes: Object.freeze(nodes),
+        diagnostics: Object.freeze(diagnostics),
+        syntaxCoverage: Object.freeze({
+          parser: MARKDOWN_EDITOR_PROJECTION_PARSER,
+          version: MARKDOWN_RENDERER_VERSION,
+          kinds: MARKDOWN_EDITOR_REQUIRED_SYNTAX_KINDS,
+          presentation: MARKDOWN_EDITOR_KIND_PRESENTATION,
+        }),
+      })
+    }
+  }
+
   const parserNodes = collectMarkdownSyntaxNodesFromParser(normalizedSource)
   const directed = mergeMarkdownDirectiveSyntax(normalizedSource, parserNodes)
 

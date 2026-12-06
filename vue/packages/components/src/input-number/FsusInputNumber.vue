@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject } from 'vue'
 import { clamp, useFsusSize, type FsusSize } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import { FsusIconMinus, FsusIconPlus } from '@fsusui/icons'
 import { FSUS_FORM_ITEM_KEY } from '../form/context'
 
 defineOptions({ name: 'FsusInputNumber' })
@@ -35,8 +35,8 @@ const emit = defineEmits<{ change: [value: number | undefined] }>()
 
 const formItem = inject(FSUS_FORM_ITEM_KEY, undefined)
 const resolvedSize = useFsusSize(
-  computed(() => size),
-  computed(() => formItem?.value.size),
+  () => size,
+  () => formItem?.value.size,
 )
 const isDisabled = computed(() => disabled || Boolean(formItem?.value.disabled))
 
@@ -90,7 +90,7 @@ const onInput = (event: Event) => {
       :disabled="!canDecrease"
       @click="stepBy(-step)"
     >
-      <FsusIcon name="minus" :size="14" />
+      <FsusIconMinus :size="14" />
     </button>
     <input
       :id="formItem?.id"
@@ -117,7 +117,7 @@ const onInput = (event: Event) => {
       :disabled="!canIncrease"
       @click="stepBy(step)"
     >
-      <FsusIcon name="plus" :size="14" />
+      <FsusIconPlus :size="14" />
     </button>
   </div>
 </template>

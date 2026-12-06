@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, ref, useAttrs, type AriaAttributes, type StyleValue } from 'vue'
 import { useFsusLocale, useFsusSize, type FsusSize } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import { FsusIconCircleClose, FsusIconHide, FsusIconView } from '@fsusui/icons'
 import { FSUS_FORM_ITEM_KEY } from '../form/context'
 
 defineOptions({ name: 'FsusInput', inheritAttrs: false })
@@ -63,15 +63,15 @@ const isInvalid = computed(() => invalid || Boolean(formItem?.value.invalid))
 
 const nativeId = computed(() => id ?? (attrs.id as string | undefined) ?? formItem?.value.id)
 const mergedDescribedBy = computed(() => {
-  const parts: string[] = []
   const explicit = attrs['aria-describedby']
-  if (typeof explicit === 'string' && explicit.trim()) {
-    parts.push(...explicit.trim().split(/\s+/u))
-  }
-  if (formItem?.value.invalid && formItem.value.errorId && !parts.includes(formItem.value.errorId)) {
-    parts.push(formItem.value.errorId)
-  }
-  return parts.length > 0 ? parts.join(' ') : undefined
+  const hasExplicit = typeof explicit === 'string' && explicit.trim().length > 0
+  const errorId = formItem?.value.invalid ? formItem.value.errorId : undefined
+  if (!hasExplicit) return errorId || undefined
+  const trimmed = (explicit as string).trim()
+  if (!errorId) return trimmed
+  const parts = trimmed.split(/\s+/u)
+  if (!parts.includes(errorId)) parts.push(errorId)
+  return parts.join(' ')
 })
 const nativeAriaInvalid = computed<AriaAttributes['aria-invalid']>(() =>
   attrs['aria-invalid'] !== undefined
@@ -86,8 +86,8 @@ const rootStyleAttr = computed(() =>
     : undefined,
 )
 const nativeAttrs = computed(() => {
-  const forwarded: Record<string, unknown> = {}
-  for (const [key, val] of Object.entries(attrs)) {
+  let forwarded: Record<string, unknown> | undefined
+  for (const key in attrs) {
     if (
       key === 'class' ||
       key === 'style' ||
@@ -97,7 +97,8 @@ const nativeAttrs = computed(() => {
     ) {
       continue
     }
-    forwarded[key] = val
+    if (!forwarded) forwarded = {}
+    forwarded[key] = attrs[key]
   }
   return forwarded
 })
@@ -229,7 +230,7 @@ defineExpose({
           :aria-label="t('common.clear')"
           @click="clear"
         >
-          <FsusIcon name="circle-close" :size="14" />
+          <FsusIconCircleClose :size="14" />
         </button>
         <button
           v-if="showPassword && type === 'password'"
@@ -238,7 +239,8 @@ defineExpose({
           :aria-label="passwordVisible ? 'Hide password' : 'Show password'"
           @click="passwordVisible = !passwordVisible"
         >
-          <FsusIcon :name="passwordVisible ? 'view' : 'hide'" :size="14" />
+          <FsusIconView v-if="passwordVisible" :size="14" />
+          <FsusIconHide v-else :size="14" />
         </button>
         <span v-if="showWordLimit && maxlength" class="fsus-input__count">
           {{ nativeValue.length }}/{{ maxlength }}

@@ -1,8 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { formatTime, parseTime, useFsusLocale, type FsusSize } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import { FsusIconCircleClose, FsusIconClock } from '@fsusui/icons'
 import FsusPopover from '../popover/FsusPopover.vue'
+import {
+  HOUR_LABELS,
+  HOURS_LIST as HOURS,
+  SIXTY_LABELS,
+  SIXTY_LIST as SIXTY,
+} from '../date-picker/picker-constants'
 
 defineOptions({ name: 'FsusTimePicker' })
 
@@ -31,8 +37,10 @@ const { t } = useFsusLocale()
 const open = ref(false)
 const parsed = computed(() => parseTime(model.value) ?? { hours: 0, minutes: 0, seconds: 0 })
 
-const hours = Array.from({ length: 24 }, (_, i) => i)
-const sixty = Array.from({ length: 60 }, (_, i) => i)
+const hours = HOURS
+const sixty = SIXTY
+const hourLabels = HOUR_LABELS
+const sixtyLabels = SIXTY_LABELS
 
 const setPart = (part: 'hours' | 'minutes' | 'seconds', val: number) => {
   const next = { ...parsed.value, [part]: val }
@@ -56,7 +64,7 @@ const setPart = (part: 'hours' | 'minutes' | 'seconds', val: number) => {
         :data-open="open ? '' : undefined"
         :data-disabled="disabled ? '' : undefined"
       >
-        <FsusIcon name="clock" :size="14" class="fsus-date-picker__prefix" />
+        <FsusIconClock :size="14" class="fsus-date-picker__prefix" />
         <div class="fsus-select__selection">
           <span v-if="model" class="fsus-select__value">{{ model }}</span>
           <span v-else class="fsus-select__placeholder">
@@ -70,7 +78,7 @@ const setPart = (part: 'hours' | 'minutes' | 'seconds', val: number) => {
           :aria-label="t('common.clear')"
           @click.stop="model = ''; emit('change', '')"
         >
-          <FsusIcon name="circle-close" :size="14" />
+          <FsusIconCircleClose :size="14" />
         </button>
       </div>
     </template>
@@ -85,7 +93,7 @@ const setPart = (part: 'hours' | 'minutes' | 'seconds', val: number) => {
           :data-selected="parsed.hours === h ? '' : undefined"
           @click="setPart('hours', h)"
         >
-          {{ String(h).padStart(2, '0') }}
+          {{ hourLabels[h] }}
         </button>
       </div>
       <div class="fsus-time-panel__col" aria-label="Minutes">
@@ -97,7 +105,7 @@ const setPart = (part: 'hours' | 'minutes' | 'seconds', val: number) => {
           :data-selected="parsed.minutes === m ? '' : undefined"
           @click="setPart('minutes', m)"
         >
-          {{ String(m).padStart(2, '0') }}
+          {{ sixtyLabels[m] }}
         </button>
       </div>
       <div v-if="showSeconds" class="fsus-time-panel__col" aria-label="Seconds">
@@ -109,7 +117,7 @@ const setPart = (part: 'hours' | 'minutes' | 'seconds', val: number) => {
           :data-selected="parsed.seconds === s ? '' : undefined"
           @click="setPart('seconds', s)"
         >
-          {{ String(s).padStart(2, '0') }}
+          {{ sixtyLabels[s] }}
         </button>
       </div>
     </div>

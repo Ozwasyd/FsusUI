@@ -295,6 +295,46 @@ const decodeSyntaxTape = (
   return nodes
 }
 
+export interface MarkdownParserSyntaxTape {
+  readonly tape: Uint32Array
+  readonly kinds: readonly string[]
+  readonly diagCodes: readonly (string | null)[]
+  readonly alignments: readonly MarkdownParserTableAlignment[]
+  readonly isAscii: boolean
+}
+
+export const collectMarkdownSyntaxTapeFromParser = (
+  source: string,
+): MarkdownParserSyntaxTape | null => {
+  const exports = loadSyntaxCollectExports()
+  if (!exports || !exports.markdown_syntax_tape_ptr || !exports.markdown_syntax_tape_len) {
+    return null
+  }
+
+  const maxBytes = source.length * 3
+  const pointer = ensureInputBuffer(exports, maxBytes)
+  const dest = new Uint8Array(exports.memory.buffer, pointer, persistentInputCap)
+  const { written } = UTF8_ENCODER.encodeInto(source, dest)
+
+  const ok = exports.markdown_syntax_collect(pointer, written)
+  if (ok !== 1) {
+    throw new Error('markdown syntax collector rejected the source')
+  }
+
+  const tapeLen = exports.markdown_syntax_tape_len()
+  const tape =
+    tapeLen > 0
+      ? new Uint32Array(exports.memory.buffer, exports.markdown_syntax_tape_ptr(), tapeLen)
+      : new Uint32Array(0)
+  return {
+    tape,
+    kinds: readMarkdownParserSyntaxKinds(),
+    diagCodes: DIAG_CODES,
+    alignments: TABLE_ALIGNMENTS,
+    isAscii: written === source.length,
+  }
+}
+
 export const collectMarkdownSyntaxNodesFromParser = (
   source: string,
 ): MarkdownParserSyntaxNode[] => {

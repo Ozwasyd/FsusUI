@@ -1,6 +1,7 @@
 import type { ComputedRef, Ref } from 'vue'
 import {
   createMarkdownAnchorMap,
+  type MarkdownAnchorMap,
   type MarkdownDocumentIdentity,
   type MarkdownStableProjection,
 } from '@fsusui/wasm/markdown-runtime'
@@ -20,6 +21,7 @@ export interface UseEditorOutlineRevealOptions {
   ) => void
   readonly currentMode: Ref<MarkdownEditorMode>
   readonly documentIdentity: MarkdownDocumentIdentity
+  readonly editorAnchorMap?: ComputedRef<MarkdownAnchorMap | undefined>
   readonly editorProjection: ComputedRef<MarkdownStableProjection | undefined>
   readonly getRevision: () => number
   readonly getSource: () => string
@@ -46,6 +48,7 @@ export function useEditorOutlineReveal(options: UseEditorOutlineRevealOptions) {
     applyTypewriterScroll,
     currentMode,
     documentIdentity,
+    editorAnchorMap,
     editorProjection,
     getRevision,
     getSource,
@@ -81,7 +84,12 @@ export function useEditorOutlineReveal(options: UseEditorOutlineRevealOptions) {
     }
     const lineHeight =
       Number.parseFloat(window.getComputedStyle(textarea).lineHeight) || 20
-    const line = getSource().slice(0, range.start).split('\n').length - 1
+    const source = getSource()
+    const limit = Math.min(range.start, source.length)
+    let line = 0
+    for (let i = 0; i < limit; i += 1) {
+      if (source.charCodeAt(i) === 10) line += 1
+    }
     const top = Math.max(0, line * lineHeight - textarea.clientHeight / 3)
     if (typeof textarea.scrollTo === 'function') {
       const scrollTop = Math.min(
@@ -105,11 +113,13 @@ export function useEditorOutlineReveal(options: UseEditorOutlineRevealOptions) {
     const projection = editorProjection.value
     const source = getSource()
     return {
-      anchorMap: createMarkdownAnchorMap({
-        identity: documentIdentity,
-        projection,
-        source,
-      }),
+      anchorMap:
+        editorAnchorMap?.value ??
+        createMarkdownAnchorMap({
+          identity: documentIdentity,
+          projection,
+          source,
+        }),
       model: projection
         ? createMarkdownOutlineModelFromProjection(source, projection)
         : { items: [], projection: undefined },
