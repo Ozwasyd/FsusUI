@@ -49,17 +49,28 @@ export const useEditorCommandPalette = (options: {
       options.isComposing.value
     )
       return null
-    return resolveMarkdownSlashTrigger(
-      options.editorValue.value,
-      options.editorSelection.value.start,
-      {
-        blockOnly: true,
-        documentEpoch: options.documentIdentity.epoch,
-        isComposing: options.isComposing.value,
-        projection: options.editorProjection.value,
-        revision: options.editorRevision.value,
-      },
-    )
+    const value = options.editorValue.value
+    const caret = options.editorSelection.value.start
+    if (!Number.isInteger(caret) || caret < 0 || caret > value.length) {
+      return null
+    }
+    const lineStart = value.lastIndexOf('\n', Math.max(0, caret - 1)) + 1
+    let slashIndex = lineStart
+    while (
+      slashIndex < caret &&
+      (value.charCodeAt(slashIndex) === 32 ||
+        value.charCodeAt(slashIndex) === 9)
+    ) {
+      slashIndex += 1
+    }
+    if (value.charCodeAt(slashIndex) !== 47 /* '/' */) return null
+    return resolveMarkdownSlashTrigger(value, caret, {
+      blockOnly: true,
+      documentEpoch: options.documentIdentity.epoch,
+      isComposing: options.isComposing.value,
+      projection: options.editorProjection.value,
+      revision: options.editorRevision.value,
+    })
   })
 
   const slashCommands = computed(() => {
@@ -128,12 +139,13 @@ export const useEditorCommandPalette = (options: {
   const activePaletteIndex = ref(0)
   const paletteRestoreSelection = ref<MarkdownEditorSelection | null>(null)
 
-  const paletteCommandItems = computed(() =>
-    searchMarkdownEditorCommandSnapshot(
+  const paletteCommandItems = computed(() => {
+    if (!commandPaletteOpen.value) return []
+    return searchMarkdownEditorCommandSnapshot(
       options.commandSnapshot.value,
       paletteQuery.value,
-    ),
-  )
+    )
+  })
 
   const paletteCommands = computed(() =>
     paletteCommandItems.value.map((item) => item.command),

@@ -15,25 +15,61 @@ namespace FsusUI.Avalonia.Controls;
 
 public partial class FsusTree
 {
-  private void RefreshRows()
+  internal void RefreshRows()
   {
     SelectRowHost();
     if (expansionRowContexts is { } previousContexts && ReconcileExpansionRows(previousContexts))
     {
       return;
     }
+    var rowNodes = RowNodes;
+    var resolvedMinHeight = ResolveRowMinHeight();
+    var resolvedPadding = ResolveRowPadding();
+    if (!usingViewport && RowPresenter is null && ActiveInlineEdit is null &&
+      rowNodes.Count > 0 && rowsPanel.Children.Count == rowNodes.Count)
+    {
+      var canRecycle = true;
+      for (var i = 0; i < rowNodes.Count; i += 1)
+      {
+        if (rowsPanel.Children[i] is not Border { Child: FsusTreeLabel })
+        {
+          canRecycle = false;
+          break;
+        }
+      }
+      if (canRecycle)
+      {
+        renderedRows.Clear();
+        rowNodeViews.Clear();
+        for (var i = 0; i < rowNodes.Count; i += 1)
+        {
+          var view = rowNodes[i];
+          var context = CreateRowContext(view);
+          var row = (Border)rowsPanel.Children[i];
+          var margin = ResolveRowIndent(view.Level);
+          if (row.Margin != margin)
+          {
+            row.Margin = margin;
+          }
+          ApplyRowState(row, context, resolvedMinHeight, resolvedPadding);
+          UpdateNodeContentInPlace(row, view, context);
+          renderedRows[view.Node.Key] = row;
+          rowNodeViews[row] = view;
+        }
+        return;
+      }
+    }
+
     renderedRows.Clear();
     rowNodeViews.Clear();
     RowChildren.Clear();
-    var resolvedMinHeight = ResolveRowMinHeight();
-    var resolvedPadding = ResolveRowPadding();
     var hasCreateEdit = ActiveInlineEdit is { Kind: FsusTreeInlineEditKind.Create };
-    if (!hasCreateEdit && flattenedNodes.Count > 0)
+    if (!hasCreateEdit && rowNodes.Count > 0)
     {
-      var builtRows = new Control[flattenedNodes.Count];
-      for (var i = 0; i < flattenedNodes.Count; i += 1)
+      var builtRows = new Control[rowNodes.Count];
+      for (var i = 0; i < rowNodes.Count; i += 1)
       {
-        var view = flattenedNodes[i];
+        var view = rowNodes[i];
         var context = CreateRowContext(view);
         var row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
         renderedRows[view.Node.Key] = row;
@@ -51,8 +87,9 @@ public partial class FsusTree
       return;
     }
 
-    foreach (var view in flattenedNodes)
+    for (var i = 0; i < rowNodes.Count; i += 1)
     {
+      var view = rowNodes[i];
       var node = view.Node;
       var context = CreateRowContext(view);
       var row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
@@ -82,10 +119,11 @@ public partial class FsusTree
 
   private bool ReconcileExpansionRows(Dictionary<string, FsusTreeRowContext> previousContexts)
   {
+    var rowNodes = RowNodes;
     visibleKeysScratch.Clear();
-    for (var i = 0; i < flattenedNodes.Count; i += 1)
+    for (var i = 0; i < rowNodes.Count; i += 1)
     {
-      if (!visibleKeysScratch.Add(flattenedNodes[i].Node.Key))
+      if (!visibleKeysScratch.Add(rowNodes[i].Node.Key))
       {
         return false;
       }
@@ -99,7 +137,7 @@ public partial class FsusTree
         staleRowKeysScratch.Add(key);
       }
     }
-    var addedEstimate = flattenedNodes.Count - (renderedRows.Count - staleRowKeysScratch.Count);
+    var addedEstimate = rowNodes.Count - (renderedRows.Count - staleRowKeysScratch.Count);
     var useBatchSync = staleRowKeysScratch.Count > 4 || addedEstimate > 4;
 
     for (var i = 0; i < staleRowKeysScratch.Count; i += 1)
@@ -116,10 +154,10 @@ public partial class FsusTree
 
     var resolvedMinHeight = ResolveRowMinHeight();
     var resolvedPadding = ResolveRowPadding();
-    Control[]? orderedRows = useBatchSync ? new Control[flattenedNodes.Count] : null;
-    for (var index = 0; index < flattenedNodes.Count; index++)
+    Control[]? orderedRows = useBatchSync ? new Control[rowNodes.Count] : null;
+    for (var index = 0; index < rowNodes.Count; index++)
     {
-      var view = flattenedNodes[index];
+      var view = rowNodes[index];
       var context = CreateRowContext(view);
       if (!renderedRows.TryGetValue(context.Key, out var row))
       {
@@ -203,6 +241,11 @@ public partial class FsusTree
       ResolveRowMinHeight(),
       ResolveRowPadding());
 
+  private static Thickness ResolveRowIndent(int level) =>
+    level > 1
+      ? new Thickness((level - 1) * global::FsusUI.Avalonia.FsusTokens.Space5Thickness.Left, 0, 0, 0)
+      : default;
+
   private Border BuildRow(
     FsusTreeNodeView view,
     FsusTreeRowContext context,
@@ -214,7 +257,7 @@ public partial class FsusTree
     row.Child = label;
     if (view.Level > 1)
     {
-      row.Margin = new Thickness((view.Level - 1) * global::FsusUI.Avalonia.FsusTokens.Space5Thickness.Left, 0, 0, 0);
+      row.Margin = ResolveRowIndent(view.Level);
     }
     FsusComponentClasses.SetBaseClasses(row, "fsus-tree-row");
     ApplyRowState(row, context, minHeight, padding, isNewRow: true);

@@ -645,30 +645,6 @@ public class FsusSubMenu : FsusMenuNode
     set => SetValue(IsOpenProperty, value);
   }
 
-  internal FsusMenuNode? FindNode(string key)
-  {
-    var list = items.InnerList;
-    for (var i = 0; i < list.Count; i += 1)
-    {
-      var node = list[i];
-      if (node.CachedKey == key)
-      {
-        return node;
-      }
-
-      if (node is FsusSubMenu submenu)
-      {
-        var child = submenu.FindNode(key);
-        if (child is not null)
-        {
-          return child;
-        }
-      }
-    }
-
-    return null;
-  }
-
   protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
   {
     base.OnPropertyChanged(change);

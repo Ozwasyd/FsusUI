@@ -593,7 +593,7 @@
     </div>
 
     <span
-      v-for="item in commandSnapshot"
+      v-for="item in commandStateItems"
       v-show="commandStateText(item)"
       :id="commandStateId(item.key)"
       :key="item.key"
@@ -663,6 +663,7 @@
     </div>
 
     <markdown-editor-contextual-popover
+      v-if="contextualSurface"
       ref="contextualPopoverRef"
       :active-anchor="activeAnchor"
       :active-anchor-node-id="activeAnchorNodeId"
@@ -1849,6 +1850,7 @@ const {
   selectionToolbarPlacement,
   selectionToolbarVisible,
   toggleCommands,
+  toolbarCommandSnapshot,
   worstCaseOverflowCount,
 } = useEditorToolbarCommands({
   captureSelection,
@@ -1935,6 +1937,14 @@ const {
   slashMenuId,
   surfaceOptions,
 })
+
+const commandStateItems = computed(() =>
+  commandPaletteOpen.value ||
+  Boolean(activeSlashTrigger.value) ||
+  selectionToolbarVisible.value
+    ? commandSnapshot.value
+    : toolbarCommandSnapshot.value,
+)
 
 const {
   clearRenderedSearchHighlights,
@@ -2386,8 +2396,8 @@ onMounted(() => {
       config,
       documentIdentity,
       getAnchorMap: () => editorAnchorMap.value,
+      getProjection: () => editorProjection.value,
       mode: currentMode.value,
-      projection: editorProjection.value,
       projectionRevision: kernel.revision,
       revision: kernel.revision,
       source: kernel.value,

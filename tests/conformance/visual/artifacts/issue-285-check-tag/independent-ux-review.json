@@ -1,17 +1,17 @@
 {
   "schema": "fsusui-independent-ux-review.v1",
   "issue": 285,
-  "candidateSha": "2c500f2d97d46ad7d1408ff31ae4b3547cdd7365",
+  "candidateSha": "9f0d3312670c3f321ccca3ae47c2a34e69b7afdf",
   "reviewMode": "read-only-rendered-evidence-inspection",
   "modifiedPaths": [],
   "productionFixture": true,
   "identity": {
-    "executionId": "conformance-v2-check-tag-2c500f2d97d46ad7d1408ff31ae4b3547cdd7365",
+    "executionId": "conformance-v2-check-tag-9f0d3312670c3f321ccca3ae47c2a34e69b7afdf",
     "checkpoint": "check-tag-after-pointer-keyboard",
-    "candidate": "2c500f2d97d46ad7d1408ff31ae4b3547cdd7365",
-    "contractHash": "52d51d3ca109de7d3369a2f20b63ad87a4ddc8471baaa7e3d6b41dd6b8b08a8c",
-    "webBaselineHash": "cf8abed19ad76064c7ae7a79662824e0418cdb95d758fd9229f2721e4f4666e1",
-    "avaloniaBaselineHash": "68908951116fb45ecd1c2b29f5af96848ddd8f9ea67cd90290972c7e0cc4f904",
+    "candidate": "9f0d3312670c3f321ccca3ae47c2a34e69b7afdf",
+    "contractHash": "0ac01110f42c7ad8b23e9d4ddc8b443395b4083c346dae024d24f07a61396762",
+    "webBaselineHash": "058d96768ba89fc76ad976a91a3bc069371c19c403d2f820017dd15429f93ca0",
+    "avaloniaBaselineHash": "a0c6977596550fbf8b0471a4f702a29034402097e08c7992fde4a74f513d035c",
     "scenario": "scenario.v2.fsus-check-tag.real-interaction-trace",
     "contract": "component-v2.fsus-check-tag",
     "documentId": "check-tag-state",
@@ -105,8 +105,8 @@
     }
   ],
   "observations": [
-    "Inspected both Linux production captures from GitHub Actions run 47637894267 (CheckTag rendering unaffected by performance optimization commit 2c500f2d97d46ad7d1408ff31ae4b3547cdd7365).",
-    "The candidate manifests bind contract 52d51d3ca109de7d3369a2f20b63ad87a4ddc8471baaa7e3d6b41dd6b8b08a8c, Web baseline cf8abed19ad76064c7ae7a79662824e0418cdb95d758fd9229f2721e4f4666e1, Avalonia baseline 68908951116fb45ecd1c2b29f5af96848ddd8f9ea67cd90290972c7e0cc4f904, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
+    "Inspected both Linux production captures from GitHub Actions run 47637894267 (CheckTag rendering unaffected by performance optimization commit 9f0d3312670c3f321ccca3ae47c2a34e69b7afdf).",
+    "The candidate manifests bind contract 0ac01110f42c7ad8b23e9d4ddc8b443395b4083c346dae024d24f07a61396762, Web baseline 058d96768ba89fc76ad976a91a3bc069371c19c403d2f820017dd15429f93ca0, Avalonia baseline a0c6977596550fbf8b0471a4f702a29034402097e08c7992fde4a74f513d035c, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
     "Both current PNGs match the tracked comparator images byte for byte, including the verified crop and window sizes."
   ],
   "limitations": [
@@ -116,7 +116,7 @@
   ],
   "blockers": [],
   "status": "accepted",
-  "classificationReceiptDigest": "f98f66d308fa94db5551906001c233d120677190ca4487d1c62c18cdf8f8f2b4",
-  "candidateDigest": "38bc7f97190e1310df216a6ac829484b4aa23a1433e12e9785cb32563a9e6db7",
-  "receiptDigest": "a1545c64a0ba9f5cfd5ccdf1ec263e1b243337e96f9d83b505275db1fe2dff5e"
+  "classificationReceiptDigest": "f8c0b4a3e095379c57f618edb33cece86835a73f15c01bd3993b17ca7250e55b",
+  "candidateDigest": "a8cf0dc85d22dc07b0e71578100a45b579e6672830a8297a827ecdc6ea31f427",
+  "receiptDigest": "4fd9094af0077260f476caba0b6da93c0d39a0b8102caf321132b142cac457e8"
 }

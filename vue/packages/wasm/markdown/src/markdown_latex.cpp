@@ -280,8 +280,20 @@ private:
     return id;
   }
 
+  static constexpr std::size_t kMaxParseDepth = 256;
+  std::size_t parse_depth_ = 0;
+
   // Returns 0 if 0 parts emitted, single child id if 1 part, or row node id if >= 2 parts.
   std::uint32_t parse_row(token_kind stop_kind = token_kind::end) {
+    if (parse_depth_ >= kMaxParseDepth) {
+      ok_ = false;
+      return 0;
+    }
+    ++parse_depth_;
+    struct depth_pop {
+      std::size_t& d;
+      ~depth_pop() noexcept { --d; }
+    } pop_guard{ parse_depth_ };
     std::uint32_t first = 0;
     std::uint32_t last = 0;
     std::uint32_t part_count = 0;

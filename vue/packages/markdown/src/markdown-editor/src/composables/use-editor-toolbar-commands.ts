@@ -24,6 +24,7 @@ import {
 import {
   createMarkdownEditorCommandSnapshot,
   selectMarkdownEditorCommandSnapshot,
+  validateMarkdownEditorCommands,
   type MarkdownEditorCommandSnapshotItem,
 } from '../markdown-editor-command-snapshot'
 import { resolveMarkdownSelectionToolbarPlacement } from '../markdown-editor-selection-toolbar'
@@ -187,6 +188,58 @@ export function useEditorToolbarCommands(
     }
   })
 
+  const toolbarBaseCommands = computed(() => {
+    const commands = props.commands
+    validateMarkdownEditorCommands(commands)
+    const filtered: MarkdownEditorCommand[] = []
+    for (let i = 0; i < commands.length; i += 1) {
+      const command = commands[i]!
+      if (
+        !command.presentation ||
+        command.presentation.includes('toolbar') ||
+        command.disabledReason !== undefined
+      ) {
+        filtered.push(command)
+      }
+    }
+    return Object.freeze(filtered)
+  })
+
+  const toolbarCommandSnapshot = computed(() => {
+    void commandRuntimeVersion.value
+    const base = toolbarBaseCommands.value
+    let commands: readonly MarkdownEditorCommand[] = base
+    if (kernel.commandRuntimeStates.size > 0) {
+      let extra: MarkdownEditorCommand[] | null = null
+      const all = props.commands
+      for (let i = 0; i < all.length; i += 1) {
+        const command = all[i]!
+        if (
+          kernel.commandRuntimeStates.has(command.key) &&
+          !base.includes(command)
+        ) {
+          extra ??= [...base]
+          extra.push(command)
+        }
+      }
+      if (extra) commands = extra
+    }
+    return createMarkdownEditorCommandSnapshot(
+      commands,
+      commandContext.value,
+      kernel.commandRuntimeStates,
+    )
+  })
+  const toolbarCommandSnapshotByKey = computed(() => {
+    const map = new Map<string, MarkdownEditorCommandSnapshotItem>()
+    const list = toolbarCommandSnapshot.value
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i]!
+      map.set(item.key, item)
+    }
+    return map
+  })
+
   const commandSnapshot = computed(() => {
     void commandRuntimeVersion.value
     return createMarkdownEditorCommandSnapshot(
@@ -205,9 +258,10 @@ export function useEditorToolbarCommands(
     return map
   })
   const toolbarCommands = computed(() =>
-    selectMarkdownEditorCommandSnapshot(commandSnapshot.value, 'toolbar').map(
-      (item) => item.command,
-    ),
+    selectMarkdownEditorCommandSnapshot(
+      toolbarCommandSnapshot.value,
+      'toolbar',
+    ).map((item) => item.command),
   )
   const selectionToolbarCommands = computed(() =>
     selectMarkdownEditorCommandSnapshot(commandSnapshot.value, 'selection').map(
@@ -266,6 +320,7 @@ export function useEditorToolbarCommands(
   const isPasteAsMarkdownCommand = (command: MarkdownEditorCommand) =>
     command.key === 'paste-as-markdown'
   const commandSnapshotItem = (command: MarkdownEditorCommand) =>
+    toolbarCommandSnapshotByKey.value.get(command.key) ??
     commandSnapshotByKey.value.get(command.key)
   const isCommandDisabled = (command: MarkdownEditorCommand) => {
     const item = commandSnapshotItem(command)
@@ -696,6 +751,7 @@ export function useEditorToolbarCommands(
     selectionToolbarPlacement,
     selectionToolbarVisible,
     toggleCommands,
+    toolbarCommandSnapshot,
     toolbarCommands,
     visibleActions,
     worstCaseOverflowCount,

@@ -84,7 +84,7 @@ const setPart = (part: 'hours' | 'minutes' | 'seconds', val: number) => {
     </template>
 
     <div class="fsus-time-panel">
-      <div class="fsus-time-panel__col" aria-label="Hours">
+      <div v-memo="[parsed.hours]" class="fsus-time-panel__col" aria-label="Hours">
         <button
           v-for="h in hours"
           :key="h"
@@ -96,7 +96,7 @@ const setPart = (part: 'hours' | 'minutes' | 'seconds', val: number) => {
           {{ hourLabels[h] }}
         </button>
       </div>
-      <div class="fsus-time-panel__col" aria-label="Minutes">
+      <div v-memo="[parsed.minutes]" class="fsus-time-panel__col" aria-label="Minutes">
         <button
           v-for="m in sixty"
           :key="m"
@@ -112,6 +112,7 @@ const setPart = (part: 'hours' | 'minutes' | 'seconds', val: number) => {
         <button
           v-for="s in sixty"
           :key="s"
+          v-memo="[parsed.seconds === s]"
           type="button"
           class="fsus-time-panel__item"
           :data-selected="parsed.seconds === s ? '' : undefined"

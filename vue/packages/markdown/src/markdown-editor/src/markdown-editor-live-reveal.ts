@@ -179,6 +179,21 @@ const scanEmphasisCloseTracked = (
       continue
     }
     if (text[index] === '`') {
+      const tickRun = countRun(text, index, '`')
+      if (tickRun === 1) {
+        const close = text.indexOf('`', index + 1)
+        if (close === -1) {
+          if (firstBacktick === text.length) firstBacktick = index
+          break
+        }
+        if (countRun(text, close, '`') === 1) {
+          index = close + 1
+          continue
+        }
+        if (firstBacktick === text.length) firstBacktick = index
+        index = close + 1
+        continue
+      }
       if (firstBacktick === text.length) firstBacktick = index
       const close = text.indexOf('`', index + 1)
       if (close === -1) break

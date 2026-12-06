@@ -1,4 +1,4 @@
-import { h, type VNode } from 'vue'
+import { defineComponent, h, type PropType, type VNode } from 'vue'
 import { addUnit, getByPath } from '@fsusui/core'
 import {
   FsusIconCaretBottom,
@@ -258,8 +258,34 @@ export interface RenderTableBodyContext {
   onToggleTreeRow: (key: string | number) => void
 }
 
-export const renderTableBody = (ctx: RenderTableBodyContext): VNode => {
+type MemoVNode = VNode & { memo?: unknown[]; cacheIndex?: number }
+
+export interface TableBodyMemoCache {
+  colSig: unknown[]
+  rows: Map<string, MemoVNode>
+  gen: number
+}
+
+export const createTableBodyMemoCache = (): TableBodyMemoCache => ({
+  colSig: [],
+  rows: new Map(),
+  gen: 0,
+})
+
+const memoArraysEqual = (a: unknown[], b: unknown[]): boolean => {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (!Object.is(a[i], b[i])) return false
+  }
+  return true
+}
+
+export const renderTableBody = (
+  ctx: RenderTableBodyContext,
+  memoCache?: TableBodyMemoCache,
+): VNode => {
   if (ctx.rows.length === 0) {
+    if (memoCache && memoCache.rows.size > 0) memoCache.rows.clear()
     return h('tbody', { class: 'fsus-table__body' }, [
       h('tr', [
         h(
@@ -283,10 +309,13 @@ export const renderTableBody = (ctx: RenderTableBodyContext): VNode => {
     readonly simpleProp: boolean
     readonly cellSlot: ReturnType<RenderTableBodyContext['getCellSlot']>
   }>(colCount)
+  let hasCustomCellRender = false
   for (let c = 0; c < colCount; c += 1) {
     const col = cols[c]!
     const fixedAttrs = getFixedDataAttrs(col, ctx.fixedOffsets)
     const propKey = col.prop || col.key
+    const cellSlot = ctx.getCellSlot(col.key)
+    if (cellSlot || col.slotRender || col.formatter) hasCustomCellRender = true
     colMeta[c] = {
       col,
       style: getStickyStyleForColumn(col, ctx.columnWidths, ctx.fixedOffsets),
@@ -294,8 +323,49 @@ export const renderTableBody = (ctx: RenderTableBodyContext): VNode => {
       dataFixedEdge: fixedAttrs['data-fixed-edge'],
       propKey,
       simpleProp: !propKey.includes('.') && !propKey.includes('['),
-      cellSlot: ctx.getCellSlot(col.key),
+      cellSlot,
     }
+  }
+
+  const canMemoRows = memoCache !== undefined && !hasCustomCellRender && !ctx.spanMethod
+  let rowCacheMap: Map<string, MemoVNode> | null = null
+  let gen = 0
+  let touchedUnique = 0
+  if (canMemoRows) {
+    const nextColSig: unknown[] = [
+      colCount,
+      ctx.expandable,
+      ctx.selectable,
+      ctx.hasTreeData,
+      ctx.treeIndent,
+      ctx.onRowClick,
+      ctx.onToggleExpandRow,
+      ctx.onToggleRow,
+      ctx.onToggleTreeRow,
+    ]
+    for (let c = 0; c < colCount; c += 1) {
+      const m = colMeta[c]!
+      nextColSig.push(
+        m.col.key,
+        m.col.label,
+        m.style.width,
+        m.style.minWidth,
+        m.style.textAlign,
+        m.style.position,
+        m.style.left,
+        m.style.right,
+        m.dataFixed,
+        m.dataFixedEdge,
+      )
+    }
+    if (!memoArraysEqual(memoCache.colSig, nextColSig)) {
+      memoCache.colSig = nextColSig
+      memoCache.rows.clear()
+    }
+    rowCacheMap = memoCache.rows
+    gen = (memoCache.gen += 1)
+  } else if (memoCache && memoCache.rows.size > 0) {
+    memoCache.rows.clear()
   }
 
   const children: Array<VNode | null> = []
@@ -311,134 +381,197 @@ export const renderTableBody = (ctx: RenderTableBodyContext): VNode => {
     const { row, key: rKey, depth, hasChildren, treeExpanded } = flatItem
     const selected = ctx.selectedSet.has(rKey)
     const isExpanded = ctx.expandable && ctx.expandedSet.has(rKey)
+    const keyStr = String(rKey)
 
-    const cells: Array<VNode | null> = []
-    if (ctx.expandable) {
-      cells.push(
-        h('td', { class: 'fsus-table__td fsus-table__expand-cell' }, [
-          h(
-            'button',
-            {
-              type: 'button',
-              class: 'fsus-table__expand-btn',
-              'aria-expanded': isExpanded ? 'true' : 'false',
-              'aria-label': isExpanded ? 'Collapse row' : 'Expand row',
-              onClick: (e: MouseEvent) => {
-                e.stopPropagation()
-                ctx.onToggleExpandRow(row, rKey)
+    let rowVNode: MemoVNode | null = null
+    let rowMemo: unknown[] | null = null
+
+    if (canMemoRows && rowCacheMap !== null) {
+      const cached = rowCacheMap.get(keyStr)
+      if (
+        cached !== undefined &&
+        cached.el != null &&
+        (cached.el as Node).isConnected &&
+        cached.memo !== undefined &&
+        cached.memo.length === 8 + colCount &&
+        Object.is(cached.memo[0], row) &&
+        cached.memo[1] === realIdx &&
+        Object.is(cached.memo[2], rKey) &&
+        cached.memo[3] === selected &&
+        cached.memo[4] === isExpanded &&
+        cached.memo[5] === depth &&
+        cached.memo[6] === hasChildren &&
+        cached.memo[7] === treeExpanded
+      ) {
+        let cellsMatch = true
+        for (let colIdx = 0; colIdx < colCount; colIdx += 1) {
+          const meta = colMeta[colIdx]!
+          const raw = meta.simpleProp ? row[meta.propKey] : getByPath(row, meta.propKey)
+          if (!Object.is(cached.memo[8 + colIdx], raw)) {
+            cellsMatch = false
+            break
+          }
+        }
+        if (cellsMatch) {
+          if (cached.cacheIndex !== gen) {
+            cached.cacheIndex = gen
+            touchedUnique += 1
+          }
+          rowVNode = cached
+        }
+      }
+      if (rowVNode === null) {
+        rowMemo = new Array(8 + colCount)
+        rowMemo[0] = row
+        rowMemo[1] = realIdx
+        rowMemo[2] = rKey
+        rowMemo[3] = selected
+        rowMemo[4] = isExpanded
+        rowMemo[5] = depth
+        rowMemo[6] = hasChildren
+        rowMemo[7] = treeExpanded
+      }
+    }
+
+    if (rowVNode === null) {
+      const cells: Array<VNode | null> = []
+      if (ctx.expandable) {
+        cells.push(
+          h('td', { class: 'fsus-table__td fsus-table__expand-cell' }, [
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'fsus-table__expand-btn',
+                'aria-expanded': isExpanded ? 'true' : 'false',
+                'aria-label': isExpanded ? 'Collapse row' : 'Expand row',
+                onClick: (e: MouseEvent) => {
+                  e.stopPropagation()
+                  ctx.onToggleExpandRow(row, rKey)
+                },
               },
-            },
-            [h(isExpanded ? FsusIconCaretBottom : FsusIconCaretRight, { size: 12 })],
-          ),
-        ]),
-      )
-    }
-    if (ctx.selectable) {
-      cells.push(
-        h('td', { class: 'fsus-table__td fsus-table__check-cell' }, [
-          h('input', {
-            type: 'checkbox',
-            checked: selected,
-            onClick: stopEventPropagation,
-            onChange: () => ctx.onToggleRow(rKey),
-          }),
-        ]),
-      )
-    }
-
-    for (let colIdx = 0; colIdx < colCount; colIdx += 1) {
-      const meta = colMeta[colIdx]!
-      const col = meta.col
-      const span = ctx.spanMethod
-        ? resolveCellSpan(ctx.spanMethod, row, col, realIdx, colIdx)
-        : undefined
-      if (span && (span.rowspan === 0 || span.colspan === 0)) {
-        cells.push(null)
-        continue
+              [h(isExpanded ? FsusIconCaretBottom : FsusIconCaretRight, { size: 12 })],
+            ),
+          ]),
+        )
       }
-      const raw = meta.simpleProp ? row[meta.propKey] : getByPath(row, meta.propKey)
-      let content: (VNode | string)[] | string | undefined
-      if (meta.cellSlot) {
-        content = meta.cellSlot({ row, column: col, value: raw, index: realIdx })
-      } else if (col.slotRender) {
-        content = col.slotRender({ row, column: col, value: raw, index: realIdx })
-      } else if (col.formatter) {
-        content = [col.formatter(row, realIdx)]
-      } else {
-        content = raw !== undefined && raw !== null ? String(raw) : ''
+      if (ctx.selectable) {
+        cells.push(
+          h('td', { class: 'fsus-table__td fsus-table__check-cell' }, [
+            h('input', {
+              type: 'checkbox',
+              checked: selected,
+              onClick: stopEventPropagation,
+              onChange: () => ctx.onToggleRow(rKey),
+            }),
+          ]),
+        )
       }
 
-      const cellChildren =
-        colIdx === 0 && (ctx.hasTreeData || depth > 0)
-          ? [
-              h('span', {
-                class: 'fsus-table__tree-indent',
-                style: { paddingLeft: `${depth * ctx.treeIndent}px` },
-              }),
-              hasChildren
-                ? h(
-                    'button',
-                    {
-                      type: 'button',
-                      class: 'fsus-table__tree-toggle',
-                      'aria-expanded': treeExpanded ? 'true' : 'false',
-                      'aria-label': treeExpanded
-                        ? 'Collapse child rows'
-                        : 'Expand child rows',
-                      onClick: (e: MouseEvent) => {
-                        e.stopPropagation()
-                        ctx.onToggleTreeRow(rKey)
+      for (let colIdx = 0; colIdx < colCount; colIdx += 1) {
+        const meta = colMeta[colIdx]!
+        const col = meta.col
+        const span = ctx.spanMethod
+          ? resolveCellSpan(ctx.spanMethod, row, col, realIdx, colIdx)
+          : undefined
+        if (span && (span.rowspan === 0 || span.colspan === 0)) {
+          cells.push(null)
+          continue
+        }
+        const raw = meta.simpleProp ? row[meta.propKey] : getByPath(row, meta.propKey)
+        if (rowMemo !== null) rowMemo[8 + colIdx] = raw
+        let content: (VNode | string)[] | string | undefined
+        if (meta.cellSlot) {
+          content = meta.cellSlot({ row, column: col, value: raw, index: realIdx })
+        } else if (col.slotRender) {
+          content = col.slotRender({ row, column: col, value: raw, index: realIdx })
+        } else if (col.formatter) {
+          content = [col.formatter(row, realIdx)]
+        } else {
+          content = raw !== undefined && raw !== null ? String(raw) : ''
+        }
+
+        const cellChildren =
+          colIdx === 0 && (ctx.hasTreeData || depth > 0)
+            ? [
+                h('span', {
+                  class: 'fsus-table__tree-indent',
+                  style: { paddingLeft: `${depth * ctx.treeIndent}px` },
+                }),
+                hasChildren
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'fsus-table__tree-toggle',
+                        'aria-expanded': treeExpanded ? 'true' : 'false',
+                        'aria-label': treeExpanded
+                          ? 'Collapse child rows'
+                          : 'Expand child rows',
+                        onClick: (e: MouseEvent) => {
+                          e.stopPropagation()
+                          ctx.onToggleTreeRow(rKey)
+                        },
                       },
-                    },
-                    [
-                      h(treeExpanded ? FsusIconCaretBottom : FsusIconCaretRight, {
-                        size: 12,
-                      }),
-                    ],
-                  )
-                : h('span', { class: 'fsus-table__tree-spacer' }),
-              content,
-            ]
-          : content
+                      [
+                        h(treeExpanded ? FsusIconCaretBottom : FsusIconCaretRight, {
+                          size: 12,
+                        }),
+                      ],
+                    )
+                  : h('span', { class: 'fsus-table__tree-spacer' }),
+                content,
+              ]
+            : content
 
-      cells.push(
-        h(
-          'td',
-          {
-            key: col.key,
-            class: 'fsus-table__td',
-            'data-label': col.label,
-            'data-col-key': col.key,
-            rowspan: span && span.rowspan > 1 ? span.rowspan : undefined,
-            colspan: span && span.colspan > 1 ? span.colspan : undefined,
-            style: meta.style,
-            'data-fixed': meta.dataFixed,
-            'data-fixed-edge': meta.dataFixedEdge,
-          },
-          cellChildren,
-        ),
-      )
-    }
+        cells.push(
+          h(
+            'td',
+            {
+              key: col.key,
+              class: 'fsus-table__td',
+              'data-label': col.label,
+              'data-col-key': col.key,
+              rowspan: span && span.rowspan > 1 ? span.rowspan : undefined,
+              colspan: span && span.colspan > 1 ? span.colspan : undefined,
+              style: meta.style,
+              'data-fixed': meta.dataFixed,
+              'data-fixed-edge': meta.dataFixedEdge,
+            },
+            cellChildren,
+          ),
+        )
+      }
 
-    children.push(
-      h(
+      rowVNode = h(
         'tr',
         {
-          key: String(rKey),
+          key: keyStr,
           class: 'fsus-table__row',
           'data-selected': selected ? '' : undefined,
           'data-expanded': isExpanded ? '' : undefined,
           onClick: () => ctx.onRowClick(row, realIdx),
         },
         cells,
-      ),
-    )
+      ) as MemoVNode
+      if (canMemoRows && rowCacheMap !== null && rowMemo !== null) {
+        const prevEntry = rowCacheMap.get(keyStr)
+        if (prevEntry === undefined || prevEntry.cacheIndex !== gen) {
+          touchedUnique += 1
+        }
+        rowVNode.memo = rowMemo
+        rowVNode.cacheIndex = gen
+        rowCacheMap.set(keyStr, rowVNode)
+      }
+    }
+
+    children.push(rowVNode)
 
     if (isExpanded) {
       children.push(
         h(
           'tr',
-          { key: `${String(rKey)}-expand`, class: 'fsus-table__expand-row' },
+          { key: `${keyStr}-expand`, class: 'fsus-table__expand-row' },
           [
             h(
               'td',
@@ -448,6 +581,12 @@ export const renderTableBody = (ctx: RenderTableBodyContext): VNode => {
           ],
         ),
       )
+    }
+  }
+
+  if (canMemoRows && rowCacheMap !== null && rowCacheMap.size > touchedUnique) {
+    for (const [k, v] of rowCacheMap) {
+      if (v.cacheIndex !== gen) rowCacheMap.delete(k)
     }
   }
 
@@ -468,6 +607,53 @@ export interface RenderTableFooterContext {
   columnWidths: Record<string, number>
   fixedOffsets: TableFixedOffsets
 }
+
+export const FsusTableHeadSection = defineComponent({
+  name: 'FsusTableHeadSection',
+  props: {
+    renderHead: {
+      type: Function as PropType<() => VNode>,
+      required: true,
+    },
+  },
+  setup(props) {
+    return () => props.renderHead()
+  },
+})
+
+export const FsusTableBodySection = defineComponent({
+  name: 'FsusTableBodySection',
+  props: {
+    renderBody: {
+      type: Function as PropType<(cache: TableBodyMemoCache) => VNode>,
+      required: true,
+    },
+    slotGen: {
+      type: Number,
+      default: 0,
+    },
+  },
+  setup(props) {
+    const memoCache = createTableBodyMemoCache()
+    return () => {
+      void props.slotGen
+      return props.renderBody(memoCache)
+    }
+  },
+})
+
+export const FsusTableFootSection = defineComponent({
+  name: 'FsusTableFootSection',
+  props: {
+    renderFoot: {
+      type: Function as PropType<() => VNode | null>,
+      required: true,
+    },
+  },
+  setup(props) {
+    return () => props.renderFoot()
+  },
+})
 
 export const renderTableFooter = (ctx: RenderTableFooterContext): VNode =>
   h('tfoot', { class: 'fsus-table__foot' }, [

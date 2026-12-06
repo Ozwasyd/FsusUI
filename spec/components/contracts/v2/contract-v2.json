@@ -10,12 +10,12 @@
   "baselines": {
     "web": {
       "path": "spec/baselines/vue-current.json",
-      "hash": "cf8abed19ad76064c7ae7a79662824e0418cdb95d758fd9229f2721e4f4666e1",
+      "hash": "058d96768ba89fc76ad976a91a3bc069371c19c403d2f820017dd15429f93ca0",
       "packageVersion": "2.0.0"
     },
     "avalonia": {
       "path": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-      "hash": "68908951116fb45ecd1c2b29f5af96848ddd8f9ea67cd90290972c7e0cc4f904",
+      "hash": "a0c6977596550fbf8b0471a4f702a29034402097e08c7992fde4a74f513d035c",
       "packageId": "FsusUI.Avalonia"
     },
     "avaloniaThemes": {
@@ -1677,7 +1677,7 @@
         "surfaceHash": "dfbf9e5fd0db4de21cc2158fb28fd2b64fc0cb82d80075497762527094dc2591",
         "stateContractFingerprint": "080b5d4cc9333bfe54c22fa713dd10ca0ca03b75ee710031ee22de5b826a03e0",
         "automationContractFingerprint": "be5df6dcb09ad0244cf0c8804ce9069fc3ea5f0d0e704a3a2347ae3b7a86d676",
-        "tokenThemeContractFingerprint": "4f8e924567efc2087f2d78cd3859e2c04416349ca98091e39eb0659b5bd2c593"
+        "tokenThemeContractFingerprint": "959bda70998bd9ca54a585d8acc208b8424640c9a4b4ccf5b7c6dd380b3814c5"
       },
       "basis": "name-equality"
     },
@@ -88053,7 +88053,7 @@
             ]
           },
           "tokenThemeContract": {
-            "fingerprint": "4f8e924567efc2087f2d78cd3859e2c04416349ca98091e39eb0659b5bd2c593",
+            "fingerprint": "959bda70998bd9ca54a585d8acc208b8424640c9a4b4ccf5b7c6dd380b3814c5",
             "dependencyCount": 12,
             "resolvedCount": 10,
             "contractDeclared": false,
@@ -102057,7 +102057,7 @@
   "tokenThemeBaselines": {
     "avalonia": {
       "baseline": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-      "fingerprint": "beb71406a9f7043e7ae2e575485dc379098c44f9a9f56e0089007fcedc4609ec",
+      "fingerprint": "bb6ed16543ef1fdaeca421149974b2a68c19629d554e25c7a83e2ba256700ffb",
       "definitionCount": 125,
       "dependencyCount": 26,
       "resolvedCount": 26,

@@ -8,6 +8,7 @@ import {
   Transition,
   watch,
   type PropType,
+  type VNode,
 } from 'vue'
 import {
   useClickOutside,
@@ -219,83 +220,169 @@ export const FsusCascaderPanel = defineComponent({
       }
     }
 
+    type CascaderMemoVNode = VNode & { memo?: unknown[]; cacheIndex?: number }
+
+    const itemMemoCache = new Map<string, CascaderMemoVNode>()
+    let itemMemoGen = 0
+
     return () => {
       void lazyVersion.value
+      const isMultiple = props.multiple
+      const isCheckStrictly = props.checkStrictly
+      const isLazy = props.lazy && Boolean(props.lazyLoad)
+      const hasLazyChildren = lazyChildrenMap.size > 0
       const singleKey = singleModelKey.value
-      const multiSet = props.multiple ? selectedMultiSet.value : null
+      const multiSet = isMultiple ? selectedMultiSet.value : null
+      const hasMulti = multiSet !== null && multiSet.size > 0
       const active = activePath.value
       const loading = loadingKeys.value
       const hasLoading = loading.size > 0
-      return h(
-        'div',
-        { class: 'fsus-cascader-panel' },
-        columns.value.map((col, level) => {
-          const activeAtLevel = active[level]
-          const parentKey = col.parentKey
-          return h(
-            'div',
-            { key: level, class: 'fsus-cascader-panel__col', role: 'listbox' },
-            col.options.map((opt) => {
-              const valStr = String(opt.value)
-              const k = parentKey ? `${parentKey}\u0000${valStr}` : valStr
-              const leaf = isLeafOptionByKey(opt, k)
-              const isExpanded = activeAtLevel === opt.value
-              const isMultiChecked = multiSet !== null && multiSet.has(k)
-              const isSingleChecked = singleKey !== null && singleKey === k
-              const isLoading = hasLoading && loading.has(k)
-              const canDirectlyCheck = !opt.disabled && (props.checkStrictly || leaf)
-              const selected = isExpanded || isMultiChecked || isSingleChecked
+      const cols = columns.value
+      const gen = (itemMemoGen += 1)
+      let touchedUnique = 0
+      const colVNodes = new Array<VNode>(cols.length)
+      for (let level = 0; level < cols.length; level += 1) {
+        const col = cols[level]!
+        const activeAtLevel = active[level]
+        const parentKey = col.parentKey
+        const parentPath = col.parentPath
+        const opts = col.options
+        const optLen = opts.length
+        const itemVNodes = new Array<VNode>(optLen)
+        for (let i = 0; i < optLen; i += 1) {
+          const opt = opts[i]!
+          const valStr = typeof opt.value === 'string' ? opt.value : String(opt.value)
+          const k = parentKey ? `${parentKey}\u0000${valStr}` : valStr
+          let leaf: boolean
+          if (opt.leaf === true) {
+            leaf = true
+          } else {
+            const kids = hasLazyChildren ? (lazyChildrenMap.get(k) ?? opt.children) : opt.children
+            if (kids !== undefined && kids.length > 0) {
+              leaf = false
+            } else if (isLazy && (!hasLazyChildren || !lazyChildrenMap.has(k))) {
+              leaf = false
+            } else {
+              leaf = true
+            }
+          }
+          const isExpanded = activeAtLevel === opt.value
+          const isMultiChecked = hasMulti && multiSet!.has(k)
+          const isSingleChecked = singleKey !== null && singleKey === k
+          const isLoading = hasLoading && loading.has(k)
+          const canDirectlyCheck = !opt.disabled && (isCheckStrictly || leaf)
+          const selected = isExpanded || isMultiChecked || isSingleChecked
+          const cacheKey = level === 0 ? k : `${level}\u0000${k}`
+          const cached = itemMemoCache.get(cacheKey)
+          if (
+            cached !== undefined &&
+            cached.el != null &&
+            (cached.el as Node).isConnected &&
+            cached.memo !== undefined &&
+            Object.is(cached.memo[0], opt) &&
+            Object.is(cached.memo[1], opt.value) &&
+            cached.memo[2] === opt.label &&
+            cached.memo[3] === opt.disabled &&
+            cached.memo[4] === level &&
+            Object.is(cached.memo[5], parentPath) &&
+            cached.memo[6] === leaf &&
+            cached.memo[7] === selected &&
+            cached.memo[8] === isMultiChecked &&
+            cached.memo[9] === isSingleChecked &&
+            cached.memo[10] === isLoading &&
+            cached.memo[11] === canDirectlyCheck &&
+            cached.memo[12] === isMultiple &&
+            cached.memo[13] === isCheckStrictly
+          ) {
+            if (cached.cacheIndex !== gen) {
+              cached.cacheIndex = gen
+              touchedUnique += 1
+            }
+            itemVNodes[i] = cached
+            continue
+          }
 
-              return h(
-                'div',
-                {
-                  key: valStr,
-                  role: 'option',
-                  class: 'fsus-cascader-panel__item',
-                  'aria-selected': selected ? 'true' : 'false',
-                  'data-selected': selected ? '' : undefined,
-                  'data-disabled': opt.disabled ? '' : undefined,
-                  onClick: () => void expandOrSelect(level, opt),
-                },
-                [
-                  props.multiple && canDirectlyCheck
-                    ? h('input', {
-                        type: 'checkbox',
-                        class: 'fsus-cascader-panel__check',
-                        checked: isMultiChecked,
-                        disabled: opt.disabled,
-                        'aria-label': opt.label,
-                        onClick: stopEventPropagation,
-                        onChange: () => toggleMultiPath([...col.parentPath, opt.value], k),
-                      })
-                    : !props.multiple && props.checkStrictly && !opt.disabled
-                      ? h('input', {
-                          type: 'radio',
-                          class: 'fsus-cascader-panel__radio',
-                          checked: isSingleChecked,
-                          disabled: opt.disabled,
-                          'aria-label': opt.label,
-                          onClick: stopEventPropagation,
-                          onChange: () => {
-                            const fullPath = [...col.parentPath, opt.value]
-                            activePath.value = fullPath
-                            emit('update:modelValue', fullPath)
-                            emit('change', fullPath)
-                          },
-                        })
-                      : null,
-                  h('span', { class: 'fsus-cascader-panel__label' }, opt.label),
-                  isLoading
-                    ? h(FsusIconLoading, { size: 12, spin: true })
-                    : !leaf
-                      ? h(FsusIconArrowRight, { size: 12 })
-                      : null,
-                ],
-              )
-            }),
-          )
-        }),
-      )
+          const vnode = h(
+            'div',
+            {
+              key: valStr,
+              role: 'option',
+              class: 'fsus-cascader-panel__item',
+              'aria-selected': selected ? 'true' : 'false',
+              'data-selected': selected ? '' : undefined,
+              'data-disabled': opt.disabled ? '' : undefined,
+              onClick: () => void expandOrSelect(level, opt),
+            },
+            [
+              isMultiple && canDirectlyCheck
+                ? h('input', {
+                    type: 'checkbox',
+                    class: 'fsus-cascader-panel__check',
+                    checked: isMultiChecked,
+                    disabled: opt.disabled,
+                    'aria-label': opt.label,
+                    onClick: stopEventPropagation,
+                    onChange: () => toggleMultiPath([...parentPath, opt.value], k),
+                  })
+                : !isMultiple && isCheckStrictly && !opt.disabled
+                  ? h('input', {
+                      type: 'radio',
+                      class: 'fsus-cascader-panel__radio',
+                      checked: isSingleChecked,
+                      disabled: opt.disabled,
+                      'aria-label': opt.label,
+                      onClick: stopEventPropagation,
+                      onChange: () => {
+                        const fullPath = [...parentPath, opt.value]
+                        activePath.value = fullPath
+                        emit('update:modelValue', fullPath)
+                        emit('change', fullPath)
+                      },
+                    })
+                  : null,
+              h('span', { class: 'fsus-cascader-panel__label' }, opt.label),
+              isLoading
+                ? h(FsusIconLoading, { size: 12, spin: true })
+                : !leaf
+                  ? h(FsusIconArrowRight, { size: 12 })
+                  : null,
+            ],
+          ) as CascaderMemoVNode
+          if (cached === undefined || cached.cacheIndex !== gen) {
+            touchedUnique += 1
+          }
+          vnode.memo = [
+            opt,
+            opt.value,
+            opt.label,
+            opt.disabled,
+            level,
+            parentPath,
+            leaf,
+            selected,
+            isMultiChecked,
+            isSingleChecked,
+            isLoading,
+            canDirectlyCheck,
+            isMultiple,
+            isCheckStrictly,
+          ]
+          vnode.cacheIndex = gen
+          itemMemoCache.set(cacheKey, vnode)
+          itemVNodes[i] = vnode
+        }
+        colVNodes[level] = h(
+          'div',
+          { key: level, class: 'fsus-cascader-panel__col', role: 'listbox' },
+          itemVNodes,
+        )
+      }
+      if (itemMemoCache.size > touchedUnique) {
+        for (const [k, v] of itemMemoCache) {
+          if (v.cacheIndex !== gen) itemMemoCache.delete(k)
+        }
+      }
+      return h('div', { class: 'fsus-cascader-panel' }, colVNodes)
     }
   },
 })

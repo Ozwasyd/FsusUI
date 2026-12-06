@@ -509,10 +509,12 @@ const compileFeatureOutputPolicy = (
 
 const compiledPolicies: Readonly<
   Record<MarkdownFeatureOutputKind, CompiledFeatureOutputPolicy>
-> = Object.freeze({
-  'code-highlight': compileFeatureOutputPolicy(CODE_HIGHLIGHT_OUTPUT_POLICY),
-  latex: compileFeatureOutputPolicy(LATEX_OUTPUT_POLICY),
-  mermaid: compileFeatureOutputPolicy(MERMAID_OUTPUT_POLICY),
+> = /*#__PURE__*/ Object.freeze({
+  'code-highlight': /*#__PURE__*/ compileFeatureOutputPolicy(
+    CODE_HIGHLIGHT_OUTPUT_POLICY,
+  ),
+  latex: /*#__PURE__*/ compileFeatureOutputPolicy(LATEX_OUTPUT_POLICY),
+  mermaid: /*#__PURE__*/ compileFeatureOutputPolicy(MERMAID_OUTPUT_POLICY),
 })
 
 const hasForbiddenControlCharacter = (value: string) => {

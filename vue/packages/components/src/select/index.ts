@@ -33,6 +33,7 @@ import {
   FsusIconClose,
 } from '@fsusui/icons'
 import { FSUS_FORM_ITEM_KEY } from '../form/context'
+import { FsusSelectSlotList } from './slot-list'
 
 const stopEventPropagation = (e: MouseEvent) => e.stopPropagation()
 
@@ -140,6 +141,7 @@ export const FsusOption = defineComponent({
   },
   setup(props, { slots }) {
     const ctx = inject(SELECT_KEY, undefined)
+    const isSelected = computed(() => (ctx ? ctx.isSelected(props.value) : false))
     return () => {
       const slotNodes = slots.default?.()
       const slotText = props.label === undefined ? extractVNodeText(slotNodes).trim() : ''
@@ -149,7 +151,7 @@ export const FsusOption = defineComponent({
         disabled: props.disabled,
       }
       ctx?.registerOption(opt)
-      const selected = ctx ? ctx.isSelected(props.value) : false
+      const selected = isSelected.value
       return h(
         'button',
         {
@@ -508,33 +510,112 @@ export const FsusSelect = defineComponent({
       selectOption,
     })
 
-    const renderOptionButton = (opt: FsusSelectOption, idx: number, style?: Record<string, string>) => {
-      const selected = isSelected(opt.value)
-      return h(
+    type OptionMemoVNode = VNode & { memo?: unknown[]; cacheIndex?: number }
+
+    const optionMemoCache = new Map<string, OptionMemoVNode>()
+    let optionMemoGen = 0
+
+    const renderOptionButton = (
+      opt: FsusSelectOption,
+      idx: number,
+      activeIdx: number,
+      virtualized: boolean,
+      itemHeight: number,
+      gen: number,
+      counter: { touched: number },
+      selSet: Set<FsusSelectPrimitive> | null,
+      hasSingleSel: boolean,
+      singleSelVal: FsusSelectPrimitive | undefined,
+    ): OptionMemoVNode => {
+      const optKey = opt.created
+        ? `__create__${String(opt.value)}`
+        : typeof opt.value === 'string'
+          ? opt.value
+          : String(opt.value)
+      const selected =
+        selSet !== null
+          ? selSet.has(opt.value)
+          : hasSingleSel && singleSelVal === opt.value
+      const isActive = idx === activeIdx
+      const labelText = opt.created
+        ? formatLocaleText(t('select.create'), { value: opt.label })
+        : opt.label
+      const virtIdx = virtualized ? idx : 0
+      const virtHeight = virtualized ? itemHeight : 0
+      const cached = optionMemoCache.get(optKey)
+      if (
+        cached !== undefined &&
+        cached.el != null &&
+        (cached.el as Node).isConnected &&
+        cached.memo !== undefined &&
+        Object.is(cached.memo[0], opt) &&
+        Object.is(cached.memo[1], opt.value) &&
+        cached.memo[2] === labelText &&
+        cached.memo[3] === opt.disabled &&
+        cached.memo[4] === opt.created &&
+        cached.memo[5] === selected &&
+        cached.memo[6] === isActive &&
+        cached.memo[7] === virtualized &&
+        cached.memo[8] === virtIdx &&
+        cached.memo[9] === virtHeight
+      ) {
+        if (cached.cacheIndex !== gen) {
+          cached.cacheIndex = gen
+          counter.touched += 1
+        }
+        return cached
+      }
+      const style = virtualized
+        ? {
+            position: 'absolute',
+            top: `${idx * itemHeight}px`,
+            left: '0',
+            right: '0',
+            height: `${itemHeight}px`,
+          }
+        : undefined
+      const vnode = h(
         'button',
         {
-          key: opt.created ? `__create__${String(opt.value)}` : String(opt.value),
+          key: optKey,
           type: 'button',
           role: 'option',
           class: 'fsus-select__option',
           'aria-selected': selected ? 'true' : 'false',
           'data-selected': selected ? '' : undefined,
-          'data-active': idx === activeIndex.value ? '' : undefined,
+          'data-active': isActive ? '' : undefined,
           'data-created': opt.created ? '' : undefined,
           disabled: opt.disabled,
           style,
           onClick: () => selectOption(opt),
         },
         [
-          h(
-            'span',
-            { class: 'fsus-select__option-label' },
-            opt.created ? formatLocaleText(t('select.create'), { value: opt.label }) : opt.label,
-          ),
+          h('span', { class: 'fsus-select__option-label' }, labelText),
           selected ? h(FsusIconCheck, { size: 14 }) : null,
         ],
-      )
+      ) as OptionMemoVNode
+      if (cached === undefined || cached.cacheIndex !== gen) {
+        counter.touched += 1
+      }
+      vnode.memo = [
+        opt,
+        opt.value,
+        labelText,
+        opt.disabled,
+        opt.created,
+        selected,
+        isActive,
+        virtualized,
+        virtIdx,
+        virtHeight,
+      ]
+      vnode.cacheIndex = gen
+      optionMemoCache.set(optKey, vnode)
+      return vnode
     }
+
+    const renderDefaultSlot = () => slots.default?.()
+    let slotListGen = 0
 
     return () => {
       const hasValue = selectedValues.value.length > 0
@@ -568,39 +649,91 @@ export const FsusSelect = defineComponent({
         return String(val)
       }
 
-      const renderedOptions =
-        portalMounted.value && open.value && !isDisabled.value
-          ? useDataDrivenList
-            ? filteredOptions.value.length === 0
-              ? [h('div', { class: 'fsus-select__empty' }, t('common.noMatch'))]
-              : isVirtualized.value
-                ? [
-                    h(
-                      'div',
-                      {
-                        class: 'fsus-select__virtual-spacer',
-                        style: {
-                          height: `${filteredOptions.value.length * props.itemHeight}px`,
-                          position: 'relative',
-                        },
-                      },
-                      filteredOptions.value
-                        .slice(visibleRange.value.start, visibleRange.value.end)
-                        .map((opt, idx) => {
-                          const realIdx = visibleRange.value.start + idx
-                          return renderOptionButton(opt, realIdx, {
-                            position: 'absolute',
-                            top: `${realIdx * props.itemHeight}px`,
-                            left: '0',
-                            right: '0',
-                            height: `${props.itemHeight}px`,
-                          })
-                        }),
-                    ),
-                  ]
-                : filteredOptions.value.map((opt, idx) => renderOptionButton(opt, idx))
-            : getDefaultSlotVNodes()
-          : undefined
+      if (!useDataDrivenList && slots.default && (slots as { _?: number })._ !== 1) {
+        slotListGen += 1
+      }
+
+      let renderedOptions: VNode[] | undefined
+      if (portalMounted.value && open.value && !isDisabled.value) {
+        if (useDataDrivenList) {
+          const opts = filteredOptions.value
+          if (opts.length === 0) {
+            if (optionMemoCache.size > 0) optionMemoCache.clear()
+            renderedOptions = [h('div', { class: 'fsus-select__empty' }, t('common.noMatch'))]
+          } else {
+            const activeIdx = activeIndex.value
+            const selSet = selectedSet.value
+            const selVals = selectedValues.value
+            const hasSingleSel = selSet === null && selVals.length === 1
+            const singleSelVal = hasSingleSel ? selVals[0] : undefined
+            const gen = (optionMemoGen += 1)
+            const counter = { touched: 0 }
+            if (isVirtualized.value) {
+              const range = visibleRange.value
+              const ih = props.itemHeight
+              const sliceLen = range.end - range.start
+              const children = new Array<VNode>(sliceLen)
+              for (let idx = 0; idx < sliceLen; idx += 1) {
+                const realIdx = range.start + idx
+                children[idx] = renderOptionButton(
+                  opts[realIdx]!,
+                  realIdx,
+                  activeIdx,
+                  true,
+                  ih,
+                  gen,
+                  counter,
+                  selSet,
+                  hasSingleSel,
+                  singleSelVal,
+                )
+              }
+              renderedOptions = [
+                h(
+                  'div',
+                  {
+                    class: 'fsus-select__virtual-spacer',
+                    style: {
+                      height: `${opts.length * ih}px`,
+                      position: 'relative',
+                    },
+                  },
+                  children,
+                ),
+              ]
+            } else {
+              const children = new Array<VNode>(opts.length)
+              for (let idx = 0; idx < opts.length; idx += 1) {
+                children[idx] = renderOptionButton(
+                  opts[idx]!,
+                  idx,
+                  activeIdx,
+                  false,
+                  0,
+                  gen,
+                  counter,
+                  selSet,
+                  hasSingleSel,
+                  singleSelVal,
+                )
+              }
+              renderedOptions = children
+            }
+            if (optionMemoCache.size > counter.touched) {
+              for (const [k, v] of optionMemoCache) {
+                if (v.cacheIndex !== gen) optionMemoCache.delete(k)
+              }
+            }
+          }
+        } else {
+          if (optionMemoCache.size > 0) optionMemoCache.clear()
+          renderedOptions = slots.default
+            ? [h(FsusSelectSlotList, { renderSlot: renderDefaultSlot, slotGen: slotListGen })]
+            : undefined
+        }
+      } else if (optionMemoCache.size > 0) {
+        optionMemoCache.clear()
+      }
 
       const visibleChips =
         props.multiple && props.collapseTags

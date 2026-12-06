@@ -1,11 +1,11 @@
-import { activateMarkdownFeatures } from './markdown-runtime'
+import { activateMarkdownFeatures } from './runtime/markdown-feature-activation'
 
 import type {
   MarkdownFeatureActivationOptions,
   MarkdownFeatureActivationResult,
   MarkdownFeatureActivationTheme,
   MarkdownFeatureThemeTokens,
-} from './markdown-runtime'
+} from './runtime/markdown-feature-activation'
 import type { MarkdownHeavyFeatureIsolatedRenderFactory } from './markdown-heavy-feature-resource'
 
 type MarkdownHeavyFeatureKind = 'code-highlight' | 'latex' | 'mermaid'

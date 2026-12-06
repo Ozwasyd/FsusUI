@@ -627,23 +627,36 @@ export async function renderMarkdownPayloadWithRuntime(
   timings.encodeMs = now() - encodeStartedAt
 
   const renderStartedAt = now()
-  const ok =
-    render === module._markdown_render_profile
-      ? module._markdown_render_profile(
-          ptr,
-          writtenBytes,
-          payload.allowLatex === false ? 0 : 1,
-          payload.allowMermaid === false ? 0 : 1,
-          payloadModeToWasmMode(payloadMode),
-          5,
-        )
-      : module._markdown_render?.(
-          ptr,
-          writtenBytes,
-          payload.allowLatex === false ? 0 : 1,
-          payload.allowMermaid === false ? 0 : 1,
-          4,
-        )
+  let ok: number | undefined
+  try {
+    ok =
+      render === module._markdown_render_profile
+        ? module._markdown_render_profile(
+            ptr,
+            writtenBytes,
+            payload.allowLatex === false ? 0 : 1,
+            payload.allowMermaid === false ? 0 : 1,
+            payloadModeToWasmMode(payloadMode),
+            5,
+          )
+        : module._markdown_render?.(
+            ptr,
+            writtenBytes,
+            payload.allowLatex === false ? 0 : 1,
+            payload.allowMermaid === false ? 0 : 1,
+            4,
+          )
+  } catch (error) {
+    if (error instanceof WebAssembly.RuntimeError) {
+      runtimeModule = null
+      runtimePromise = null
+      runtimeEngine = 'UNKNOWN'
+      inputBufferModule = null
+      inputBufferPtr = 0
+      inputBufferCap = 0
+    }
+    throw error
+  }
   timings.wasmRenderMs = now() - renderStartedAt
 
   const heapBuffer = getHeapBuffer(module)
