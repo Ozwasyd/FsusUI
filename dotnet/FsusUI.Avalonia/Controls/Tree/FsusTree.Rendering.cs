@@ -25,7 +25,7 @@ public partial class FsusTree
     renderedRows.Clear();
     RowChildren.Clear();
     var resolvedMinHeight = ResolveRowMinHeight();
-    var resolvedPadding = RowPadding ?? global::FsusUI.Avalonia.FsusTokens.Space2Thickness;
+    var resolvedPadding = ResolveRowPadding();
     foreach (var view in flattenedNodes)
     {
       var node = view.Node;
@@ -65,7 +65,7 @@ public partial class FsusTree
     }
 
     var resolvedMinHeight = ResolveRowMinHeight();
-    var resolvedPadding = RowPadding ?? global::FsusUI.Avalonia.FsusTokens.Space2Thickness;
+    var resolvedPadding = ResolveRowPadding();
     for (var index = 0; index < flattenedNodes.Count; index++)
     {
       var view = flattenedNodes[index];
@@ -105,12 +105,15 @@ public partial class FsusTree
     return true;
   }
 
+  private Thickness ResolveRowPadding() =>
+    RowPadding ?? global::FsusUI.Avalonia.FsusTokens.Space2Thickness;
+
   private Border BuildRow(FsusTreeNodeView view, FsusTreeRowContext context) =>
     BuildRow(
       view,
       context,
       ResolveRowMinHeight(),
-      RowPadding ?? global::FsusUI.Avalonia.FsusTokens.Space2Thickness);
+      ResolveRowPadding());
 
   private Border BuildRow(
     FsusTreeNodeView view,

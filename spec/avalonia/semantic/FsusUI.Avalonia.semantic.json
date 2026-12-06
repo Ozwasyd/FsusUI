@@ -4,11 +4,11 @@
   "source": {
     "toolVersion": "FsusUI.Avalonia.ApiTool@1.8.0",
     "assemblyVersion": "0.0.0.0",
-    "inputTreeHash": "ee8f5339341160d538ed838b8d653300099ff0d0e0e2120225a7df6461c9cd07",
+    "inputTreeHash": "8a4e376a4cdc61b9e0024f90c84c4dc0590b5ff08a406d57fa5276f2de58363c",
     "compilerOptionsHash": "7e5271d568360ccb03852002c427b2d740466121049706513eb89a731476ad09",
     "dependencyVersionHash": "b0acaf728062500d48b252b58655a9fad423f83f197e79ddcdfff680a80ab71e",
     "contractSchemaVersion": "2.0.0",
-    "outputHash": "af241985b2dc2c8ec59aad7203c18bb0a370368a0e9a46b39cc5103af3074a9c"
+    "outputHash": "e3dfea171116cd50fcd45fb614c222efcd81e6e2d8fb661f1a9ac2fda4383f27"
   },
   "semanticTypes": [
     {
@@ -68403,18 +68403,6 @@
         "authority": "roslyn-symbol-reference",
         "sourceFile": "dotnet/FsusUI.Avalonia/Controls/Tree/FsusTree.Rendering.cs",
         "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.BuildRow",
-        "dependency": "Space2Thickness",
-        "canonicalName": "space.2",
-        "resolved": true,
-        "ownerType": "FsusUI.Avalonia.Controls.FsusTree",
-        "ownership": "resolved",
-        "ownerExpression": "FsusUI.Avalonia.Controls.FsusTree"
-      },
-      {
-        "kind": "csharp-token-member-reference",
-        "authority": "roslyn-symbol-reference",
-        "sourceFile": "dotnet/FsusUI.Avalonia/Controls/Tree/FsusTree.Rendering.cs",
-        "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.BuildRow",
         "dependency": "Space5Thickness",
         "canonicalName": "space.5",
         "resolved": true,
@@ -68474,30 +68462,6 @@
         "kind": "csharp-token-member-reference",
         "authority": "roslyn-symbol-reference",
         "sourceFile": "dotnet/FsusUI.Avalonia/Controls/Tree/FsusTree.Rendering.cs",
-        "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.ReconcileExpansionRows",
-        "dependency": "Space2Thickness",
-        "canonicalName": "space.2",
-        "resolved": true,
-        "ownerType": "FsusUI.Avalonia.Controls.FsusTree",
-        "ownership": "resolved",
-        "ownerExpression": "FsusUI.Avalonia.Controls.FsusTree"
-      },
-      {
-        "kind": "csharp-token-member-reference",
-        "authority": "roslyn-symbol-reference",
-        "sourceFile": "dotnet/FsusUI.Avalonia/Controls/Tree/FsusTree.Rendering.cs",
-        "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.RefreshRows",
-        "dependency": "Space2Thickness",
-        "canonicalName": "space.2",
-        "resolved": true,
-        "ownerType": "FsusUI.Avalonia.Controls.FsusTree",
-        "ownership": "resolved",
-        "ownerExpression": "FsusUI.Avalonia.Controls.FsusTree"
-      },
-      {
-        "kind": "csharp-token-member-reference",
-        "authority": "roslyn-symbol-reference",
-        "sourceFile": "dotnet/FsusUI.Avalonia/Controls/Tree/FsusTree.Rendering.cs",
         "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.ResolveRowMinHeight",
         "dependency": "DensityControlDefaultYDouble",
         "canonicalName": "density.control.default.y",
@@ -68513,6 +68477,18 @@
         "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.ResolveRowMinHeight",
         "dependency": "DensityControlDefaultYResourceKey",
         "canonicalName": "density.control.default.y",
+        "resolved": true,
+        "ownerType": "FsusUI.Avalonia.Controls.FsusTree",
+        "ownership": "resolved",
+        "ownerExpression": "FsusUI.Avalonia.Controls.FsusTree"
+      },
+      {
+        "kind": "csharp-token-member-reference",
+        "authority": "roslyn-symbol-reference",
+        "sourceFile": "dotnet/FsusUI.Avalonia/Controls/Tree/FsusTree.Rendering.cs",
+        "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.ResolveRowPadding",
+        "dependency": "Space2Thickness",
+        "canonicalName": "space.2",
         "resolved": true,
         "ownerType": "FsusUI.Avalonia.Controls.FsusTree",
         "ownership": "resolved",

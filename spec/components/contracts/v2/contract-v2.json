@@ -10,22 +10,22 @@
   "baselines": {
     "web": {
       "path": "spec/baselines/vue-current.json",
-      "hash": "81a619a8de9e0035a2c5fa7ba3ee76298ca001b6d939385092d17ce62fcb489a",
+      "hash": "7972c20a4a1505e02a69600119df832d430f9f3162a9eeebbd1aa10ee745b8f6",
       "packageVersion": "2.0.0"
     },
     "avalonia": {
       "path": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-      "hash": "f4b653980b92ba5f1d2b2bbdd2fc46c5fcac5ef8dc8c0ca83fa4b7e61b208082",
+      "hash": "c8e07361951d193cd7c4dc7b6f893906bbffcd0f44f27892cd8beeccf120d559",
       "packageId": "FsusUI.Avalonia"
     },
     "avaloniaThemes": {
       "path": "spec/avalonia/semantic/FsusUI.Avalonia.Themes.semantic.json",
-      "hash": "ef24ad929cece273e2d7ae229d06e0f14925ff0735166608414c739ebf4713df",
+      "hash": "2eb98318303d297d3b9b54aec25aa644ef1b008c282357ee3cd21766b5cdf216",
       "packageId": "FsusUI.Avalonia.Themes"
     },
     "avaloniaIcons": {
       "path": "spec/avalonia/semantic/FsusUI.Avalonia.Icons.semantic.json",
-      "hash": "56f10a5988e98e3ef464d3f3679aa6a242f1510c385eec6bd0efc0de9f2fc9e8",
+      "hash": "dc791962775ad6f344907751e8509358aecbeb09796b94297ba35b6d9af6e4e3",
       "packageId": "FsusUI.Avalonia.Icons"
     },
     "markdownEditorGate": {
@@ -1677,7 +1677,7 @@
         "surfaceHash": "dfbf9e5fd0db4de21cc2158fb28fd2b64fc0cb82d80075497762527094dc2591",
         "stateContractFingerprint": "baed4b385e29c1bcac6834ab2a083e13a90b853d03bac0277c7f8d7f6e8954b1",
         "automationContractFingerprint": "77c92ad184d419a49cf51f8a99733f96ef63eef17566337eb3544bfa369ffbe3",
-        "tokenThemeContractFingerprint": "cc44c2486539eb95508eeb66893b90961c04da488ae538261b5e0642aa72cdd4"
+        "tokenThemeContractFingerprint": "4f8e924567efc2087f2d78cd3859e2c04416349ca98091e39eb0659b5bd2c593"
       },
       "basis": "name-equality"
     },
@@ -1732,7 +1732,7 @@
         "type": "FsusUI.Avalonia.Controls.FsusVirtualList",
         "packageId": "avalonia",
         "surfaceHash": "e0b7f1daeff16421555b4a31a11f05c1ab6aa26631858fc31e6a578327a2b4d6",
-        "stateContractFingerprint": "c712b9724b813bd1341da885106c44a4d55a6b01e283c4465c848ea5e7926eb6",
+        "stateContractFingerprint": "c2c67baee7526a60666d4a905208b7fe187eadb19df5b69bb0746d1a696f93e7",
         "automationContractFingerprint": "d248e8a56d13e41bf3d90982e1b7369146c7a273a641a70a041db30c62c49461",
         "tokenThemeContractFingerprint": "5c4de5427bb10a2332b41a5d63f638053c51f8234422e911500dda0aac9dc760"
       },
@@ -88050,7 +88050,7 @@
             ]
           },
           "tokenThemeContract": {
-            "fingerprint": "cc44c2486539eb95508eeb66893b90961c04da488ae538261b5e0642aa72cdd4",
+            "fingerprint": "4f8e924567efc2087f2d78cd3859e2c04416349ca98091e39eb0659b5bd2c593",
             "dependencyCount": 12,
             "resolvedCount": 10,
             "contractDeclared": false,
@@ -93215,7 +93215,7 @@
           "type": "FsusUI.Avalonia.Controls.FsusVirtualList",
           "stateContract": {
             "baseline": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-            "fingerprint": "c712b9724b813bd1341da885106c44a4d55a6b01e283c4465c848ea5e7926eb6",
+            "fingerprint": "c2c67baee7526a60666d4a905208b7fe187eadb19df5b69bb0746d1a696f93e7",
             "pseudoClassContractKnown": false,
             "pseudoClassContractComplete": false,
             "classContractDeclared": false,
@@ -95562,8 +95562,8 @@
       "baseline": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
       "memberCount": 42,
       "surfaceHash": "7c537a65639a1610f75c1e05e269568f9802d02dfd1c3285de21dfcf70d15164",
-      "stateContractFingerprint": "b015156f8ccd1a9448c2816ef174464dfbe25d33a5d9f2ede4036469b5305cba",
-      "automationContractFingerprint": "169e775f50465aa91b699e0d28f4da0128bed6885b664380629162050c2f2b5c",
+      "stateContractFingerprint": "0bf01ca855acaa0bc00087a6d15be56ddbc13c766b6484ecb5707741e2dee40e",
+      "automationContractFingerprint": "d66f6f28c6fe7f6820e3fb9a40dd607dc12425768b30a0a77b2ac2e3e737a202",
       "tokenThemeContractFingerprint": "4ce0f4b04a763c0c273d73ee976609dac517bd646ca8a9839dda73385990190d",
       "scenarioIds": [
         "scenario.v2.avalonia-only.fsus-command-palette"
@@ -95948,7 +95948,7 @@
       "baseline": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
       "memberCount": 40,
       "surfaceHash": "d7e2c2e303febc0d30f207db8797e31e0c947638b2e20107d120c17b772eee9f",
-      "stateContractFingerprint": "566370f7907bd81926831bc1b5a288e4d31484973f698dc5f3d9dc2cc81c13e7",
+      "stateContractFingerprint": "f53ea3fe3631c417d04b2b7163d40b5a58af09eeadf0693f022060ba35199646",
       "tokenThemeContractFingerprint": "7f925a84a552691b01b27fdf0e640d1beb6b7ff62f970659730d4562de47319a",
       "scenarioIds": [
         "scenario.v2.avalonia-only.fsus-data-table"
@@ -101884,7 +101884,7 @@
       "baseline": "spec/avalonia/semantic/FsusUI.Avalonia.Themes.semantic.json",
       "memberCount": 7,
       "surfaceHash": "e1b13aed4ed9d717487debaf191146da8d0976c0c4865cb64cfb7827bcc69a6a",
-      "tokenThemeContractFingerprint": "18a1c80a5b9de3f0f4064e679e4e19dd03553741ff7f280835e877c6f6a6e0e1",
+      "tokenThemeContractFingerprint": "20a44663cb012c0288d57d98e6e6b523c7c7908dc914de19defc3c8293c9adae",
       "scenarioIds": [
         "scenario.v2.avalonia-only.fsus-motion-service"
       ],
@@ -102054,7 +102054,7 @@
   "tokenThemeBaselines": {
     "avalonia": {
       "baseline": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-      "fingerprint": "4833fa2df2e445e16018845d8c73cc671ead99eb6bda612ddd76454161d0ef60",
+      "fingerprint": "c01edb2dd6aae9bf3a9b74f90f1fa33919382b3d7daf211981e39963453ed0fe",
       "definitionCount": 125,
       "dependencyCount": 26,
       "resolvedCount": 26,
@@ -102064,7 +102064,7 @@
     },
     "avaloniaThemes": {
       "baseline": "spec/avalonia/semantic/FsusUI.Avalonia.Themes.semantic.json",
-      "fingerprint": "6162901d5df28049317163110b071c1b1ca4564139b2675479d9291773b3eca6",
+      "fingerprint": "de273aeb46610c3c9aa72931b92eb487f2f84eee328e806dc0c712eddc1aa2b6",
       "definitionCount": 125,
       "dependencyCount": 1015,
       "resolvedCount": 508,
