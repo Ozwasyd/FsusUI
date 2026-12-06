@@ -4,7 +4,10 @@ import {
   type MarkdownStableSyntaxNode,
 } from '@fsusui/wasm/markdown-runtime'
 import type { MarkdownEditorMode } from './markdown-editor-live-contract'
-import { findNarrowestMarkdownSyntaxNode } from './markdown-editor-syntax'
+import {
+  findNarrowestMarkdownSyntaxNodeAtOffset,
+  getMarkdownSyntaxPrefixMaxEnd,
+} from './markdown-editor-syntax'
 import type {
   MarkdownEditorDocumentIdentity,
   MarkdownEditorSelection,
@@ -147,39 +150,79 @@ const markerRangesOf = (node: MarkdownStableSyntaxNode) =>
 const contentRangesOf = (node: MarkdownStableSyntaxNode) =>
   (node as MarkdownLanguageProjectionNode).rawContentRanges
 
+const collectOverlappingNodes = (
+  nodes: readonly MarkdownStableSyntaxNode[],
+  from: number,
+  to: number,
+): MarkdownStableSyntaxNode[] => {
+  const len = nodes.length
+  if (len === 0) return []
+  const prefixMaxEnd = getMarkdownSyntaxPrefixMaxEnd(nodes)
+  if (prefixMaxEnd === null) {
+    const out: MarkdownStableSyntaxNode[] = []
+    for (let i = 0; i < len; i += 1) {
+      const node = nodes[i]!
+      if (overlapsRange(node.rawRange, from, to)) out.push(node)
+    }
+    return out
+  }
+  const collapsed = from === to
+  // Upper bound: first node with rawRange.start > to (collapsed) or >= to (range)
+  let lo = 0
+  let hi = len
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    const start = nodes[mid]!.rawRange.start
+    if (collapsed ? start <= from : start < to) lo = mid + 1
+    else hi = mid
+  }
+  const out: MarkdownStableSyntaxNode[] = []
+  for (let i = lo - 1; i >= 0; i -= 1) {
+    if (prefixMaxEnd[i]! <= from) break
+    const node = nodes[i]!
+    if (overlapsRange(node.rawRange, from, to)) out.push(node)
+  }
+  return out
+}
+
 const protectedReasonForRange = (
   projection: MarkdownStableProjection,
   from: number,
   to: number,
 ): MarkdownLanguageToolReason | undefined => {
-  const overlapping = projection.nodes.filter((node) =>
-    overlapsRange(node.rawRange, from, to),
-  )
-  for (const node of overlapping) {
+  const overlapping = collectOverlappingNodes(projection.nodes, from, to)
+  for (let i = 0; i < overlapping.length; i += 1) {
+    const node = overlapping[i]!
     if (node.presentation === 'live-atomic' || ATOMIC_KINDS.has(node.kind)) {
       return 'atomic-node'
     }
   }
-  for (const node of overlapping) {
-    if (markerRangesOf(node)?.some((range) => overlapsRange(range, from, to))) {
-      return 'hidden-marker'
+  for (let i = 0; i < overlapping.length; i += 1) {
+    const markers = markerRangesOf(overlapping[i]!)
+    if (markers) {
+      for (let j = 0; j < markers.length; j += 1) {
+        if (overlapsRange(markers[j]!, from, to)) return 'hidden-marker'
+      }
     }
   }
-  for (const node of overlapping) {
+  for (let i = 0; i < overlapping.length; i += 1) {
+    const node = overlapping[i]!
     if (node.kind === 'code') return 'code-block'
     if (node.kind === 'link' || node.kind === 'image') {
       const target = contentRangesOf(node)?.[1]
       if (!target || overlapsRange(target, from, to)) return 'url'
     }
   }
-  if (
-    from !== to &&
-    overlapping.length > 1 &&
-    !overlapping.some(
-      (node) => node.rawRange.start <= from && to <= node.rawRange.end,
-    )
-  ) {
-    return 'nested-syntax'
+  if (from !== to && overlapping.length > 1) {
+    let coveredBySingle = false
+    for (let i = 0; i < overlapping.length; i += 1) {
+      const range = overlapping[i]!.rawRange
+      if (range.start <= from && to <= range.end) {
+        coveredBySingle = true
+        break
+      }
+    }
+    if (!coveredBySingle) return 'nested-syntax'
   }
   return undefined
 }
@@ -361,8 +404,10 @@ export const resolveMarkdownLanguageToolContextCapability = (input: {
     })
   }
 
-  const node = findNarrowestMarkdownSyntaxNode(projection.nodes, (node) =>
-    containsOffset(node.rawRange, offset, input.source.length),
+  const node = findNarrowestMarkdownSyntaxNodeAtOffset(
+    projection.nodes,
+    offset,
+    (candidate) => containsOffset(candidate.rawRange, offset, input.source.length),
   )
   if (node) {
     const protectedReason = protectedReasonForRange(projection, offset, offset)

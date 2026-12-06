@@ -196,10 +196,13 @@ public class FsusDocumentTab : FsusTabPane
     }
 
     var position = e.GetPosition(ParentDocumentTabs);
-    pointerDragMoved |=
-      Math.Abs(position.X - pointerOrigin.X) >= 6d ||
-      Math.Abs(position.Y - pointerOrigin.Y) >= 6d;
-    FsusComponentClasses.Ensure(this, "fsus-dragging", pointerDragMoved);
+    if (!pointerDragMoved &&
+      (Math.Abs(position.X - pointerOrigin.X) >= 6d ||
+       Math.Abs(position.Y - pointerOrigin.Y) >= 6d))
+    {
+      pointerDragMoved = true;
+      FsusComponentClasses.Ensure(this, "fsus-dragging", pointerDragMoved);
+    }
   }
 
   protected override void OnPointerReleased(PointerReleasedEventArgs e)
@@ -345,6 +348,11 @@ public class FsusDocumentTabs : FsusTabs
   private ScrollViewer? headerScrollViewer;
   private ContentPresenter? selectedContentHost;
   private bool isReordering;
+  private bool revealActiveQueued;
+  private bool overflowInitialized;
+  private bool lastOverflow;
+  private bool lastCanScrollBackward;
+  private bool lastCanScrollForward;
   private string requestedSelectedKey = string.Empty;
 
   public FsusDocumentTabs()
@@ -548,23 +556,42 @@ public class FsusDocumentTabs : FsusTabs
 
   public bool CycleDocuments(bool reverse = false)
   {
-    var enabled = Documents.Where((document) => document.IsEnabled).ToList();
-    if (enabled.Count <= 1)
+    var count = cachedDocuments.Count;
+    var enabledCount = 0;
+    var currentPos = -1;
+    for (var i = 0; i < count; i += 1)
+    {
+      var doc = cachedDocuments[i];
+      if (!doc.IsEnabled) continue;
+      if (doc.Key == SelectedKey) currentPos = enabledCount;
+      enabledCount += 1;
+    }
+    if (enabledCount <= 1)
     {
       return false;
     }
 
-    var currentIndex = enabled.FindIndex((document) => document.Key == SelectedKey);
-    if (currentIndex < 0)
+    if (currentPos < 0)
     {
-      currentIndex = 0;
+      currentPos = 0;
     }
-    var nextIndex = reverse
-      ? (currentIndex - 1 + enabled.Count) % enabled.Count
-      : (currentIndex + 1) % enabled.Count;
-    SelectKey(enabled[nextIndex].Key);
-    enabled[nextIndex].Focus(NavigationMethod.Tab);
-    return true;
+    var targetPos = reverse
+      ? (currentPos - 1 + enabledCount) % enabledCount
+      : (currentPos + 1) % enabledCount;
+    var seen = 0;
+    for (var i = 0; i < count; i += 1)
+    {
+      var doc = cachedDocuments[i];
+      if (!doc.IsEnabled) continue;
+      if (seen == targetPos)
+      {
+        SelectKey(doc.Key);
+        doc.Focus(NavigationMethod.Tab);
+        return true;
+      }
+      seen += 1;
+    }
+    return false;
   }
 
   public bool ScrollHeaders(bool forward)
@@ -793,15 +820,22 @@ public class FsusDocumentTabs : FsusTabs
 
   private void RevealActiveDocument()
   {
+    if (revealActiveQueued)
+    {
+      return;
+    }
     var selected = FindDocumentByKey(SelectedKey);
     if (selected is null)
     {
       return;
     }
 
+    revealActiveQueued = true;
     Dispatcher.UIThread.Post(() =>
     {
-      selected.BringIntoView();
+      revealActiveQueued = false;
+      var active = FindDocumentByKey(SelectedKey) ?? selected;
+      active.BringIntoView();
       SyncOverflowState();
     }, DispatcherPriority.Loaded);
   }
@@ -813,9 +847,22 @@ public class FsusDocumentTabs : FsusTabs
   {
     var hasOverflow = headerScrollViewer is not null &&
       headerScrollViewer.Extent.Width > headerScrollViewer.Viewport.Width;
+    var canBack = CanScrollBackward;
+    var canForward = CanScrollForward;
+    if (overflowInitialized &&
+      lastOverflow == hasOverflow &&
+      lastCanScrollBackward == canBack &&
+      lastCanScrollForward == canForward)
+    {
+      return;
+    }
+    overflowInitialized = true;
+    lastOverflow = hasOverflow;
+    lastCanScrollBackward = canBack;
+    lastCanScrollForward = canForward;
     FsusComponentClasses.Ensure(this, "fsus-overflow", hasOverflow);
-    FsusComponentClasses.Ensure(this, "fsus-can-scroll-backward", CanScrollBackward);
-    FsusComponentClasses.Ensure(this, "fsus-can-scroll-forward", CanScrollForward);
+    FsusComponentClasses.Ensure(this, "fsus-can-scroll-backward", canBack);
+    FsusComponentClasses.Ensure(this, "fsus-can-scroll-forward", canForward);
   }
 
   internal void FlushPendingSizeOfSet()

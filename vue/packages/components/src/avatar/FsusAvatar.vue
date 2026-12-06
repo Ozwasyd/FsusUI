@@ -12,17 +12,18 @@ export interface FsusAvatarProps {
   fit?: 'cover' | 'contain' | 'fill'
 }
 
-const props = defineProps<FsusAvatarProps>()
-const src = computed(() => props.src)
-const alt = computed(() => props.alt ?? '')
-const shape = computed(() => props.shape ?? 'circle')
-const fit = computed(() => props.fit ?? 'cover')
+const {
+  src,
+  alt = '',
+  size,
+  shape = 'circle',
+  fit = 'cover',
+} = defineProps<FsusAvatarProps>()
 
 const failed = ref(false)
-const sizePx = computed(() => {
-  const s = props.size ?? 'md'
-  return typeof s === 'number' ? addUnit(s) : s === 'sm' ? '32px' : s === 'lg' ? '48px' : '40px'
-})
+const sizePx = computed(() =>
+  typeof size === 'number' ? addUnit(size) : size === 'sm' ? '32px' : size === 'lg' ? '48px' : '40px',
+)
 </script>
 
 <template>

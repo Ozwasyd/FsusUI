@@ -35,8 +35,11 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
   private int incrementalIndexUpdateCount;
   private FsusMarkdownProjectionMap? map;
   private IReadOnlyList<FsusMarkdownProjectionSpan>? spans;
-  private IReadOnlyList<FsusMarkdownProjectionSpan>? headingLevelsSpansSource;
-  private Dictionary<string, int>? cachedHeadingLevels;
+  private bool themeBrushesCached;
+  private IBrush? cachedAccentBrush;
+  private IBrush? cachedSearchQuietBrush;
+  private IBrush? cachedMutedTextBrush;
+  private IBrush? cachedCodeBackgroundBrush;
   private double[] layoutLineTops = [];
   private int[] layoutLineEnds = [];
   private IReadOnlyList<ValueSpan<TextRunProperties>>? styleOverrides;
@@ -143,14 +146,14 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     InvalidateVisual();
   }
 
-  public void UpdateViewport(double offsetY, double height)
+  public bool UpdateViewport(double offsetY, double height)
   {
     var nextOffset = Math.Max(0, offsetY);
     var nextHeight = Math.Max(FontSize * 1.5, height);
     if (Math.Abs(viewportOffsetY - nextOffset) < 0.5 &&
       Math.Abs(viewportHeight - nextHeight) < 0.5)
     {
-      return;
+      return false;
     }
     viewportOffsetY = nextOffset;
     viewportHeight = nextHeight;
@@ -175,6 +178,7 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       }
       InvalidateVisual();
     }
+    return true;
   }
 
   public void ReleaseRetainedState()
@@ -205,6 +209,18 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     IReadOnlyList<FsusMarkdownSourceRange> exemptRanges,
     bool focusEnabled)
   {
+    var sameMatches = ReferenceEquals(searchMatches, matches) ||
+      (searchMatches.Count == 0 && matches.Count == 0);
+    var sameFocus = focusPresentationEnabled == focusEnabled &&
+      (!focusEnabled ||
+        ((ReferenceEquals(focusActiveRanges, activeRanges) ||
+          (focusActiveRanges.Count == 0 && activeRanges.Count == 0)) &&
+         (ReferenceEquals(focusExemptRanges, exemptRanges) ||
+          (focusExemptRanges.Count == 0 && exemptRanges.Count == 0))));
+    if (sameMatches && currentSearchIndex == currentMatchIndex && sameFocus)
+    {
+      return;
+    }
     searchMatches = matches;
     currentSearchIndex = currentMatchIndex;
     focusActiveRanges = activeRanges;
@@ -357,8 +373,9 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     {
       return;
     }
-    var accent = ResolveBrush("FsusColorActionPrimaryBrush") ?? Brushes.DodgerBlue;
-    var quiet = ResolveBrush("FsusComponentStateSurfaceEmphasisBackgroundBrush") ?? accent;
+    EnsureThemeBrushes();
+    var accent = cachedAccentBrush ?? Brushes.DodgerBlue;
+    var quiet = cachedSearchQuietBrush ?? accent;
     var windowSourceStart = map.VisualToSource(Math.Clamp(layoutStart, 0, text.Length), -1);
     var windowSourceEnd = map.VisualToSource(Math.Clamp(layoutEnd, 0, text.Length), 1);
 
@@ -442,9 +459,29 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     {
       return;
     }
-    for (var i = 0; i < ranges.Count; i += 1)
+    var windowSourceStart = map.VisualToSource(Math.Clamp(layoutStart, 0, text.Length), -1);
+    var windowSourceEnd = map.VisualToSource(Math.Clamp(layoutEnd, 0, text.Length), 1);
+    var firstRange = 0;
+    var hiRange = ranges.Count;
+    while (firstRange < hiRange)
+    {
+      var mid = firstRange + ((hiRange - firstRange) >> 1);
+      if (ranges[mid].End <= windowSourceStart)
+      {
+        firstRange = mid + 1;
+      }
+      else
+      {
+        hiRange = mid;
+      }
+    }
+    for (var i = firstRange; i < ranges.Count; i += 1)
     {
       var range = ranges[i];
+      if (range.Start >= windowSourceEnd)
+      {
+        break;
+      }
       var start = Math.Clamp(
         map.SourceToVisual(range.Start, -1) - layoutStart,
         0,
@@ -482,6 +519,42 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     {
       decorations[i].Draw(context, textLayout, lineTopsArr, lineEndsArr);
     }
+  }
+
+  protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+  {
+    base.OnAttachedToVisualTree(e);
+    themeBrushesCached = false;
+    ActualThemeVariantChanged += OnThemeVariantChanged;
+  }
+
+  protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+  {
+    ActualThemeVariantChanged -= OnThemeVariantChanged;
+    themeBrushesCached = false;
+    base.OnDetachedFromVisualTree(e);
+  }
+
+  private void OnThemeVariantChanged(object? sender, EventArgs e)
+  {
+    themeBrushesCached = false;
+    styleOverrides = null;
+    decorations = null;
+    DisposeLayout();
+    InvalidateVisual();
+  }
+
+  private void EnsureThemeBrushes()
+  {
+    if (themeBrushesCached)
+    {
+      return;
+    }
+    cachedAccentBrush = ResolveBrush("FsusColorActionPrimaryBrush");
+    cachedSearchQuietBrush = ResolveBrush("FsusComponentStateSurfaceEmphasisBackgroundBrush");
+    cachedMutedTextBrush = ResolveBrush("FsusThemeMutedTextBrush");
+    cachedCodeBackgroundBrush = ResolveBrush("FsusThemeSurfaceRaisedBrush");
+    themeBrushesCached = true;
   }
 
   protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -600,15 +673,10 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
 
     var runs = new List<ValueSpan<TextRunProperties>>();
     var decorationsToDraw = new List<ProseDecoration>();
-    if (!ReferenceEquals(headingLevelsSpansSource, spans) || cachedHeadingLevels is null)
-    {
-      headingLevelsSpansSource = spans;
-      cachedHeadingLevels = BuildHeadingLevels(spans);
-    }
-    var headingLevels = cachedHeadingLevels;
-    IBrush? linkBrush = ResolveBrush("FsusColorActionPrimaryBrush");
-    IBrush? quietBrush = ResolveBrush("FsusThemeMutedTextBrush");
-    IBrush? codeBackgroundBrush = ResolveBrush("FsusThemeSurfaceRaisedBrush");
+    EnsureThemeBrushes();
+    IBrush? linkBrush = cachedAccentBrush;
+    IBrush? quietBrush = cachedMutedTextBrush;
+    IBrush? codeBackgroundBrush = cachedCodeBackgroundBrush;
     var baseForeground = Foreground ?? Brushes.Black;
     var baseTypeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
     var boldTypeface = new Typeface(FontFamily, FontStyle, FontWeight.Bold, FontStretch);
@@ -683,7 +751,7 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
         runs.Add(new(visualStart, visualEnd - visualStart, linkProps));
       }
       else if (kind == "heading" &&
-        headingLevels.TryGetValue(span.NodeId, out var level))
+        TryResolveHeadingLevel(spans, i, out var level))
       {
         // prose.scss ladder: h1 base+16, h2 base+8, h3 base+4, h4-h6 inherit;
         // all heading levels share weight 700 and line-height 1.2.
@@ -720,32 +788,38 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
   }
 
   /// <summary>
-  /// Derives heading levels (1-6) by pairing each heading text span with the
-  /// hidden marker span immediately before it. The level is the marker range
-  /// length; no Markdown syntax is re-parsed beyond consuming the canonical
-  /// runtime's marker geometry.
+  /// Derives heading levels (1-6) in O(1) by pairing a heading text span with the
+  /// hidden marker span immediately before it (walking back across any contiguous
+  /// spans belonging to the same heading NodeId).
   /// </summary>
-  private static Dictionary<string, int> BuildHeadingLevels(
-    IReadOnlyList<FsusMarkdownProjectionSpan> spans)
+  private static bool TryResolveHeadingLevel(
+    IReadOnlyList<FsusMarkdownProjectionSpan> spans,
+    int spanIndex,
+    out int level)
   {
-    var levels = new Dictionary<string, int>(StringComparer.Ordinal);
-    FsusMarkdownProjectionSpan? previous = null;
-    foreach (var span in spans)
+    var nodeId = spans[spanIndex].NodeId;
+    for (var j = spanIndex; j > 0; j -= 1)
     {
-      if (previous is not null &&
-        previous.Kind == FsusMarkdownProjectionSpanKind.HiddenMarker &&
-        previous.SourceRange.End == span.SourceRange.Start &&
-        span.SemanticKind == "heading")
+      var current = spans[j];
+      if (!string.Equals(current.NodeId, nodeId, StringComparison.Ordinal))
       {
-        var level = previous.SourceRange.End - previous.SourceRange.Start;
-        if (level >= 1 && level <= 6)
+        break;
+      }
+      var previous = spans[j - 1];
+      if (previous.Kind == FsusMarkdownProjectionSpanKind.HiddenMarker &&
+        previous.SourceRange.End == current.SourceRange.Start &&
+        current.SemanticKind == "heading")
+      {
+        var candidate = previous.SourceRange.End - previous.SourceRange.Start;
+        if (candidate >= 1 && candidate <= 6)
         {
-          levels[span.NodeId] = level;
+          level = candidate;
+          return true;
         }
       }
-      previous = span;
     }
-    return levels;
+    level = 0;
+    return false;
   }
 
   private bool UpdateLineIndex(string previous, string current)

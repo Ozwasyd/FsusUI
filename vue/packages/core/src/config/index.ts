@@ -4,12 +4,19 @@ import {
   provide,
   ref,
   shallowRef,
+  toValue,
   unref,
   useId as vueUseId,
 } from 'vue'
 import { zhCN, formatLocaleText, type FsusLocale } from '../locale'
 import { getByPath } from '../utils'
-import type { App, ComputedRef, InjectionKey, MaybeRef } from 'vue'
+import type {
+  App,
+  ComputedRef,
+  InjectionKey,
+  MaybeRef,
+  MaybeRefOrGetter,
+} from 'vue'
 import type { FsusSize } from '../constants'
 import type { ThemeMode } from '../theme/theme-mode'
 
@@ -37,7 +44,20 @@ const globalConfig = /*#__PURE__*/ shallowRef<FsusConfigContext>({})
 const fallbackGlobalConfig = /*#__PURE__*/ computed<FsusConfigContext>(
   () => globalConfig.value,
 )
-const localeLookupCache = new WeakMap<FsusLocale, Map<string, string>>()
+const localeLookupCache = /*#__PURE__*/ new WeakMap<
+  FsusLocale,
+  Map<string, string>
+>()
+const sharedLocaleScopeCache = /*#__PURE__*/ new WeakMap<
+  ComputedRef<FsusConfigContext>,
+  {
+    readonly locale: ComputedRef<FsusLocale>
+    readonly t: (
+      path: string,
+      params?: Record<string, string | number>,
+    ) => string
+  }
+>()
 
 const compactConfig = (config: FsusConfigContext): FsusConfigContext => {
   const next: FsusConfigContext = {}
@@ -91,43 +111,65 @@ export const useFsusConfig = (): ComputedRef<FsusConfigContext> =>
   inject(FSUS_CONFIG_KEY, fallbackGlobalConfig)
 
 export const useFsusSize = (
-  explicit?: MaybeRef<FsusSize | undefined>,
-  fallback?: MaybeRef<FsusSize | undefined>,
+  explicit?: MaybeRefOrGetter<FsusSize | undefined>,
+  fallback?: MaybeRefOrGetter<FsusSize | undefined>,
 ): ComputedRef<FsusSize> => {
   const config = useFsusConfig()
   return computed<FsusSize>(
-    () => unref(explicit) ?? unref(fallback) ?? config.value.size ?? 'md',
+    () => toValue(explicit) ?? toValue(fallback) ?? config.value.size ?? 'md',
   )
 }
 
+const translateFromLocale = (
+  currentLocale: FsusLocale,
+  path: string,
+  params?: Record<string, string | number>,
+): string => {
+  let cache = localeLookupCache.get(currentLocale)
+  if (!cache) {
+    cache = new Map()
+    localeLookupCache.set(currentLocale, cache)
+  }
+  let resolved = cache.get(path)
+  if (resolved === undefined) {
+    const raw = getByPath<string>(currentLocale, path)
+    resolved = raw === undefined ? path : String(raw)
+    cache.set(path, resolved)
+  }
+  return params ? formatLocaleText(resolved, params) : resolved
+}
+
 export const useFsusLocale = (
-  override?: MaybeRef<FsusLocale | undefined>,
+  override?: MaybeRefOrGetter<FsusLocale | undefined>,
 ) => {
   const config = useFsusConfig()
-  const locale = computed<FsusLocale>(() => unref(override) ?? config.value.locale ?? zhCN)
-  const t = (path: string, params?: Record<string, string | number>): string => {
-    const currentLocale = locale.value
-    let cache = localeLookupCache.get(currentLocale)
-    if (!cache) {
-      cache = new Map()
-      localeLookupCache.set(currentLocale, cache)
-    }
-    let resolved = cache.get(path)
-    if (resolved === undefined) {
-      const raw = getByPath<string>(currentLocale, path)
-      resolved = raw === undefined ? path : String(raw)
-      cache.set(path, resolved)
-    }
-    return params ? formatLocaleText(resolved, params) : resolved
+  if (override === undefined) {
+    const cached = sharedLocaleScopeCache.get(config)
+    if (cached) return cached
+    const locale = computed<FsusLocale>(() => config.value.locale ?? zhCN)
+    const t = (path: string, params?: Record<string, string | number>): string =>
+      translateFromLocale(locale.value, path, params)
+    const scope = { locale, t }
+    sharedLocaleScopeCache.set(config, scope)
+    return scope
   }
+  const locale = computed<FsusLocale>(
+    () => toValue(override) ?? config.value.locale ?? zhCN,
+  )
+  const t = (path: string, params?: Record<string, string | number>): string =>
+    translateFromLocale(locale.value, path, params)
   return { locale, t }
 }
 
 let zIndexCounter = 0
 
-export const useFsusZIndex = (initialOverride?: MaybeRef<number | undefined>) => {
+export const useFsusZIndex = (
+  initialOverride?: MaybeRefOrGetter<number | undefined>,
+) => {
   const config = useFsusConfig()
-  const initialZIndex = computed(() => unref(initialOverride) ?? config.value.zIndex ?? 2000)
+  const initialZIndex = computed(
+    () => toValue(initialOverride) ?? config.value.zIndex ?? 2000,
+  )
   const currentZIndex = ref(initialZIndex.value + zIndexCounter)
   const nextZIndex = (): number => {
     zIndexCounter += 1

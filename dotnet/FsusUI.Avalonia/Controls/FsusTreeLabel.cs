@@ -17,6 +17,7 @@ internal sealed class FsusTreeLabel : TextBlock
   // stock paragraph parity before upgrading the pinned Avalonia dependency.
   private TextRunCache? shapingCache;
   private LayoutCache? cache;
+  private TopLevel? cachedTopLevel;
 
   private sealed class LayoutCache
   {
@@ -100,8 +101,15 @@ internal sealed class FsusTreeLabel : TextBlock
       maximum.Width, maximum.Height, MaxLines, shapingCache);
   }
 
+  protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+  {
+    base.OnAttachedToVisualTree(e);
+    cachedTopLevel = TopLevel.GetTopLevel(this);
+  }
+
   protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
   {
+    cachedTopLevel = null;
     base.OnDetachedFromVisualTree(e);
     if (shapingCache is null) return;
     var state = cache ??= new LayoutCache();
@@ -139,7 +147,7 @@ internal sealed class FsusTreeLabel : TextBlock
         constraint, Text, FontFamily, FontSize, FontStyle, FontWeight, FontStretch,
         FlowDirection, LineHeight, LineSpacing, LetterSpacing, MaxLines,
         TextWrapping, TextTrimming, TextAlignment, Padding, UseLayoutRounding,
-        TopLevel.GetTopLevel(this)?.RenderScaling ?? 1,
+        (cachedTopLevel ?? TopLevel.GetTopLevel(this))?.RenderScaling ?? 1,
         ActualThemeVariant, CultureInfo.CurrentCulture.Name, CultureInfo.CurrentUICulture.Name, Foreground);
 
   private readonly record struct LayoutKey(

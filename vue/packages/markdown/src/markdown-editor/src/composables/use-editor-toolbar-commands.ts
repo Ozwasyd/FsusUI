@@ -80,6 +80,7 @@ export interface UseEditorToolbarCommandsOptions {
     selection: MarkdownEditorSelection,
     focus?: boolean,
   ) => Promise<void>
+  readonly selectionToolbarEnabled?: ComputedRef<boolean>
   readonly textareaRef: Ref<HTMLTextAreaElement | null>
 }
 
@@ -119,6 +120,7 @@ export function useEditorToolbarCommands(
     pasteAsMarkdownGate,
     props,
     restoreTextareaSelection,
+    selectionToolbarEnabled,
     textareaRef,
   } = options
 
@@ -187,12 +189,14 @@ export function useEditorToolbarCommands(
   )
   const selectionToolbarPlacement = computed(() => {
     const sel = editorSelection.value
+    const enabled = selectionToolbarEnabled?.value !== false
     return resolveMarkdownSelectionToolbarPlacement(
       sel,
       editorRevision.value,
       editorRevision.value,
       {
-        anchorMap: sel.start === sel.end ? undefined : editorAnchorMap.value,
+        anchorMap:
+          !enabled || sel.start === sel.end ? undefined : editorAnchorMap.value,
         documentEpoch: documentIdentity.epoch,
         expectedEpoch: documentIdentity.epoch,
       },

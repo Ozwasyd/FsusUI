@@ -88,14 +88,26 @@ internal static class FsusComponentClasses
   {
     var classes = control.Classes;
     var target = classSet[activeIndex];
-    for (var i = 0; i < classSet.Length; i += 1)
+    var hasTarget = false;
+    for (var j = classes.Count - 1; j >= 0; j -= 1)
     {
-      if (i != activeIndex)
+      var current = classes[j];
+      if (ReferenceEquals(current, target) || string.Equals(current, target, StringComparison.Ordinal))
       {
-        classes.Remove(classSet[i]);
+        hasTarget = true;
+        continue;
+      }
+      for (var i = 0; i < classSet.Length; i += 1)
+      {
+        if (i != activeIndex &&
+          (ReferenceEquals(current, classSet[i]) || string.Equals(current, classSet[i], StringComparison.Ordinal)))
+        {
+          classes.RemoveAt(j);
+          break;
+        }
       }
     }
-    if (!classes.Contains(target))
+    if (!hasTarget)
     {
       classes.Add(target);
     }
@@ -105,16 +117,30 @@ internal static class FsusComponentClasses
   public static void Ensure(Control control, string className, bool enabled)
   {
     var classes = control.Classes;
+    var count = classes.Count;
     if (enabled)
     {
-      if (!classes.Contains(className))
+      for (var i = 0; i < count; i += 1)
       {
-        classes.Add(className);
+        var current = classes[i];
+        if (ReferenceEquals(current, className) || string.Equals(current, className, StringComparison.Ordinal))
+        {
+          return;
+        }
       }
+      classes.Add(className);
     }
     else
     {
-      classes.Remove(className);
+      for (var i = count - 1; i >= 0; i -= 1)
+      {
+        var current = classes[i];
+        if (ReferenceEquals(current, className) || string.Equals(current, className, StringComparison.Ordinal))
+        {
+          classes.RemoveAt(i);
+          return;
+        }
+      }
     }
   }
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, getCurrentInstance, ref } from 'vue'
 import { addUnit } from '@fsusui/core'
 
 defineOptions({ name: 'FsusScrollbar' })
@@ -16,6 +16,7 @@ const { height, maxHeight, always = false, tag = 'div', viewClass } = defineProp
 
 const emit = defineEmits<{ scroll: [payload: { scrollTop: number; scrollLeft: number }] }>()
 
+const instance = getCurrentInstance()
 const wrapRef = ref<HTMLElement | null>(null)
 
 const style = computed(() => ({
@@ -24,7 +25,7 @@ const style = computed(() => ({
 }))
 
 const onScroll = () => {
-  if (!wrapRef.value) return
+  if (!wrapRef.value || !instance?.vnode.props?.onScroll) return
   emit('scroll', {
     scrollTop: wrapRef.value.scrollTop,
     scrollLeft: wrapRef.value.scrollLeft,

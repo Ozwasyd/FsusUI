@@ -18,7 +18,43 @@ import {
   useFsusZIndex,
   type FsusSize,
 } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import {
+  FsusIconArrowDown,
+  FsusIconArrowRight,
+  FsusIconCheck,
+  FsusIconCircleClose,
+  FsusIconClose,
+  FsusIconLoading,
+} from '@fsusui/icons'
+
+const stopEventPropagation = (e: MouseEvent) => e.stopPropagation()
+
+const levelLookupCache = /*#__PURE__*/ new WeakMap<
+  FsusCascaderOption[],
+  Map<string | number, FsusCascaderOption>
+>()
+
+const findOptionInLevel = (
+  level: FsusCascaderOption[],
+  val: string | number,
+): FsusCascaderOption | undefined => {
+  if (level.length <= 16) {
+    for (let i = 0; i < level.length; i += 1) {
+      if (level[i]!.value === val) return level[i]
+    }
+    return undefined
+  }
+  let map = levelLookupCache.get(level)
+  if (!map) {
+    map = new Map()
+    for (let i = 0; i < level.length; i += 1) {
+      const opt = level[i]!
+      if (!map.has(opt.value)) map.set(opt.value, opt)
+    }
+    levelLookupCache.set(level, map)
+  }
+  return map.get(val)
+}
 
 export interface FsusCascaderOption {
   value: string | number
@@ -125,13 +161,7 @@ export const FsusCascaderPanel = defineComponent({
       const active = activePath.value
       for (let i = 0; i < active.length; i += 1) {
         const val = active[i]!
-        let found: FsusCascaderOption | undefined
-        for (let j = 0; j < current.length; j += 1) {
-          if (current[j]!.value === val) {
-            found = current[j]
-            break
-          }
-        }
+        const found = findOptionInLevel(current, val)
         if (!found) break
         walked.push(found.value)
         walkedKey = walkedKey ? `${walkedKey}\u0000${String(found.value)}` : String(found.value)
@@ -235,7 +265,7 @@ export const FsusCascaderPanel = defineComponent({
                         checked: isMultiChecked,
                         disabled: opt.disabled,
                         'aria-label': opt.label,
-                        onClick: (e: MouseEvent) => e.stopPropagation(),
+                        onClick: stopEventPropagation,
                         onChange: () => toggleMultiPath([...col.parentPath, opt.value], k),
                       })
                     : !props.multiple && props.checkStrictly && !opt.disabled
@@ -245,7 +275,7 @@ export const FsusCascaderPanel = defineComponent({
                           checked: isSingleChecked,
                           disabled: opt.disabled,
                           'aria-label': opt.label,
-                          onClick: (e: MouseEvent) => e.stopPropagation(),
+                          onClick: stopEventPropagation,
                           onChange: () => {
                             const fullPath = [...col.parentPath, opt.value]
                             activePath.value = fullPath
@@ -256,9 +286,9 @@ export const FsusCascaderPanel = defineComponent({
                       : null,
                   h('span', { class: 'fsus-cascader-panel__label' }, opt.label),
                   isLoading
-                    ? h(FsusIcon, { name: 'loading', size: 12, spin: true })
+                    ? h(FsusIconLoading, { size: 12, spin: true })
                     : !leaf
-                      ? h(FsusIcon, { name: 'arrow-right', size: 12 })
+                      ? h(FsusIconArrowRight, { size: 12 })
                       : null,
                 ],
               )
@@ -321,8 +351,9 @@ export const FsusCascader = defineComponent({
     const formatPathLabel = (path: FsusCascaderPath): string => {
       const labels: string[] = []
       let current = props.options
-      for (const val of path) {
-        const found = current.find((o) => o.value === val)
+      for (let i = 0; i < path.length; i += 1) {
+        const val = path[i]!
+        const found = findOptionInLevel(current, val)
         if (!found) {
           labels.push(String(val))
           current = []
@@ -354,6 +385,22 @@ export const FsusCascader = defineComponent({
     const displayLabel = computed(() =>
       props.multiple ? '' : formatPathLabel(props.modelValue as FsusCascaderPath),
     )
+
+    const visibleTagEntries = computed(() => {
+      if (!props.multiple) return { entries: [] as Array<{ key: string; label: string; path: FsusCascaderPath }>, hiddenCount: 0 }
+      const all = multiPaths.value
+      const limit = props.collapseTags ? Math.max(1, props.maxCollapseTags) : all.length
+      const count = Math.min(all.length, limit)
+      const entries = new Array<{ key: string; label: string; path: FsusCascaderPath }>(count)
+      for (let i = 0; i < count; i += 1) {
+        const p = all[i]!
+        entries[i] = { key: pathKey(p), label: formatPathLabel(p), path: p }
+      }
+      return {
+        entries,
+        hiddenCount: props.collapseTags ? Math.max(0, all.length - count) : 0,
+      }
+    })
 
     // Pre-flatten all selectable paths once per options/checkStrictly/separator change
     const allFlattenedEntries = computed(() => {
@@ -458,14 +505,7 @@ export const FsusCascader = defineComponent({
       const hasValue = props.multiple
         ? multiPaths.value.length > 0
         : (props.modelValue as FsusCascaderPath).length > 0
-      const visibleTags =
-        props.multiple && props.collapseTags
-          ? multiPaths.value.slice(0, Math.max(1, props.maxCollapseTags))
-          : multiPaths.value
-      const hiddenTagCount =
-        props.multiple && props.collapseTags
-          ? Math.max(0, multiPaths.value.length - visibleTags.length)
-          : 0
+      const { entries: visibleTagList, hiddenCount: hiddenTagCount } = visibleTagEntries.value
 
       return [
         h(
@@ -490,9 +530,8 @@ export const FsusCascader = defineComponent({
             h('div', { class: 'fsus-select__selection' }, [
               props.multiple && hasValue
                 ? [
-                    ...visibleTags.map((p) => {
-                      const label = formatPathLabel(p)
-                      return h('span', { key: pathKey(p), class: 'fsus-select__chip' }, [
+                    ...visibleTagList.map(({ key, label, path: p }) =>
+                      h('span', { key, class: 'fsus-select__chip' }, [
                         h('span', label),
                         h(
                           'button',
@@ -502,10 +541,10 @@ export const FsusCascader = defineComponent({
                             'aria-label': `Remove ${label}`,
                             onClick: (e: MouseEvent) => removeMultiPath(p, e),
                           },
-                          [h(FsusIcon, { name: 'close', size: 10 })],
+                          [h(FsusIconClose, { size: 10 })],
                         ),
-                      ])
-                    }),
+                      ]),
+                    ),
                     hiddenTagCount > 0
                       ? h('span', { class: 'fsus-select__chip fsus-select__chip--collapse' }, `+${hiddenTagCount}`)
                       : null,
@@ -532,10 +571,10 @@ export const FsusCascader = defineComponent({
                         emit('change', [])
                       },
                     },
-                    [h(FsusIcon, { name: 'circle-close', size: 14 })],
+                    [h(FsusIconCircleClose, { size: 14 })],
                   )
                 : null,
-              h(FsusIcon, { name: 'arrow-down', size: 14, class: 'fsus-select__chevron' }),
+              h(FsusIconArrowDown, { size: 14, class: 'fsus-select__chevron' }),
             ]),
           ],
         ),
@@ -600,7 +639,7 @@ export const FsusCascader = defineComponent({
                                         },
                                         [
                                           h('span', { class: 'fsus-select__option-label' }, s.label),
-                                          selected ? h(FsusIcon, { name: 'check', size: 14 }) : null,
+                                          selected ? h(FsusIconCheck, { size: 14 }) : null,
                                         ],
                                       )
                                     }),

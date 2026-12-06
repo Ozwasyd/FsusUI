@@ -245,6 +245,14 @@ public class FsusAutocomplete : FsusSelect
     ClosePopup();
   }
 
+  private Dictionary<string, FsusOption>? optionByTextLookup;
+  private bool optionByTextLookupDirty = true;
+
+  internal override void OnOptionsRefreshed()
+  {
+    optionByTextLookupDirty = true;
+  }
+
   public override void ScrollToOption(int startIndex)
   {
     base.ScrollToOption(startIndex);
@@ -573,7 +581,6 @@ public class FsusAutocomplete : FsusSelect
       return;
     }
 
-    var prepared = new Control[listCount];
     for (var i = 0; i < listCount; i += 1)
     {
       var option = list[i];
@@ -585,9 +592,8 @@ public class FsusAutocomplete : FsusSelect
       {
         parent.Children.Remove(option);
       }
-      prepared[i] = option;
     }
-    existing.AddRange(prepared);
+    existing.AddRange(list);
   }
 
   private bool ProcessKey(Key key)
@@ -654,21 +660,38 @@ public class FsusAutocomplete : FsusSelect
     }
   }
 
+  private FsusOption? FindOptionByText(string? text)
+  {
+    if (string.IsNullOrEmpty(text))
+    {
+      return null;
+    }
+    if (optionByTextLookupDirty || optionByTextLookup is null)
+    {
+      optionByTextLookup ??= new Dictionary<string, FsusOption>(allOptions.Count, StringComparer.OrdinalIgnoreCase);
+      optionByTextLookup.Clear();
+      for (var i = 0; i < allOptions.Count; i += 1)
+      {
+        var opt = allOptions[i];
+        if (!string.IsNullOrEmpty(opt.Label))
+        {
+          optionByTextLookup.TryAdd(opt.Label, opt);
+        }
+        var valText = opt.Value is string s ? s : opt.Value?.ToString();
+        if (!string.IsNullOrEmpty(valText))
+        {
+          optionByTextLookup.TryAdd(valText, opt);
+        }
+      }
+      optionByTextLookupDirty = false;
+    }
+    return optionByTextLookup.TryGetValue(text, out var found) ? found : null;
+  }
+
   private void SyncSelectedValueFromText()
   {
     RefreshOptionsIfNeeded();
-    var text = Text;
-    FsusOption? match = null;
-    for (var i = 0; i < allOptions.Count; i += 1)
-    {
-      var opt = allOptions[i];
-      if (string.Equals(opt.Label, text, StringComparison.OrdinalIgnoreCase) ||
-          string.Equals(opt.Value?.ToString(), text, StringComparison.OrdinalIgnoreCase))
-      {
-        match = opt;
-        break;
-      }
-    }
+    var match = FindOptionByText(Text);
 
     if (match is not null)
     {
@@ -705,15 +728,7 @@ public class FsusAutocomplete : FsusSelect
     if (value is not null)
     {
       RefreshOptionsIfNeeded();
-      FsusOption? match = null;
-      for (var i = 0; i < allOptions.Count; i += 1)
-      {
-        if (ValuesEqual(allOptions[i].Value, value))
-        {
-          match = allOptions[i];
-          break;
-        }
-      }
+      var match = FindOptionByValue(value);
       if (match is not null)
       {
         selectedValues.Add(match.Value);

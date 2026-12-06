@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useFsusLocale, type FsusPlacement, type FsusVariant } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import { FsusIconWarningFilled } from '@fsusui/icons'
 import FsusPopover from '../popover/FsusPopover.vue'
 import FsusButton from '../button/FsusButton.vue'
 
@@ -51,7 +51,7 @@ const handleConfirm = () => {
     </template>
     <div class="fsus-popconfirm">
       <div class="fsus-popconfirm__head">
-        <FsusIcon name="warning-filled" class="fsus-popconfirm__icon" />
+        <FsusIconWarningFilled class="fsus-popconfirm__icon" />
         <div class="fsus-popconfirm__text">
           <div class="fsus-popconfirm__title">{{ title }}</div>
           <p v-if="description" class="fsus-popconfirm__description">{{ description }}</p>

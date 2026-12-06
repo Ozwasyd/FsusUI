@@ -1,7 +1,9 @@
 import { triggerRef, type ComputedRef, type Ref } from 'vue'
 import {
   createMarkdownAnchorMap,
+  type MarkdownAnchorMap,
   type MarkdownDocumentIdentity,
+  type MarkdownStableProjection,
 } from '@fsusui/wasm/markdown-runtime'
 import {
   resolveMarkdownEditorShortcut,
@@ -91,6 +93,8 @@ export interface UseEditorInputPipelineOptions {
   ) => MarkdownEditorDispatchResult
   readonly documentIdentity: MarkdownDocumentIdentity
   readonly editingBlocked: ComputedRef<boolean>
+  readonly editorAnchorMap?: ComputedRef<MarkdownAnchorMap | undefined>
+  readonly editorProjection?: ComputedRef<MarkdownStableProjection | undefined>
   readonly editorValue: Ref<string>
   readonly emitSave: () => void
   readonly emitSubmit: () => void
@@ -152,6 +156,8 @@ export function useEditorInputPipeline(options: UseEditorInputPipelineOptions) {
     dispatchTransaction,
     documentIdentity,
     editingBlocked,
+    editorAnchorMap,
+    editorProjection,
     editorValue,
     emitSave,
     emitSubmit,
@@ -236,10 +242,13 @@ export function useEditorInputPipeline(options: UseEditorInputPipelineOptions) {
     if (offset === null) return null
 
     const bounded = Math.max(0, Math.min(kernel.value.length, offset))
-    const anchorMap = createMarkdownAnchorMap({
-      identity: documentIdentity,
-      source: kernel.value,
-    })
+    const anchorMap =
+      editorAnchorMap?.value ??
+      createMarkdownAnchorMap({
+        identity: documentIdentity,
+        projection: editorProjection?.value,
+        source: kernel.value,
+      })
     const mapped = anchorMap.visualAnchorToSourceSelection(
       anchorMap.sourceRangeToVisual({ start: bounded, end: bounded }),
     )
@@ -753,6 +762,7 @@ export function useEditorInputPipeline(options: UseEditorInputPipelineOptions) {
           composing: isComposing.value,
           documentIdentity,
           mode: currentMode.value,
+          projection: editorProjection?.value,
           revision: kernel.revision,
           selection: captureSelection(),
           session: atomicSession.value,
@@ -771,11 +781,13 @@ export function useEditorInputPipeline(options: UseEditorInputPipelineOptions) {
         !event.metaKey
       ) {
         const selection = captureSelection()
+        const projection = editorProjection?.value
         const atomic = resolveMarkdownAtomicNodeIntent({
           action: event.key === 'Backspace' ? 'backspace' : 'delete',
           composing: isComposing.value,
           documentIdentity,
           mode: currentMode.value,
+          projection,
           revision: kernel.revision,
           selection,
           session: atomicSession.value,
@@ -787,6 +799,7 @@ export function useEditorInputPipeline(options: UseEditorInputPipelineOptions) {
             documentIdentity,
             mode: currentMode.value,
             nodeId: atomic.nodeId,
+            projection,
             revision: kernel.revision,
             selection,
             source: kernel.value,
@@ -796,6 +809,7 @@ export function useEditorInputPipeline(options: UseEditorInputPipelineOptions) {
             documentIdentity,
             mode: currentMode.value,
             nodeId: atomic.nodeId,
+            projection,
             revision: kernel.revision,
             selection,
             source: kernel.value,
@@ -847,6 +861,7 @@ export function useEditorInputPipeline(options: UseEditorInputPipelineOptions) {
         readonly: disabled.value,
         mode: currentMode.value,
         documentIdentity,
+        projection: editorProjection?.value,
       })
       if (pairPlan.transaction) {
         event.preventDefault()
@@ -876,6 +891,7 @@ export function useEditorInputPipeline(options: UseEditorInputPipelineOptions) {
         key: blockKey as MarkdownBlockInputKey,
         composing: isComposing.value,
         documentIdentity,
+        projection: editorProjection?.value,
       })
       if (plan.rejected === 'composition-active') return
       if (!plan.transaction) return

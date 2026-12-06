@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { clamp } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import { FsusIconStar, FsusIconStarFilled } from '@fsusui/icons'
 
 defineOptions({ name: 'FsusRate' })
 
@@ -71,7 +71,8 @@ const onKeydown = (event: KeyboardEvent) => {
       @mouseenter="hovered = idx"
       @click="select(idx)"
     >
-      <FsusIcon :name="displayValue >= idx ? 'star-filled' : 'star'" :size="18" />
+      <FsusIconStarFilled v-if="displayValue >= idx" :size="18" />
+      <FsusIconStar v-else :size="18" />
     </button>
     <span v-if="showScore" class="fsus-rate__score">{{ model }}</span>
   </div>

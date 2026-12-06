@@ -127,8 +127,24 @@ const toCssSize = (size?: number | string): string | undefined => {
 const toCanonicalSizeToken = (size?: number | string): string | undefined => {
   if (size === undefined || size === '') return undefined
   if (typeof size === 'number') {
-    const raw = String(size)
-    return CANONICAL_ICON_SIZES.has(raw) ? raw : undefined
+    switch (size) {
+      case 10:
+        return '10'
+      case 12:
+        return '12'
+      case 14:
+        return '14'
+      case 16:
+        return '16'
+      case 18:
+        return '18'
+      case 20:
+        return '20'
+      case 24:
+        return '24'
+      default:
+        return undefined
+    }
   }
   const trimmed = size.trim()
   const raw = trimmed.endsWith('px') ? trimmed.slice(0, -2) : trimmed

@@ -759,12 +759,16 @@ inline bool containsAsciiKmpCaseInsensitive(
   };
 
 #ifdef __wasm_simd128__
+  const bool firstIsAlpha = first >= static_cast<std::uint8_t>('a') && first <= static_cast<std::uint8_t>('z');
+  const bool probeIsAlpha = probe >= static_cast<std::uint8_t>('a') && probe <= static_cast<std::uint8_t>('z');
   const v128_t vFirst = wasm_i8x16_splat(static_cast<std::int8_t>(first));
   const v128_t vProbe = wasm_i8x16_splat(static_cast<std::int8_t>(probe));
+  const v128_t vFirstOr = wasm_i8x16_splat(firstIsAlpha ? 0x20 : 0);
+  const v128_t vProbeOr = wasm_i8x16_splat(probeIsAlpha ? 0x20 : 0);
   for (; pos + 15 <= lastPos; pos += 16)
   {
-    const v128_t blockFirst = simdAsciiLower(wasm_v128_load(label + pos));
-    const v128_t blockProbe = simdAsciiLower(wasm_v128_load(label + pos + probeOffset));
+    const v128_t blockFirst = wasm_v128_or(wasm_v128_load(label + pos), vFirstOr);
+    const v128_t blockProbe = wasm_v128_or(wasm_v128_load(label + pos + probeOffset), vProbeOr);
     const v128_t eq = wasm_v128_and(
       wasm_i8x16_eq(blockFirst, vFirst),
       wasm_i8x16_eq(blockProbe, vProbe));
@@ -1197,15 +1201,17 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
         return matchedCount;
       }
 
-      // Case-insensitive continuous 64-byte SIMD128 scan
+      // Case-insensitive continuous 64-byte SIMD128 scan using (b | 0x20) == c for ASCII alpha
+      const bool firstIsAlpha = first >= static_cast<std::uint8_t>('a') && first <= static_cast<std::uint8_t>('z');
+      const v128_t vFirstOr = wasm_i8x16_splat(firstIsAlpha ? 0x20 : 0);
       if (keywordLength == 1)
       {
         while (pos + 63 <= limit)
         {
-          const v128_t e0 = wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos)), vFirst);
-          const v128_t e1 = wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 16)), vFirst);
-          const v128_t e2 = wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 32)), vFirst);
-          const v128_t e3 = wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 48)), vFirst);
+          const v128_t e0 = wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos), vFirstOr), vFirst);
+          const v128_t e1 = wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 16), vFirstOr), vFirst);
+          const v128_t e2 = wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 32), vFirstOr), vFirst);
+          const v128_t e3 = wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 48), vFirstOr), vFirst);
           const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
           const std::int32_t nextBlockPos = pos + 64;
           if (wasm_v128_any_true(any))
@@ -1245,20 +1251,22 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
         return matchedCount;
       }
 
+      const bool probeIsAlpha = probe >= static_cast<std::uint8_t>('a') && probe <= static_cast<std::uint8_t>('z');
+      const v128_t vProbeOr = wasm_i8x16_splat(probeIsAlpha ? 0x20 : 0);
       while (pos + 63 <= limit)
       {
         const v128_t e0 = wasm_v128_and(
-          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos)), vFirst),
-          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + probeOffset)), vProbe));
+          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos), vFirstOr), vFirst),
+          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + probeOffset), vProbeOr), vProbe));
         const v128_t e1 = wasm_v128_and(
-          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 16)), vFirst),
-          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 16 + probeOffset)), vProbe));
+          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 16), vFirstOr), vFirst),
+          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 16 + probeOffset), vProbeOr), vProbe));
         const v128_t e2 = wasm_v128_and(
-          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 32)), vFirst),
-          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 32 + probeOffset)), vProbe));
+          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 32), vFirstOr), vFirst),
+          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 32 + probeOffset), vProbeOr), vProbe));
         const v128_t e3 = wasm_v128_and(
-          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 48)), vFirst),
-          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 48 + probeOffset)), vProbe));
+          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 48), vFirstOr), vFirst),
+          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 48 + probeOffset), vProbeOr), vProbe));
         const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
         const std::int32_t nextBlockPos = pos + 64;
         if (wasm_v128_any_true(any))

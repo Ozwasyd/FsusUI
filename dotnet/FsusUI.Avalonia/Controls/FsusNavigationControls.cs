@@ -41,6 +41,7 @@ public class FsusTabs : TabControl
   private readonly Dictionary<string, FsusTabPane> paneByKey = new(StringComparer.Ordinal);
   private FsusTabPane? lastSelectedPane;
   private bool paneSelectionCommitPending;
+  private bool isSelectingKey;
 
   public FsusTabs()
   {
@@ -125,7 +126,15 @@ public class FsusTabs : TabControl
     SelectedKey = pane.Key;
     FocusedKey = pane.Key;
     lastSelectedPane = pane;
-    SelectedItem = pane;
+    isSelectingKey = true;
+    try
+    {
+      SelectedItem = pane;
+    }
+    finally
+    {
+      isSelectingKey = false;
+    }
     if (previous is not null && !ReferenceEquals(previous, pane))
     {
       previous.IsSelected = false;
@@ -199,6 +208,10 @@ public class FsusTabs : TabControl
     object? sender,
     global::Avalonia.Controls.SelectionChangedEventArgs e)
   {
+    if (isSelectingKey)
+    {
+      return;
+    }
     if (SelectedItem is not FsusTabPane pane || !pane.IsEnabled)
     {
       return;

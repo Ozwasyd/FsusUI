@@ -179,14 +179,19 @@ const deepCloneInternal = <T>(
   if (Array.isArray(value)) {
     const len = value.length
     const out = new Array(len)
-    const map = seen ?? new WeakMap<object, unknown>()
-    map.set(value as unknown as object, out)
+    let map = seen
+    if (map) map.set(value as unknown as object, out)
     for (let i = 0; i < len; i += 1) {
       const item = value[i]
-      out[i] =
-        item !== null && typeof item === 'object'
-          ? deepCloneInternal(item, map)
-          : item
+      if (item !== null && typeof item === 'object') {
+        if (!map) {
+          map = new WeakMap<object, unknown>()
+          map.set(value as unknown as object, out)
+        }
+        out[i] = deepCloneInternal(item, map)
+      } else {
+        out[i] = item
+      }
     }
     return out as T
   }
@@ -225,17 +230,22 @@ const deepCloneInternal = <T>(
   }
 
   const out: Record<string, unknown> = {}
-  const map = seen ?? new WeakMap<object, unknown>()
-  map.set(value as unknown as object, out)
+  let map = seen
+  if (map) map.set(value as unknown as object, out)
   const record = value as Record<string, unknown>
   const keys = Object.keys(record)
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!
     const item = record[key]
-    out[key] =
-      item !== null && typeof item === 'object'
-        ? deepCloneInternal(item, map)
-        : item
+    if (item !== null && typeof item === 'object') {
+      if (!map) {
+        map = new WeakMap<object, unknown>()
+        map.set(value as unknown as object, out)
+      }
+      out[key] = deepCloneInternal(item, map)
+    } else {
+      out[key] = item
+    }
   }
   return out as T
 }
@@ -424,10 +434,17 @@ const FOCUSABLE_SELECTOR = [
   '[contenteditable="true"]',
 ].join(',')
 
-export const getFocusableElements = (container: HTMLElement): HTMLElement[] =>
-  Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true',
-  )
+export const getFocusableElements = (container: HTMLElement): HTMLElement[] => {
+  const nodes = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+  const result: HTMLElement[] = []
+  for (let i = 0; i < nodes.length; i += 1) {
+    const el = nodes[i]!
+    if (!el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true') {
+      result.push(el)
+    }
+  }
+  return result
+}
 
 export const getScrollContainer = (el: HTMLElement | null): HTMLElement | Window => {
   if (!isClient || !el) return window

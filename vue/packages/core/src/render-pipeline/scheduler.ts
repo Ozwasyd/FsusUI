@@ -8,6 +8,22 @@ import type {
   FsusScheduledWork,
 } from './types'
 
+const SCHEDULER_PRIORITIES: readonly FsusRenderSchedulerPriority[] = [
+  'user-blocking',
+  'visible',
+  'background',
+]
+const SCHEDULER_PRIORITY_RANK: Readonly<Record<FsusRenderSchedulerPriority, number>> = {
+  background: 0,
+  visible: 1,
+  'user-blocking': 2,
+}
+const POST_TASK_PRIORITY_MAP: Readonly<Record<FsusRenderSchedulerPriority, string>> = {
+  background: 'background',
+  visible: 'user-visible',
+  'user-blocking': 'user-blocking',
+}
+
 export const useFsusRenderScheduler = (
   budget: MaybeRef<{ frameMs?: number } | undefined> = undefined,
 ) => {
@@ -27,35 +43,28 @@ export const useFsusRenderScheduler = (
   let scheduledFlushPriority: FsusRenderSchedulerPriority | null = null
   const keyedEntries = new Map<string, SchedulerEntry>()
 
-  const priorities: FsusRenderSchedulerPriority[] = [
-    'user-blocking',
-    'visible',
-    'background',
-  ]
-  const priorityRank: Record<FsusRenderSchedulerPriority, number> = {
-    background: 0,
-    visible: 1,
-    'user-blocking': 2,
-  }
-  const postTaskPriorityMap: Record<FsusRenderSchedulerPriority, string> = {
-    background: 'background',
-    visible: 'user-visible',
-    'user-blocking': 'user-blocking',
-  }
+  const priorities = SCHEDULER_PRIORITIES
+  const priorityRank = SCHEDULER_PRIORITY_RANK
+  const postTaskPriorityMap = POST_TASK_PRIORITY_MAP
 
   const hasPending = () =>
-    priorities.some((priority) => queues[priority].size > 0)
+    queues['user-blocking'].size > 0 ||
+    queues.visible.size > 0 ||
+    queues.background.size > 0
 
   const getNextEntry = () => {
-    for (const priority of priorities) {
-      const entry = queues[priority].values().next().value
+    for (let i = 0; i < priorities.length; i += 1) {
+      const entry = queues[priorities[i]!].values().next().value
       if (entry) return entry
     }
     return null
   }
 
-  const getHighestPendingPriority = () =>
-    priorities.find((priority) => queues[priority].size > 0) ?? 'background'
+  const getHighestPendingPriority = (): FsusRenderSchedulerPriority => {
+    if (queues['user-blocking'].size > 0) return 'user-blocking'
+    if (queues.visible.size > 0) return 'visible'
+    return 'background'
+  }
 
   const removeEntry = (entry: SchedulerEntry) => {
     queues[entry.priority].delete(entry)

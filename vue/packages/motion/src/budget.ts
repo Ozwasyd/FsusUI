@@ -11,6 +11,7 @@ export const defaultMotionBudget: MotionBudgetConfig = {
 }
 
 let configuredMotionBudget: Partial<MotionBudgetConfig> = {}
+let hasConfiguredMotionBudget = false
 let activeMotionNodeCount = 0
 
 const numberFromDataset = (name: string) => {
@@ -23,39 +24,45 @@ const numberFromDataset = (name: string) => {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-const rootBudget = (): Partial<MotionBudgetConfig> => {
-  const budget: Partial<MotionBudgetConfig> = {}
-  const maxStaggerItems = numberFromDataset('fsusMotionMaxStaggerItems')
-  const maxAnimatedNodesPerViewport = numberFromDataset(
-    'fsusMotionMaxAnimatedNodesPerViewport',
-  )
-
-  if (maxStaggerItems !== undefined) budget.maxStaggerItems = maxStaggerItems
-  if (maxAnimatedNodesPerViewport !== undefined) {
-    budget.maxAnimatedNodesPerViewport = maxAnimatedNodesPerViewport
-  }
-
-  return budget
-}
-
 export const setMotionBudget = (budget: Partial<MotionBudgetConfig> = {}) => {
   configuredMotionBudget = { ...budget }
+  hasConfiguredMotionBudget = Object.keys(configuredMotionBudget).length > 0
 }
 
 export const getMotionBudget = () => configuredMotionBudget
 
 export const resolveMotionBudget = (
-  overrides: Partial<MotionBudgetConfig> = {},
-): MotionBudgetConfig => ({
-  ...defaultMotionBudget,
-  ...rootBudget(),
-  ...configuredMotionBudget,
-  ...overrides,
-  allowedProperties:
-    overrides.allowedProperties ??
-    configuredMotionBudget.allowedProperties ??
-    defaultMotionBudget.allowedProperties,
-})
+  overrides?: Partial<MotionBudgetConfig>,
+): MotionBudgetConfig => {
+  const dsStagger = numberFromDataset('fsusMotionMaxStaggerItems')
+  const dsNodes = numberFromDataset('fsusMotionMaxAnimatedNodesPerViewport')
+  if (
+    overrides === undefined &&
+    !hasConfiguredMotionBudget &&
+    dsStagger === undefined &&
+    dsNodes === undefined
+  ) {
+    return defaultMotionBudget
+  }
+  const hasRoot = dsStagger !== undefined || dsNodes !== undefined
+  return {
+    ...defaultMotionBudget,
+    ...(hasRoot
+      ? {
+          ...(dsStagger !== undefined ? { maxStaggerItems: dsStagger } : {}),
+          ...(dsNodes !== undefined
+            ? { maxAnimatedNodesPerViewport: dsNodes }
+            : {}),
+        }
+      : undefined),
+    ...(hasConfiguredMotionBudget ? configuredMotionBudget : undefined),
+    ...overrides,
+    allowedProperties:
+      overrides?.allowedProperties ??
+      configuredMotionBudget.allowedProperties ??
+      defaultMotionBudget.allowedProperties,
+  }
+}
 
 export const clampStaggerIndex = (
   index: number,

@@ -20,7 +20,6 @@ import {
   planMarkdownTableInsertRow,
   resolveMarkdownTableEntry,
   resolveMarkdownTableIdentityStatus,
-  resolveMarkdownTableDimensions,
   resolveSerializedMarkdownTableSelection,
   resolveMarkdownTableCellAtOffset,
   resolveMarkdownTableCellCoordinates,
@@ -175,60 +174,56 @@ export const resolveMarkdownTableInputIntent = (
       documentIdentity,
     )
 
-  const tableIdentityStatus = resolveMarkdownTableIdentityStatus(
-    source,
-    documentIdentity,
-    cell.tableId,
-    tableProjection,
-  )
-  if (tableIdentityStatus !== 'current') {
+  const resolvedNode = tableProjection.resolve(cell.tableId)
+  if (resolvedNode.status !== 'current') {
     return reject('stale', { ...cell, status: 'deleted' })
   }
+  const tableNode = resolvedNode.node
+  if (
+    !tableNode ||
+    tableNode.kind !== 'table' ||
+    tableNode.status !== 'valid' ||
+    tableNode.table === undefined
+  ) {
+    return reject('missing', { ...cell, status: 'deleted' })
+  }
 
-  const table = resolveMarkdownTableEntry(
-    source,
-    documentIdentity,
-    cell.tableId,
-    tableProjection,
-  )
-  if (!table) return reject('missing', { ...cell, status: 'deleted' })
-
-  const resolvedCell = resolveMarkdownTableCellCoordinates(
-    source,
-    documentIdentity,
-    cell.tableId,
-    cell.row,
-    cell.column,
-    undefined,
-    tableProjection,
-  )
-  if (!matchesCellAnchor(cell, resolvedCell)) {
+  const rawRows = tableNode.table.rows
+  const sepRow = tableNode.table.separatorRow
+  const hasSep = sepRow >= 0 && sepRow < rawRows.length
+  const totalRows = hasSep ? rawRows.length - 1 : rawRows.length
+  const rawRowIndex = hasSep && cell.row >= sepRow ? cell.row + 1 : cell.row
+  const semanticRow =
+    cell.row >= 0 && cell.row < totalRows ? rawRows[rawRowIndex] : undefined
+  const resolvedAnchor = semanticRow?.rawCellRanges[cell.column]
+  if (
+    !cell.cellId ||
+    !cell.anchor ||
+    !resolvedAnchor ||
+    resolvedAnchor.start !== cell.anchor.start ||
+    resolvedAnchor.end !== cell.anchor.end
+  ) {
     return reject('stale', { ...cell, status: 'invalid' })
   }
 
-  const dims = resolveMarkdownTableDimensions(
-    source,
-    documentIdentity,
-    cell.tableId,
-    tableProjection,
-  )
-  if (!dims || dims.rowCount < 1 || dims.columnCount < 1) {
+  const firstEditableRow = hasSep && sepRow === 0 ? rawRows[1] : rawRows[0]
+  const totalColumns = firstEditableRow?.rawCellRanges.length ?? 0
+  if (totalRows < 1 || totalColumns < 1) {
     return reject('malformed', { ...cell, status: 'invalid' })
   }
+  const tableRange = tableNode.rawRange
 
-  const totalRows = dims.rowCount
-  const totalColumns = dims.columnCount
   const r = cell.row
   const c = cell.column
   const collapsed = context.selection.start === context.selection.end
   const beforeSelection = {
-    start: table.range.start,
-    end: table.range.start,
+    start: tableRange.start,
+    end: tableRange.start,
     direction: 'none' as const,
   }
   const afterSelection = {
-    start: table.range.end,
-    end: table.range.end,
+    start: tableRange.end,
+    end: tableRange.end,
     direction: 'none' as const,
   }
   const exitPlan = (
@@ -372,8 +367,8 @@ export const resolveMarkdownTableInputIntent = (
     case 'Delete': {
       if (
         structuredSelection?.kind === 'table' ||
-        (context.selection.start === table.range.start &&
-          context.selection.end === table.range.end)
+        (context.selection.start === tableRange.start &&
+          context.selection.end === tableRange.end)
       ) {
         const plan = planMarkdownTableDelete(
           source,
@@ -426,8 +421,8 @@ export const resolveMarkdownTableInputIntent = (
     case 'Backspace': {
       if (
         structuredSelection ||
-        (context.selection.start === table.range.start &&
-          context.selection.end === table.range.end)
+        (context.selection.start === tableRange.start &&
+          context.selection.end === tableRange.end)
       ) {
         return resolveMarkdownTableInputIntent({ ...context, key: 'Delete' })
       }
@@ -499,13 +494,23 @@ export const parseMarkdownTableData = (
   const rows: string[][] = []
   let currentRow: string[] = []
   let currentCell = ''
+  let runStart = -1
   let inQuotes = false
   let quoteClosed = false
   let atFieldStart = true
   let parsedCellCount = 0
   const len = payload.length
+  const delimCode = delimiter.charCodeAt(0)
 
-  const finishCell = () => {
+  const flushRun = (endIdx: number) => {
+    if (runStart !== -1) {
+      currentCell += payload.slice(runStart, endIdx)
+      runStart = -1
+    }
+  }
+
+  const finishCell = (endIdx: number) => {
+    flushRun(endIdx)
     currentRow.push(currentCell)
     parsedCellCount++
     currentCell = ''
@@ -520,8 +525,8 @@ export const parseMarkdownTableData = (
     return true
   }
 
-  const finishRow = () => {
-    if (!finishCell()) return false
+  const finishRow = (endIdx: number) => {
+    if (!finishCell(endIdx)) return false
     rows.push(currentRow)
     currentRow = []
     if (rows.length > MARKDOWN_TABLE_PASTE_BUDGET.rows) {
@@ -534,15 +539,17 @@ export const parseMarkdownTableData = (
     if ((i & 1023) === 0 && options.signal?.aborted) {
       return { rejected: 'aborted' }
     }
-    const ch = payload[i]!
-    if (ch === '"') {
-      if (inQuotes && payload[i + 1] === '"') {
+    const code = payload.charCodeAt(i)
+    if (code === 34 /* '"' */) {
+      if (inQuotes && payload.charCodeAt(i + 1) === 34) {
+        flushRun(i)
         currentCell += '"'
         i++
         atFieldStart = false
         continue
       }
       if (inQuotes) {
+        flushRun(i)
         inQuotes = false
         quoteClosed = true
         continue
@@ -552,36 +559,43 @@ export const parseMarkdownTableData = (
       atFieldStart = false
       continue
     }
-    if (quoteClosed && ch !== delimiter && ch !== '\n' && ch !== '\r') {
+    if (quoteClosed && code !== delimCode && code !== 10 && code !== 13) {
       return { rejected: 'malformed' }
     }
-    if (!inQuotes && ch === delimiter) {
-      if (!finishCell()) return { rejected: 'budget-exceeded' }
+    if (!inQuotes && code === delimCode) {
+      if (!finishCell(i)) return { rejected: 'budget-exceeded' }
       continue
     }
-    if (!inQuotes && (ch === '\n' || ch === '\r')) {
-      if (ch === '\r' && i + 1 < len && payload[i + 1] === '\n') {
+    if (!inQuotes && (code === 10 || code === 13)) {
+      if (!finishRow(i)) return { rejected: 'budget-exceeded' }
+      if (code === 13 && i + 1 < len && payload.charCodeAt(i + 1) === 10) {
         i++
       }
-      if (!finishRow()) return { rejected: 'budget-exceeded' }
       continue
     }
-    if (inQuotes && (ch === '\n' || ch === '\r')) {
+    if (inQuotes && (code === 10 || code === 13)) {
       // In markdown tables, newlines in cells must be <br>
-      if (ch === '\r' && i + 1 < len && payload[i + 1] === '\n') {
+      flushRun(i)
+      if (code === 13 && i + 1 < len && payload.charCodeAt(i + 1) === 10) {
         i++
       }
       currentCell += '<br>'
       atFieldStart = false
       continue
     }
-    currentCell += ch
+    if (runStart === -1) runStart = i
     atFieldStart = false
   }
   if (inQuotes) return { rejected: 'malformed' }
-  const endedWithRecordSeparator = /(?:\r\n|\r|\n)$/u.test(payload)
-  if (!endedWithRecordSeparator || currentRow.length > 0 || currentCell.length > 0) {
-    if (!finishRow()) return { rejected: 'budget-exceeded' }
+  const lastCode = payload.charCodeAt(len - 1)
+  const endedWithRecordSeparator = lastCode === 10 || lastCode === 13
+  if (
+    !endedWithRecordSeparator ||
+    currentRow.length > 0 ||
+    currentCell.length > 0 ||
+    runStart !== -1
+  ) {
+    if (!finishRow(len)) return { rejected: 'budget-exceeded' }
   }
 
   if (rows.length === 0) return { rejected: 'not-table' }
@@ -617,9 +631,11 @@ export const parseMarkdownTableTsv = (payload: string) => {
 }
 
 const escapeMarkdownTableDataCell = (value: string) => {
+  if (!value.includes('|')) return value
   let escaped = ''
   let backslashes = 0
-  for (const character of value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const character = value[i]!
     if (character === '|') {
       if (backslashes % 2 === 0) escaped += '\\'
       escaped += character
@@ -641,6 +657,7 @@ export const planMarkdownTablePaste = (
   mime?: string,
   expectedRevision?: number,
   options: MarkdownTableDataParseOptions = {},
+  projection?: MarkdownStableProjection,
 ):
   | MarkdownEditorTransaction
   | {
@@ -658,13 +675,28 @@ export const planMarkdownTablePaste = (
     return { rejected: parsedData.rejected }
   }
 
+  const tableProjection =
+    projection ??
+    stabilizeMarkdownEditorProjection(
+      createMarkdownEditorProjection(source),
+      documentIdentity,
+    )
   if (
-    resolveMarkdownTableIdentityStatus(source, documentIdentity, tableId) !==
-    'current'
+    resolveMarkdownTableIdentityStatus(
+      source,
+      documentIdentity,
+      tableId,
+      tableProjection,
+    ) !== 'current'
   ) {
     return { rejected: 'stale' }
   }
-  const table = resolveMarkdownTableEntry(source, documentIdentity, tableId)
+  const table = resolveMarkdownTableEntry(
+    source,
+    documentIdentity,
+    tableId,
+    tableProjection,
+  )
   if (!table) return { rejected: 'missing' }
   const resolvedCell = resolveMarkdownTableCellCoordinates(
     source,
@@ -672,6 +704,8 @@ export const planMarkdownTablePaste = (
     tableId,
     currentCell.row,
     currentCell.column,
+    currentCell.cellId ?? '__anchor_check__',
+    tableProjection,
   )
   if (!matchesCellAnchor(currentCell, resolvedCell))
     return { rejected: 'stale' }
@@ -778,20 +812,36 @@ export const planMarkdownTableFormat = (
   tableId: string,
   expectedRevision?: number,
   currentCell?: MarkdownTableCellIdentity,
+  projection?: MarkdownStableProjection,
 ):
   | MarkdownEditorTransaction
   | { readonly rejected: 'stale' | 'malformed' | 'missing' } => {
   if (expectedRevision !== undefined && expectedRevision < 0) {
     return { rejected: 'stale' }
   }
+  const tableProjection =
+    projection ??
+    stabilizeMarkdownEditorProjection(
+      createMarkdownEditorProjection(source),
+      documentIdentity,
+    )
   if (
-    resolveMarkdownTableIdentityStatus(source, documentIdentity, tableId) !==
-    'current'
+    resolveMarkdownTableIdentityStatus(
+      source,
+      documentIdentity,
+      tableId,
+      tableProjection,
+    ) !== 'current'
   ) {
     return { rejected: 'stale' }
   }
 
-  const table = resolveMarkdownTableEntry(source, documentIdentity, tableId)
+  const table = resolveMarkdownTableEntry(
+    source,
+    documentIdentity,
+    tableId,
+    tableProjection,
+  )
   if (!table) return { rejected: 'missing' }
   if (currentCell) {
     const resolvedCell = resolveMarkdownTableCellCoordinates(
@@ -800,6 +850,8 @@ export const planMarkdownTableFormat = (
       tableId,
       currentCell.row,
       currentCell.column,
+      currentCell.cellId ?? '__anchor_check__',
+      tableProjection,
     )
     if (
       currentCell.tableId !== tableId ||

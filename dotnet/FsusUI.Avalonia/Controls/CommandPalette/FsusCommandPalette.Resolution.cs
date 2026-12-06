@@ -58,6 +58,7 @@ public partial class FsusCommandPalette
     resultsList.AccessibleName = ResultsAccessibleName;
     resultsList.ItemKeyProvider = GetResolvedEntryKey;
     resultsList.ItemProvider = BuildResultRow;
+    resultsList.RecyclingItemProvider = BindOrBuildResultRow;
     resultsList.ContainerPrepared = SyncResultContainer;
 
     statusText.Classes.Add("fsus-command-palette-status");
@@ -80,10 +81,45 @@ public partial class FsusCommandPalette
   }
 
   private readonly HashSet<FsusPlatformCommand> subscribedCommandSet = [];
+  private readonly Dictionary<int, ContainerSyncCache> containerSyncCaches = [];
   private TaskCompletionSource? searchSettledSource;
+  private bool commandRefreshQueued;
   private string? lastStatusText;
   private string? lastItemStatus;
   private string? lastAccessibleName;
+
+  private sealed class ResultRowSlots(
+    Grid root,
+    FsusIcon icon,
+    StackPanel copy,
+    TextBlock label,
+    TextBlock meta,
+    TextBlock shortcut,
+    TextBlock nested)
+  {
+    public Grid Root { get; } = root;
+    public FsusIcon Icon { get; } = icon;
+    public StackPanel Copy { get; } = copy;
+    public TextBlock Label { get; } = label;
+    public TextBlock Meta { get; } = meta;
+    public TextBlock Shortcut { get; } = shortcut;
+    public TextBlock Nested { get; } = nested;
+    public bool HasMeta;
+  }
+
+  private sealed class ContainerSyncCache
+  {
+    public bool BaseClassApplied;
+    public bool Selected;
+    public bool Disabled;
+    public bool Subcommand;
+    public bool Initialized;
+    public string? Name;
+    public string? HelpText;
+    public string? ItemStatus;
+    public int PositionInSet = -1;
+    public int SizeOfSet = -1;
+  }
 
   private string GetResolvedEntryKey(int index) =>
     resolvedEntries[index].Result.CommandId;
@@ -319,6 +355,61 @@ public partial class FsusCommandPalette
     SyncSelection();
   }
 
+  private object BindOrBuildResultRow(int index, object? existingContent)
+  {
+    if (existingContent is Grid existingGrid && existingGrid.Tag is ResultRowSlots slots)
+    {
+      UpdateResultRowSlots(slots, resolvedEntries[index].Result);
+      return existingGrid;
+    }
+
+    return BuildResultRow(index);
+  }
+
+  private static void UpdateResultRowSlots(ResultRowSlots slots, FsusCommandPaletteResult result)
+  {
+    if (!string.Equals(slots.Icon.IconKey, result.IconKey, StringComparison.Ordinal))
+    {
+      slots.Icon.IconKey = result.IconKey;
+    }
+    var iconVisible = !string.IsNullOrWhiteSpace(result.IconKey);
+    if (slots.Icon.IsVisible != iconVisible) slots.Icon.IsVisible = iconVisible;
+
+    if (!string.Equals(slots.Label.Text, result.Label, StringComparison.Ordinal))
+    {
+      slots.Label.Text = result.Label;
+    }
+
+    var metadata = FormatResultMetadata(result.Category, result.Description);
+    var hasMeta = metadata.Length > 0;
+    if (hasMeta)
+    {
+      if (!string.Equals(slots.Meta.Text, metadata, StringComparison.Ordinal))
+      {
+        slots.Meta.Text = metadata;
+      }
+      if (!slots.HasMeta)
+      {
+        slots.Copy.Children.Add(slots.Meta);
+        slots.HasMeta = true;
+      }
+    }
+    else if (slots.HasMeta)
+    {
+      slots.Copy.Children.Remove(slots.Meta);
+      slots.HasMeta = false;
+    }
+
+    if (!string.Equals(slots.Shortcut.Text, result.DisplayShortcut, StringComparison.Ordinal))
+    {
+      slots.Shortcut.Text = result.DisplayShortcut;
+    }
+    var shortcutVisible = !string.IsNullOrWhiteSpace(result.DisplayShortcut);
+    if (slots.Shortcut.IsVisible != shortcutVisible) slots.Shortcut.IsVisible = shortcutVisible;
+
+    if (slots.Nested.IsVisible != result.HasChildren) slots.Nested.IsVisible = result.HasChildren;
+  }
+
   private Control BuildResultRow(int index)
   {
     var result = resolvedEntries[index].Result;
@@ -355,14 +446,15 @@ public partial class FsusCommandPalette
     label.Classes.Add("fsus-command-palette-result-label");
     copy.Children.Add(label);
     var metadata = FormatResultMetadata(result.Category, result.Description);
-    if (metadata.Length > 0)
+    var meta = new TextBlock
     {
-      var meta = new TextBlock
-      {
-        Text = metadata,
-        TextTrimming = TextTrimming.CharacterEllipsis,
-      };
-      meta.Classes.Add("fsus-command-palette-result-meta");
+      Text = metadata,
+      TextTrimming = TextTrimming.CharacterEllipsis,
+    };
+    meta.Classes.Add("fsus-command-palette-result-meta");
+    var hasMeta = metadata.Length > 0;
+    if (hasMeta)
+    {
       copy.Children.Add(meta);
     }
 
@@ -389,6 +481,7 @@ public partial class FsusCommandPalette
     row.Children.Add(copy);
     row.Children.Add(shortcut);
     row.Children.Add(nested);
+    row.Tag = new ResultRowSlots(row, icon, copy, label, meta, shortcut, nested) { HasMeta = hasMeta };
     return row;
   }
 
@@ -477,23 +570,68 @@ public partial class FsusCommandPalette
       return;
     }
 
+    if (!containerSyncCaches.TryGetValue(container.ContainerId, out var cache))
+    {
+      cache = new ContainerSyncCache();
+      containerSyncCaches[container.ContainerId] = cache;
+    }
+
     var result = resolvedEntries[index].Result;
     var selected = index == SelectedIndex;
-    FsusComponentClasses.Ensure(container, "fsus-command-palette-result", true);
-    FsusComponentClasses.Ensure(container, "fsus-selected", selected);
-    FsusComponentClasses.Ensure(container, "fsus-disabled", !result.IsEnabled);
-    FsusComponentClasses.Ensure(container, "fsus-subcommand", result.HasChildren);
-    AutomationProperties.SetName(container, result.Label);
-    AutomationProperties.SetHelpText(
-      container,
-      FormatResultHelpText(result.Category, result.Description, result.DisplayShortcut));
-    AutomationProperties.SetItemStatus(
-      container,
-      selected
-        ? result.IsEnabled ? "selected" : "selected, disabled"
-        : result.IsEnabled ? "available" : "disabled");
-    AutomationProperties.SetPositionInSet(container, index + 1);
-    AutomationProperties.SetSizeOfSet(container, resolvedEntries.Count);
+    var disabled = !result.IsEnabled;
+    var hasChildren = result.HasChildren;
+    if (!cache.BaseClassApplied)
+    {
+      cache.BaseClassApplied = true;
+      FsusComponentClasses.Ensure(container, "fsus-command-palette-result", true);
+    }
+    if (!cache.Initialized || cache.Selected != selected)
+    {
+      cache.Selected = selected;
+      FsusComponentClasses.Ensure(container, "fsus-selected", selected);
+    }
+    if (!cache.Initialized || cache.Disabled != disabled)
+    {
+      cache.Disabled = disabled;
+      FsusComponentClasses.Ensure(container, "fsus-disabled", disabled);
+    }
+    if (!cache.Initialized || cache.Subcommand != hasChildren)
+    {
+      cache.Subcommand = hasChildren;
+      FsusComponentClasses.Ensure(container, "fsus-subcommand", hasChildren);
+    }
+    if (!cache.Initialized || !string.Equals(cache.Name, result.Label, StringComparison.Ordinal))
+    {
+      cache.Name = result.Label;
+      AutomationProperties.SetName(container, result.Label);
+    }
+    var helpText = FormatResultHelpText(result.Category, result.Description, result.DisplayShortcut);
+    if (!cache.Initialized || !string.Equals(cache.HelpText, helpText, StringComparison.Ordinal))
+    {
+      cache.HelpText = helpText;
+      AutomationProperties.SetHelpText(container, helpText);
+    }
+    var itemStatus = selected
+      ? result.IsEnabled ? "selected" : "selected, disabled"
+      : result.IsEnabled ? "available" : "disabled";
+    if (!cache.Initialized || !string.Equals(cache.ItemStatus, itemStatus, StringComparison.Ordinal))
+    {
+      cache.ItemStatus = itemStatus;
+      AutomationProperties.SetItemStatus(container, itemStatus);
+    }
+    var pos = index + 1;
+    if (!cache.Initialized || cache.PositionInSet != pos)
+    {
+      cache.PositionInSet = pos;
+      AutomationProperties.SetPositionInSet(container, pos);
+    }
+    var count = resolvedEntries.Count;
+    if (!cache.Initialized || cache.SizeOfSet != count)
+    {
+      cache.SizeOfSet = count;
+      AutomationProperties.SetSizeOfSet(container, count);
+    }
+    cache.Initialized = true;
   }
 
   private void ScrollSelectedIntoView()
@@ -553,10 +691,16 @@ public partial class FsusCommandPalette
       return;
     }
 
+    if (commandRefreshQueued)
+    {
+      return;
+    }
+    commandRefreshQueued = true;
     Dispatcher.UIThread.Post(
       () =>
       {
-        if (IsOpen)
+        commandRefreshQueued = false;
+        if (IsOpen && State != FsusCommandPaletteState.Executing)
         {
           _ = RefreshAsync();
         }

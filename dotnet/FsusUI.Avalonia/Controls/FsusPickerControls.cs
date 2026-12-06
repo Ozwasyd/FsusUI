@@ -203,6 +203,11 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
   private readonly StackPanel? optionsPanel;
   private bool isUpdatingSelectedValue;
   private bool popupOptionsDirty;
+  private bool itemsSourceDirty = true;
+  private string? cachedDisplayPath;
+  private string[]? cachedDisplayPathSegments;
+  private string? cachedValuePath;
+  private string[]? cachedValuePathSegments;
 
   public FsusSelect() : this("fsus-select")
   {
@@ -346,6 +351,14 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
       yield break;
     }
 
+    var displayPath = DisplayMemberPath;
+    var valuePath = SelectedValuePath;
+    var hasValuePath = !string.IsNullOrWhiteSpace(valuePath);
+    var displaySegments = GetCachedPathSegments(displayPath, ref cachedDisplayPath, ref cachedDisplayPathSegments);
+    var valueSegments = hasValuePath
+      ? GetCachedPathSegments(valuePath, ref cachedValuePath, ref cachedValuePathSegments)
+      : null;
+
     foreach (var item in ItemsSource)
     {
       if (item is FsusOption option)
@@ -354,10 +367,10 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
         continue;
       }
 
-      var labelValue = ResolveMemberPath(item, DisplayMemberPath);
-      var value = string.IsNullOrWhiteSpace(SelectedValuePath)
+      var labelValue = ResolveMemberPathSegments(item, displayPath, displaySegments);
+      var value = !hasValuePath
         ? item
-        : ResolveMemberPath(item, SelectedValuePath);
+        : ResolveMemberPathSegments(item, valuePath, valueSegments);
       var label = labelValue?.ToString() ?? string.Empty;
       yield return new FsusOption
       {
@@ -366,6 +379,45 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
         Content = label,
       };
     }
+  }
+
+  private static string[]? GetCachedPathSegments(
+    string? path,
+    ref string? cachedPath,
+    ref string[]? cachedSegments)
+  {
+    if (string.IsNullOrWhiteSpace(path) || path.IndexOf('.') < 0)
+    {
+      return null;
+    }
+    if (!string.Equals(cachedPath, path, StringComparison.Ordinal) || cachedSegments is null)
+    {
+      cachedPath = path;
+      cachedSegments = path.Split('.', StringSplitOptions.RemoveEmptyEntries);
+    }
+    return cachedSegments;
+  }
+
+  private static object? ResolveMemberPathSegments(object? item, string? path, string[]? segments)
+  {
+    if (item is null || string.IsNullOrWhiteSpace(path))
+    {
+      return item;
+    }
+    if (segments is null)
+    {
+      return ResolveMemberSegment(item, path);
+    }
+    object? current = item;
+    for (var i = 0; i < segments.Length; i += 1)
+    {
+      if (current is null)
+      {
+        return null;
+      }
+      current = ResolveMemberSegment(current, segments[i]);
+    }
+    return current;
   }
 
   protected virtual bool HasAdditionalOptions() => ItemsSource is not null;
@@ -395,7 +447,7 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     return overlayHost.CloseAsync(OverlayEntry);
   }
 
-  private FsusOption? FindOptionByValue(object? value)
+  internal FsusOption? FindOptionByValue(object? value)
   {
     if (value is null)
     {
@@ -406,8 +458,12 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
 
   internal bool IsValueSelected(object? value) => selectedValueSet.Contains(value);
 
-  public virtual void RefreshOptions()
+  internal virtual void OnOptionsRefreshed() { }
+
+  public void RefreshOptions()
   {
+    OnOptionsRefreshed();
+    itemsSourceDirty = false;
     allOptions.Clear();
     optionByValue.Clear();
     nullValueOption = null;
@@ -575,7 +631,7 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     var maxStart = Math.Max(0, filteredOptions.Count - Math.Max(1, VisibleOptionLimit));
     VirtualizedStartIndex = Math.Clamp(startIndex, 0, maxStart);
     RebuildVirtualizedOptions();
-    SyncOptionStates();
+    SyncVirtualizedOptionStates();
     SyncState();
   }
 
@@ -720,6 +776,7 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
       {
         newCollection.CollectionChanged += OnItemsSourceCollectionChanged;
       }
+      itemsSourceDirty = true;
       RefreshOptions();
     }
     else if (change.Property == SelectedValueProperty && !isUpdatingSelectedValue)
@@ -730,6 +787,7 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
       change.Property == DisplayMemberPathProperty ||
       change.Property == SelectedValuePathProperty)
     {
+      itemsSourceDirty = true;
       RefreshOptions();
     }
     else if (change.Property == IsEnabledProperty)
@@ -755,16 +813,32 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     filteredOptions.Clear();
     filteredIndexByOption.Clear();
     var query = FilterText.Trim();
-    for (var i = 0; i < allOptions.Count; i += 1)
+    if (query.Length == 0)
     {
-      var option = allOptions[i];
-      if (
-        query.Length == 0 ||
-        option.Label.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-        (option.Value?.ToString() ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase))
+      for (var i = 0; i < allOptions.Count; i += 1)
       {
-        filteredIndexByOption[option] = filteredOptions.Count;
+        var option = allOptions[i];
+        filteredIndexByOption[option] = i;
         filteredOptions.Add(option);
+      }
+    }
+    else
+    {
+      for (var i = 0; i < allOptions.Count; i += 1)
+      {
+        var option = allOptions[i];
+        if (option.Label.Contains(query, StringComparison.OrdinalIgnoreCase))
+        {
+          filteredIndexByOption[option] = filteredOptions.Count;
+          filteredOptions.Add(option);
+          continue;
+        }
+        var valStr = option.Value is string s ? s : option.Value?.ToString();
+        if (valStr is not null && valStr.Contains(query, StringComparison.OrdinalIgnoreCase))
+        {
+          filteredIndexByOption[option] = filteredOptions.Count;
+          filteredOptions.Add(option);
+        }
       }
     }
 
@@ -791,8 +865,31 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     }
   }
 
+  private void SyncVirtualizedOptionStates()
+  {
+    if (!IsVirtualized)
+    {
+      SyncOptionStates();
+      return;
+    }
+
+    var start = VirtualizedStartIndex;
+    for (var index = 0; index < virtualizedOptions.Count; index++)
+    {
+      var option = virtualizedOptions[index];
+      option.SyncState(
+        selectedValueSet.Contains(option.Value),
+        start + index == HighlightedIndex);
+    }
+  }
+
   protected void SyncOptionStates()
   {
+    if (IsVirtualized)
+    {
+      SyncVirtualizedOptionStates();
+      return;
+    }
     for (var index = 0; index < filteredOptions.Count; index++)
     {
       var option = filteredOptions[index];
@@ -848,8 +945,11 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     return false;
   }
 
-  private void OnItemsSourceCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) =>
+  private void OnItemsSourceCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+  {
+    itemsSourceDirty = true;
     RefreshOptions();
+  }
 
   private void OpenProductionPopup()
   {
@@ -858,7 +958,10 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
       return;
     }
 
-    RefreshOptions();
+    if (itemsSourceDirty || allOptions.Count == 0 || Options.Count > 0 || OptionGroups.Count > 0)
+    {
+      RefreshOptions();
+    }
     if (popupOptionsDirty)
     {
       RebuildProductionPopupOptions();
@@ -1167,11 +1270,30 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
 
     public void Collapse() => owner.CloseProductionPopup();
 
-    public IReadOnlyList<AutomationPeer> GetSelection() =>
-      owner.allOptions
-        .Where(option => owner.selectedValues.Any(value => ValuesEqual(value, option.Value)))
-        .Select(CreatePeerForElement)
-        .ToArray();
+    public IReadOnlyList<AutomationPeer> GetSelection()
+    {
+      if (owner.selectedValues.Count == 0)
+      {
+        return Array.Empty<AutomationPeer>();
+      }
+      if (owner.selectedValues.Count == 1)
+      {
+        var single = owner.FindOptionByValue(owner.selectedValues[0]);
+        return single is not null
+          ? [CreatePeerForElement(single)]
+          : Array.Empty<AutomationPeer>();
+      }
+      var peers = new List<AutomationPeer>(owner.selectedValues.Count);
+      for (var i = 0; i < owner.allOptions.Count; i += 1)
+      {
+        var option = owner.allOptions[i];
+        if (owner.selectedValueSet.Contains(option.Value))
+        {
+          peers.Add(CreatePeerForElement(option));
+        }
+      }
+      return peers;
+    }
   }
 
   private void EmitSelectionIfChanged(IReadOnlyList<object?>? oldValue)

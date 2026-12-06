@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { FsusSize, FsusTone } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import { FsusIconClose } from '@fsusui/icons'
 
 defineOptions({ name: 'FsusTag' })
 
@@ -43,7 +43,7 @@ const emit = defineEmits<{ close: [event: MouseEvent]; click: [event: MouseEvent
       aria-label="Remove"
       @click.stop="emit('close', $event)"
     >
-      <FsusIcon name="close" :size="12" />
+      <FsusIconClose :size="12" />
     </button>
   </span>
 </template>

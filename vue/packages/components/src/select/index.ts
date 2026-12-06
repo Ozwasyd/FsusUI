@@ -26,8 +26,15 @@ import {
   useFsusZIndex,
   type FsusSize,
 } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import {
+  FsusIconArrowDown,
+  FsusIconCheck,
+  FsusIconCircleClose,
+  FsusIconClose,
+} from '@fsusui/icons'
 import { FSUS_FORM_ITEM_KEY } from '../form/context'
+
+const stopEventPropagation = (e: MouseEvent) => e.stopPropagation()
 
 export type FsusSelectPrimitive = string | number | boolean
 
@@ -48,18 +55,36 @@ interface SelectSlotContext {
 const SELECT_KEY: InjectionKey<SelectSlotContext> = Symbol('fsus-select')
 
 const extractVNodeText = (children: unknown): string => {
-  if (typeof children === 'string' || typeof children === 'number') return String(children)
-  if (Array.isArray(children)) return children.map(extractVNodeText).join('')
-  if (children && typeof children === 'object') {
-    const vnode = children as VNode
-    if (typeof vnode.children === 'string') return vnode.children
-    if (Array.isArray(vnode.children)) return vnode.children.map(extractVNodeText).join('')
-    if (vnode.children && typeof vnode.children === 'object' && 'default' in vnode.children) {
-      const def = (vnode.children as { default?: () => unknown }).default
-      if (typeof def === 'function') return extractVNodeText(def())
+  if (typeof children === 'string') return children
+  if (typeof children === 'number') return String(children)
+  if (!children || typeof children !== 'object') return ''
+  let out = ''
+  const stack: unknown[] = [children]
+  while (stack.length > 0) {
+    const cur = stack.pop()
+    if (typeof cur === 'string') {
+      out += cur
+    } else if (typeof cur === 'number') {
+      out += String(cur)
+    } else if (Array.isArray(cur)) {
+      for (let i = cur.length - 1; i >= 0; i -= 1) {
+        stack.push(cur[i])
+      }
+    } else if (cur && typeof cur === 'object') {
+      const vnode = cur as VNode
+      if (typeof vnode.children === 'string') {
+        out += vnode.children
+      } else if (Array.isArray(vnode.children)) {
+        for (let i = vnode.children.length - 1; i >= 0; i -= 1) {
+          stack.push(vnode.children[i])
+        }
+      } else if (vnode.children && typeof vnode.children === 'object' && 'default' in vnode.children) {
+        const def = (vnode.children as { default?: () => unknown }).default
+        if (typeof def === 'function') stack.push(def())
+      }
     }
   }
-  return ''
+  return out
 }
 
 const extractSlotOptions = (nodes: VNode[] | undefined, groupLabel?: string): FsusSelectOption[] => {
@@ -142,7 +167,7 @@ export const FsusOption = defineComponent({
             { class: 'fsus-select__option-label' },
             slotNodes ?? opt.label,
           ),
-          selected ? h(FsusIcon, { name: 'check', size: 14 }) : null,
+          selected ? h(FsusIconCheck, { size: 14 }) : null,
         ],
       )
     }
@@ -203,8 +228,8 @@ export const FsusSelect = defineComponent({
     const formItem = inject(FSUS_FORM_ITEM_KEY, undefined)
     const { t } = useFsusLocale()
     const resolvedSize = useFsusSize(
-      computed(() => props.size),
-      computed(() => formItem?.value.size),
+      () => props.size,
+      () => formItem?.value.size,
     )
     const isDisabled = computed(() => props.disabled || Boolean(formItem?.value.disabled))
 
@@ -506,7 +531,7 @@ export const FsusSelect = defineComponent({
             { class: 'fsus-select__option-label' },
             opt.created ? formatLocaleText(t('select.create'), { value: opt.label }) : opt.label,
           ),
-          selected ? h(FsusIcon, { name: 'check', size: 14 }) : null,
+          selected ? h(FsusIconCheck, { size: 14 }) : null,
         ],
       )
     }
@@ -597,19 +622,22 @@ export const FsusSelect = defineComponent({
           : formItem?.value.invalid
             ? 'true'
             : undefined
-      const describedByParts: string[] = []
       const explicitDescribedBy = attrs['aria-describedby']
-      if (typeof explicitDescribedBy === 'string' && explicitDescribedBy.trim()) {
-        describedByParts.push(...explicitDescribedBy.trim().split(/\s+/u))
+      const errorId = formItem?.value.invalid ? formItem.value.errorId : undefined
+      let ariaDescribedBy: string | undefined
+      if (typeof explicitDescribedBy === 'string') {
+        const trimmed = explicitDescribedBy.trim()
+        if (!trimmed) {
+          ariaDescribedBy = errorId
+        } else if (!errorId) {
+          ariaDescribedBy = trimmed
+        } else {
+          const parts = trimmed.split(/\s+/u)
+          ariaDescribedBy = parts.includes(errorId) ? trimmed : `${trimmed} ${errorId}`
+        }
+      } else {
+        ariaDescribedBy = errorId
       }
-      if (
-        formItem?.value.invalid &&
-        formItem.value.errorId &&
-        !describedByParts.includes(formItem.value.errorId)
-      ) {
-        describedByParts.push(formItem.value.errorId)
-      }
-      const ariaDescribedBy = describedByParts.length > 0 ? describedByParts.join(' ') : undefined
 
       return h(
         'div',
@@ -672,7 +700,7 @@ export const FsusSelect = defineComponent({
                             selectOption({ value: val, label })
                           },
                         },
-                        [h(FsusIcon, { name: 'close', size: 10 })],
+                        [h(FsusIconClose, { size: 10 })],
                       ),
                     ])
                   }),
@@ -698,10 +726,10 @@ export const FsusSelect = defineComponent({
                     'aria-label': t('common.clear'),
                     onClick: clear,
                   },
-                  [h(FsusIcon, { name: 'circle-close', size: 14 })],
+                  [h(FsusIconCircleClose, { size: 14 })],
                 )
               : null,
-            h(FsusIcon, { name: 'arrow-down', size: 14, class: 'fsus-select__chevron' }),
+            h(FsusIconArrowDown, { size: 14, class: 'fsus-select__chevron' }),
           ]),
           portalMounted.value
             ? h(Teleport as any, { to: 'body', disabled: !props.teleported }, [
@@ -726,7 +754,7 @@ export const FsusSelect = defineComponent({
                             'data-placement': actualPlacement.value,
                             'data-fsus-motion': motionAttr.value,
                             style: { ...floatingStyle.value, zIndex: currentZIndex.value },
-                            onClick: (e: MouseEvent) => e.stopPropagation(),
+                            onClick: stopEventPropagation,
                           },
                           [
                             showSearch.value
@@ -753,7 +781,7 @@ export const FsusSelect = defineComponent({
                                   {
                                     class: 'fsus-select__list',
                                     style: { maxHeight: `${props.maxDropdownHeight}px` },
-                                    onScroll: (e: Event) => {
+                                    onScrollPassive: (e: Event) => {
                                       scrollTop.value = (e.target as HTMLElement).scrollTop
                                     },
                                   },

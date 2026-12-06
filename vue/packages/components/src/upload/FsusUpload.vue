@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 import { useFsusLocale } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import {
+  FsusIconClose,
+  FsusIconDelete,
+  FsusIconDocument,
+  FsusIconPlus,
+  FsusIconUpload,
+  FsusIconZoomIn,
+} from '@fsusui/icons'
 import FsusButton from '../button/FsusButton.vue'
 import { FsusImageViewer } from '../image'
 
@@ -183,7 +190,10 @@ const ingestFiles = async (rawFiles: File[]) => {
     emit('exceed', rawFiles)
     return
   }
-  for (const raw of rawFiles) {
+  const canAutoUpload = props.autoUpload && Boolean(props.httpRequest || props.action)
+  const accepted: FsusUploadFile[] = []
+  for (let i = 0; i < rawFiles.length; i += 1) {
+    const raw = rawFiles[i]!
     if (props.beforeUpload && !(await props.beforeUpload(raw))) continue
     let url: string | undefined
     if (
@@ -195,7 +205,7 @@ const ingestFiles = async (rawFiles: File[]) => {
       url = URL.createObjectURL(raw)
       createdObjectUrls.add(url)
     }
-    const entry: FsusUploadFile = {
+    accepted.push({
       uid: `fsus-file-${++uidSeed}`,
       name: raw.name,
       size: raw.size,
@@ -203,11 +213,14 @@ const ingestFiles = async (rawFiles: File[]) => {
       progress: 0,
       url,
       raw,
-    }
-    fileList.value = [...fileList.value, entry]
+    })
+  }
+  if (accepted.length === 0) return
+  fileList.value = fileList.value.concat(accepted)
+  for (let i = 0; i < accepted.length; i += 1) {
+    const entry = accepted[i]!
     emit('change', entry, fileList.value)
-
-    if (props.autoUpload && (props.httpRequest || props.action)) {
+    if (canAutoUpload) {
       await startUploadEntry(entry)
     }
   }
@@ -297,7 +310,7 @@ defineExpose({ triggerSelect, submit, abort, clearFiles })
         :data-status="file.status"
       >
         <img v-if="file.url" :src="file.url" :alt="file.name" class="fsus-upload__thumb" />
-        <FsusIcon v-else name="document" :size="24" />
+        <FsusIconDocument v-else :size="24" />
         <div v-if="file.status === 'uploading'" class="fsus-upload__card-progress">
           <div class="fsus-upload__progress-bar" :style="{ width: `${file.progress ?? 0}%` }" />
         </div>
@@ -309,7 +322,7 @@ defineExpose({ triggerSelect, submit, abort, clearFiles })
             :aria-label="t('image.preview')"
             @click="previewFile(file)"
           >
-            <FsusIcon name="zoom-in" :size="14" />
+            <FsusIconZoomIn :size="14" />
           </button>
           <button
             type="button"
@@ -317,7 +330,7 @@ defineExpose({ triggerSelect, submit, abort, clearFiles })
             :aria-label="t('upload.remove')"
             @click="removeFile(file)"
           >
-            <FsusIcon name="delete" :size="14" />
+            <FsusIconDelete :size="14" />
           </button>
         </div>
       </div>
@@ -330,7 +343,7 @@ defineExpose({ triggerSelect, submit, abort, clearFiles })
         @click="triggerSelect"
       >
         <slot>
-          <FsusIcon name="plus" :size="20" />
+          <FsusIconPlus :size="20" />
         </slot>
       </button>
     </div>
@@ -351,7 +364,7 @@ defineExpose({ triggerSelect, submit, abort, clearFiles })
         @drop.prevent="onDrop"
       >
         <slot>
-          <FsusIcon name="upload" :size="24" />
+          <FsusIconUpload :size="24" />
           <p class="fsus-upload__hint">{{ t('upload.dropHint') }}</p>
         </slot>
       </div>
@@ -376,7 +389,7 @@ defineExpose({ triggerSelect, submit, abort, clearFiles })
             class="fsus-upload__item-thumb"
             @click="previewFile(file)"
           />
-          <FsusIcon v-else name="document" :size="14" />
+          <FsusIconDocument v-else :size="14" />
           <div class="fsus-upload__item-body">
             <button
               type="button"
@@ -398,7 +411,7 @@ defineExpose({ triggerSelect, submit, abort, clearFiles })
             :aria-label="t('upload.remove')"
             @click="removeFile(file)"
           >
-            <FsusIcon name="close" :size="12" />
+            <FsusIconClose :size="12" />
           </button>
         </li>
       </ul>

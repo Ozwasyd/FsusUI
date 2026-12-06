@@ -1,5 +1,15 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, provide, ref, useSlots } from 'vue'
+import {
+  computed,
+  inject,
+  onBeforeUnmount,
+  onMounted,
+  provide,
+  ref,
+  shallowRef,
+  useSlots,
+  type ComputedRef,
+} from 'vue'
 import {
   addUnit,
   deepClone,
@@ -14,7 +24,12 @@ import {
   type FsusValidationRule,
   type FsusValidationTrigger,
 } from '@fsusui/core'
-import { FSUS_FORM_ITEM_KEY, FSUS_FORM_KEY, type FsusFormItemInstance } from './context'
+import {
+  FSUS_FORM_ITEM_KEY,
+  FSUS_FORM_KEY,
+  type FsusFormItemContext,
+  type FsusFormItemInstance,
+} from './context'
 
 defineOptions({ name: 'FsusFormItem' })
 
@@ -60,32 +75,58 @@ const onLabelClick = (event: MouseEvent) => {
 }
 
 const resolvedSize = useFsusSize(
-  computed(() => size),
-  computed(() => form?.value.size),
+  () => size,
+  () => form?.value.size,
 )
 
-const mergedRules = computed<FsusValidationRule[]>(() => {
-  const fromForm = prop && form?.value.rules?.[prop] ? ensureArray(form.value.rules[prop]) : []
-  const fromSelf = rules ? ensureArray(rules) : []
-  const combined = [...fromForm, ...fromSelf]
-  if (required && !combined.some((r) => r.required)) {
-    combined.unshift({ required: true })
-  }
-  return combined
-})
+const EMPTY_RULES: FsusValidationRule[] = []
 
-const isRequired = computed(() => Boolean(required || mergedRules.value.some((r) => r.required)))
+const rulesMeta = computed<{ readonly rules: FsusValidationRule[]; readonly required: boolean }>(
+  () => {
+    const rawFormRules = prop ? form?.value.rules?.[prop] : undefined
+    const hasForm = rawFormRules !== undefined
+    const hasSelf = rules !== undefined
+    if (!hasForm && !hasSelf) {
+      return required
+        ? { rules: [{ required: true }], required: true }
+        : { rules: EMPTY_RULES, required: false }
+    }
+    const fromForm = hasForm ? ensureArray(rawFormRules) : EMPTY_RULES
+    const fromSelf = hasSelf ? ensureArray(rules) : EMPTY_RULES
+    const combined: FsusValidationRule[] =
+      fromForm.length === 0
+        ? fromSelf.slice()
+        : fromSelf.length === 0
+          ? fromForm.slice()
+          : fromForm.concat(fromSelf)
+    let hasReqRule = false
+    for (let i = 0; i < combined.length; i += 1) {
+      if (combined[i]!.required) {
+        hasReqRule = true
+        break
+      }
+    }
+    if (required && !hasReqRule) {
+      combined.unshift({ required: true })
+      hasReqRule = true
+    }
+    return { rules: combined, required: Boolean(required || hasReqRule) }
+  },
+)
+
+const isRequired = computed(() => rulesMeta.value.required)
 const errorMessage = computed(() => explicitError || internalError.value)
 const isInvalid = computed(() => Boolean(errorMessage.value))
 
 const validate = async (trigger?: FsusValidationTrigger): Promise<FsusFieldValidationResult> => {
-  if (mergedRules.value.length === 0) {
+  const list = rulesMeta.value.rules
+  if (list.length === 0) {
     internalError.value = ''
     return { valid: true, message: '' }
   }
   const model = form?.value.model ?? {}
   const val = prop ? getByPath(model, prop) : undefined
-  const res = await validateRules(mergedRules.value, val, model, label || prop || 'Field', trigger)
+  const res = await validateRules(list, val, model, label || prop || 'Field', trigger)
   internalError.value = res.valid ? '' : res.message
   return res
 }
@@ -121,20 +162,32 @@ onBeforeUnmount(() => {
   form?.value.unregisterField(instance)
 })
 
+const notifyTrigger = (t: FsusValidationTrigger) => {
+  void validate(t)
+}
+
+const formItemContext: FsusFormItemContext = {
+  id: fieldId,
+  labelId,
+  errorId,
+  get hasLabel() {
+    return hasLabel.value
+  },
+  get invalid() {
+    return isInvalid.value
+  },
+  get disabled() {
+    return Boolean(form?.value.disabled)
+  },
+  get size() {
+    return resolvedSize.value
+  },
+  notifyTrigger,
+}
+
 provide(
   FSUS_FORM_ITEM_KEY,
-  computed(() => ({
-    id: fieldId,
-    labelId,
-    errorId,
-    hasLabel: hasLabel.value,
-    invalid: isInvalid.value,
-    disabled: Boolean(form?.value.disabled),
-    size: resolvedSize.value,
-    notifyTrigger: (t: FsusValidationTrigger) => {
-      void validate(t)
-    },
-  })),
+  shallowRef(formItemContext) as unknown as ComputedRef<FsusFormItemContext>,
 )
 
 const labelStyleAttr = computed(() => {

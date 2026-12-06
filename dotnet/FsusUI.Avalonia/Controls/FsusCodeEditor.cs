@@ -473,9 +473,19 @@ public class FsusCodeEditor : TemplatedControl
       return;
     }
     var insert = text ?? string.Empty;
-    var preview = composition.Value
-      .Remove(composition.Selection.Start, composition.Selection.End - composition.Selection.Start)
-      .Insert(composition.Selection.Start, insert);
+    var baseValue = composition.Value;
+    var selStart = composition.Selection.Start;
+    var selEnd = composition.Selection.End;
+    var suffixLength = baseValue.Length - selEnd;
+    var preview = string.Create(
+      selStart + insert.Length + suffixLength,
+      (baseValue, selStart, selEnd, insert, suffixLength),
+      static (dest, state) =>
+      {
+        state.baseValue.AsSpan(0, state.selStart).CopyTo(dest);
+        state.insert.AsSpan().CopyTo(dest.Slice(state.selStart));
+        state.baseValue.AsSpan(state.selEnd, state.suffixLength).CopyTo(dest.Slice(state.selStart + state.insert.Length));
+      });
     synchronizingText = true;
     try
     {
@@ -702,6 +712,18 @@ public class FsusCodeEditor : TemplatedControl
 
   private void SyncScrollState() => UpdatePresentation();
 
+  private bool nativeConfigInitialized;
+  private double lastConfigGutterWidth = double.NaN;
+  private bool lastConfigReadOnly;
+  private bool lastConfigWordWrap;
+  private FontFamily? lastConfigFontFamily;
+  private double lastConfigFontSize = double.NaN;
+  private FontStyle lastConfigFontStyle;
+  private FontWeight lastConfigFontWeight;
+  private FontStretch lastConfigFontStretch;
+  private IBrush? lastConfigForeground;
+  private string? lastConfigAccessibleName;
+
   private void UpdateNativeConfiguration()
   {
     if (inputOwner is null || presentation is null)
@@ -709,38 +731,99 @@ public class FsusCodeEditor : TemplatedControl
       return;
     }
     var gutterWidth = ShowLineNumbers ? CalculateGutterWidth() : 0;
-    inputOwner.IsReadOnly = IsReadOnly;
-    inputOwner.TextWrapping = WordWrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
-    inputOwner.Padding = new Thickness(gutterWidth, 0, 0, 0);
-    inputOwner.FontFamily = FontFamily;
-    inputOwner.FontSize = FontSize;
-    inputOwner.FontStyle = FontStyle;
-    inputOwner.FontWeight = FontWeight;
-    inputOwner.FontStretch = FontStretch;
-    inputOwner.Foreground = Brushes.Transparent;
-    inputOwner.CaretBrush = Brushes.Transparent;
-    inputOwner.SelectionBrush = Brushes.Transparent;
-    inputOwner.SelectionForegroundBrush = Brushes.Transparent;
-    ScrollViewer.SetHorizontalScrollBarVisibility(
-      inputOwner,
-      WordWrap ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
-    ScrollViewer.SetVerticalScrollBarVisibility(inputOwner, ScrollBarVisibility.Auto);
-    presentation.FontFamily = FontFamily;
-    presentation.FontSize = FontSize;
-    presentation.FontStyle = FontStyle;
-    presentation.FontWeight = FontWeight;
-    presentation.FontStretch = FontStretch;
-    presentation.Foreground = Foreground;
-    AutomationProperties.SetName(
-      inputOwner,
-      FsusComponentClasses.ResolveName(AccessibleName, "Code editor"));
-    AutomationProperties.SetAccessibilityView(inputOwner, AccessibilityView.Raw);
-    AutomationProperties.SetControlTypeOverride(inputOwner, AutomationControlType.Edit);
+    var isReadOnly = IsReadOnly;
+    var wordWrap = WordWrap;
+    var fontFamily = FontFamily;
+    var fontSize = FontSize;
+    var fontStyle = FontStyle;
+    var fontWeight = FontWeight;
+    var fontStretch = FontStretch;
+    var foreground = Foreground;
+    var accessibleName = AccessibleName;
+
+    if (!nativeConfigInitialized)
+    {
+      inputOwner.Foreground = Brushes.Transparent;
+      inputOwner.CaretBrush = Brushes.Transparent;
+      inputOwner.SelectionBrush = Brushes.Transparent;
+      inputOwner.SelectionForegroundBrush = Brushes.Transparent;
+      ScrollViewer.SetVerticalScrollBarVisibility(inputOwner, ScrollBarVisibility.Auto);
+      AutomationProperties.SetAccessibilityView(inputOwner, AccessibilityView.Raw);
+      AutomationProperties.SetControlTypeOverride(inputOwner, AutomationControlType.Edit);
+    }
+
+    if (!nativeConfigInitialized || lastConfigReadOnly != isReadOnly)
+    {
+      lastConfigReadOnly = isReadOnly;
+      inputOwner.IsReadOnly = isReadOnly;
+    }
+    if (!nativeConfigInitialized || lastConfigWordWrap != wordWrap)
+    {
+      lastConfigWordWrap = wordWrap;
+      inputOwner.TextWrapping = wordWrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
+      ScrollViewer.SetHorizontalScrollBarVisibility(
+        inputOwner,
+        wordWrap ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
+    }
+    if (!nativeConfigInitialized || lastConfigGutterWidth != gutterWidth)
+    {
+      lastConfigGutterWidth = gutterWidth;
+      inputOwner.Padding = new Thickness(gutterWidth, 0, 0, 0);
+    }
+    if (!nativeConfigInitialized || !Equals(lastConfigFontFamily, fontFamily))
+    {
+      lastConfigFontFamily = fontFamily;
+      inputOwner.FontFamily = fontFamily;
+      presentation.FontFamily = fontFamily;
+    }
+    if (!nativeConfigInitialized || lastConfigFontSize != fontSize)
+    {
+      lastConfigFontSize = fontSize;
+      inputOwner.FontSize = fontSize;
+      presentation.FontSize = fontSize;
+    }
+    if (!nativeConfigInitialized || lastConfigFontStyle != fontStyle)
+    {
+      lastConfigFontStyle = fontStyle;
+      inputOwner.FontStyle = fontStyle;
+      presentation.FontStyle = fontStyle;
+    }
+    if (!nativeConfigInitialized || lastConfigFontWeight != fontWeight)
+    {
+      lastConfigFontWeight = fontWeight;
+      inputOwner.FontWeight = fontWeight;
+      presentation.FontWeight = fontWeight;
+    }
+    if (!nativeConfigInitialized || lastConfigFontStretch != fontStretch)
+    {
+      lastConfigFontStretch = fontStretch;
+      inputOwner.FontStretch = fontStretch;
+      presentation.FontStretch = fontStretch;
+    }
+    if (!nativeConfigInitialized || !ReferenceEquals(lastConfigForeground, foreground))
+    {
+      lastConfigForeground = foreground;
+      presentation.Foreground = foreground;
+    }
+    if (!nativeConfigInitialized || !string.Equals(lastConfigAccessibleName, accessibleName, StringComparison.Ordinal))
+    {
+      lastConfigAccessibleName = accessibleName;
+      AutomationProperties.SetName(
+        inputOwner,
+        FsusComponentClasses.ResolveName(AccessibleName, "Code editor"));
+    }
+    nativeConfigInitialized = true;
   }
 
   private double CalculateGutterWidth()
   {
-    var digits = Math.Max(2, LineCount.ToString(CultureInfo.InvariantCulture).Length);
+    var lineCount = LineCount;
+    var digits = lineCount < 100 ? 2
+      : lineCount < 1000 ? 3
+      : lineCount < 10000 ? 4
+      : lineCount < 100000 ? 5
+      : lineCount < 1000000 ? 6
+      : (int)Math.Floor(Math.Log10(lineCount)) + 1;
     return Math.Ceiling(digits * FontSize * 0.65 + FontSize * 1.5);
   }
 
@@ -1043,29 +1126,102 @@ public class FsusCodeEditor : TemplatedControl
   private void RaiseSelectionChanged() =>
     SelectionChanged?.Invoke(this, new(Selection, CaretPosition));
 
+  private bool lastAutoInitialized;
+  private string? lastAutoName;
+  private int lastAutoCaretLine = -1;
+  private int lastAutoCaretColumn = -1;
+  private int lastAutoLineCount = -1;
+  private int lastAutoMatchCount = -1;
+  private TextBox? lastAutoInputOwner;
+  private bool lastAutoWordWrap;
+  private bool lastAutoShowLineNumbers;
+  private bool lastAutoReadOnly;
+  private bool lastAutoDisabled;
+  private bool lastAutoVirtualized;
+
   private void SyncAutomation()
   {
     var name = FsusComponentClasses.ResolveName(AccessibleName, "Code editor");
     var caret = CaretPosition;
-    var status =
-      $"line {caret.Line.ToString(CultureInfo.InvariantCulture)}, " +
-      $"column {caret.Column.ToString(CultureInfo.InvariantCulture)}, " +
-      $"{LineCount.ToString(CultureInfo.InvariantCulture)} lines, " +
-      $"{matches.Count.ToString(CultureInfo.InvariantCulture)} matches";
-    AutomationProperties.SetName(this, name);
-    AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Edit);
-    AutomationProperties.SetItemStatus(this, status);
-    if (inputOwner is not null)
+    var lineCount = LineCount;
+    var matchCount = matches.Count;
+    var wordWrap = WordWrap;
+    var showLineNumbers = ShowLineNumbers;
+    var isReadOnly = IsReadOnly;
+    var isDisabled = !IsEnabled;
+    var isVirtualized = IsVirtualized;
+    var owner = inputOwner;
+
+    var nameChanged = !lastAutoInitialized || !string.Equals(lastAutoName, name, StringComparison.Ordinal);
+    var statusChanged = !lastAutoInitialized ||
+      lastAutoCaretLine != caret.Line ||
+      lastAutoCaretColumn != caret.Column ||
+      lastAutoLineCount != lineCount ||
+      lastAutoMatchCount != matchCount;
+    var ownerChanged = !ReferenceEquals(lastAutoInputOwner, owner);
+
+    if (nameChanged)
+    {
+      lastAutoName = name;
+      AutomationProperties.SetName(this, name);
+    }
+    if (!lastAutoInitialized)
+    {
+      AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
+      AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Edit);
+    }
+    if (statusChanged || (inputOwner is not null && ownerChanged))
+    {
+      lastAutoCaretLine = caret.Line;
+      lastAutoCaretColumn = caret.Column;
+      lastAutoLineCount = lineCount;
+      lastAutoMatchCount = matchCount;
+      var status =
+        $"line {caret.Line.ToString(CultureInfo.InvariantCulture)}, " +
+        $"column {caret.Column.ToString(CultureInfo.InvariantCulture)}, " +
+        $"{LineCount.ToString(CultureInfo.InvariantCulture)} lines, " +
+        $"{matches.Count.ToString(CultureInfo.InvariantCulture)} matches";
+      if (statusChanged)
+      {
+        AutomationProperties.SetItemStatus(this, status);
+      }
+      if (inputOwner is not null)
+      {
+        AutomationProperties.SetItemStatus(inputOwner, status);
+      }
+    }
+    if (inputOwner is not null && (nameChanged || ownerChanged))
     {
       AutomationProperties.SetName(inputOwner, name);
-      AutomationProperties.SetItemStatus(inputOwner, status);
     }
-    FsusComponentClasses.Ensure(this, "fsus-wrap", WordWrap);
-    FsusComponentClasses.Ensure(this, "fsus-line-numbers", ShowLineNumbers);
-    FsusComponentClasses.Ensure(this, "fsus-readonly", IsReadOnly);
-    FsusComponentClasses.Ensure(this, "fsus-disabled", !IsEnabled);
-    FsusComponentClasses.Ensure(this, "fsus-virtualized", IsVirtualized);
+    lastAutoInputOwner = inputOwner;
+
+    if (!lastAutoInitialized || lastAutoWordWrap != wordWrap)
+    {
+      lastAutoWordWrap = wordWrap;
+      FsusComponentClasses.Ensure(this, "fsus-wrap", WordWrap);
+    }
+    if (!lastAutoInitialized || lastAutoShowLineNumbers != showLineNumbers)
+    {
+      lastAutoShowLineNumbers = showLineNumbers;
+      FsusComponentClasses.Ensure(this, "fsus-line-numbers", ShowLineNumbers);
+    }
+    if (!lastAutoInitialized || lastAutoReadOnly != isReadOnly)
+    {
+      lastAutoReadOnly = isReadOnly;
+      FsusComponentClasses.Ensure(this, "fsus-readonly", IsReadOnly);
+    }
+    if (!lastAutoInitialized || lastAutoDisabled != isDisabled)
+    {
+      lastAutoDisabled = isDisabled;
+      FsusComponentClasses.Ensure(this, "fsus-disabled", !IsEnabled);
+    }
+    if (!lastAutoInitialized || lastAutoVirtualized != isVirtualized)
+    {
+      lastAutoVirtualized = isVirtualized;
+      FsusComponentClasses.Ensure(this, "fsus-virtualized", IsVirtualized);
+    }
+    lastAutoInitialized = true;
   }
 
   private sealed record CompositionState(

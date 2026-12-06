@@ -7,8 +7,20 @@ import {
   type PropType,
 } from 'vue'
 import { addUnit, FSUS_KEY, useFsusConfig, useFsusLocale } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import {
+  FsusIconArrowDown,
+  FsusIconCaretBottom,
+  FsusIconCaretRight,
+  FsusIconLoading,
+} from '@fsusui/icons'
 import FsusPopover from '../popover/FsusPopover.vue'
+
+const stopEventPropagation = (e: MouseEvent) => e.stopPropagation()
+const EMPTY_KEY_SET: Set<string | number> = /*#__PURE__*/ new Set<string | number>()
+const EMPTY_CHECK_STATES = /*#__PURE__*/ Object.freeze({
+  checked: EMPTY_KEY_SET,
+  indeterminate: EMPTY_KEY_SET,
+})
 
 export interface FsusTreeNode {
   id: string | number
@@ -156,9 +168,13 @@ export const FsusTree = defineComponent({
 
     // Compute tri-state checked & indeterminate sets when !checkStrictly
     const checkStates = computed(() => {
+      if (!props.checkable) {
+        return EMPTY_CHECK_STATES
+      }
+      if (props.checkStrictly) {
+        return { checked: checkedSet.value, indeterminate: EMPTY_KEY_SET }
+      }
       if (
-        props.checkable &&
-        !props.checkStrictly &&
         lastToggleCheckCache !== null &&
         lastToggleCheckCache.keysRef === props.checkedKeys &&
         lastToggleCheckCache.dataRef === props.data &&
@@ -171,9 +187,6 @@ export const FsusTree = defineComponent({
       }
       const checked = new Set<string | number>(checkedSet.value)
       const indeterminate = new Set<string | number>()
-      if (!props.checkable || props.checkStrictly) {
-        return { checked, indeterminate }
-      }
 
       const evaluate = (node: FsusTreeNode): 'checked' | 'indeterminate' | 'unchecked' => {
         const kids = getNodeChildren(node)
@@ -634,27 +647,42 @@ export const FsusTree = defineComponent({
       }
     }
 
-    const renderRow = (row: FlatTreeRow, index: number) => {
-      const isSelected = props.selectedKey === row.node.id
-      const isChecked = checkStates.value.checked.has(row.node.id)
-      const isIndeterminate = checkStates.value.indeterminate.has(row.node.id)
-      const isLoading = loadingIds.value.has(row.node.id)
-      const isFocused =
-        focusedKey.value === row.node.id || (focusedKey.value === null && index === 0)
-      const rowDropPos = dropTargetId.value === row.node.id ? dropType.value : null
+    interface TreeRenderSnapshot {
+      readonly selectedKey: string | number | null
+      readonly checkedSet: Set<string | number>
+      readonly indeterminateSet: Set<string | number>
+      readonly loadingSet: Set<string | number>
+      readonly focused: string | number | null
+      readonly dragging: string | number | null
+      readonly dropTarget: string | number | null
+      readonly dropPos: FsusTreeDropType | null
+      readonly virtualized: boolean
+      readonly checkable: boolean
+      readonly draggable: boolean
+      readonly itemHeight: number
+    }
+
+    const renderRow = (row: FlatTreeRow, index: number, snap: TreeRenderSnapshot) => {
+      const id = row.node.id
+      const isSelected = snap.selectedKey === id
+      const isChecked = snap.checkable && snap.checkedSet.has(id)
+      const isIndeterminate = snap.checkable && snap.indeterminateSet.has(id)
+      const isLoading = snap.loadingSet.size > 0 && snap.loadingSet.has(id)
+      const isFocused = snap.focused === id || (snap.focused === null && index === 0)
+      const rowDropPos = snap.dropTarget === id ? snap.dropPos : null
 
       return h(
         'div',
         {
-          key: String(row.node.id),
+          key: String(id),
           role: 'treeitem',
           class: 'fsus-tree__node',
           tabindex: isFocused ? 0 : -1,
-          draggable: props.draggable && !row.node.disabled ? 'true' : undefined,
+          draggable: snap.draggable && !row.node.disabled ? 'true' : undefined,
           'aria-level': row.depth + 1,
           'aria-expanded': row.hasChildren ? (row.expanded ? 'true' : 'false') : undefined,
           'aria-selected': isSelected ? 'true' : 'false',
-          'aria-checked': props.checkable
+          'aria-checked': snap.checkable
             ? isIndeterminate
               ? 'mixed'
               : isChecked
@@ -662,35 +690,33 @@ export const FsusTree = defineComponent({
                 : 'false'
             : undefined,
           'data-selected': isSelected ? '' : undefined,
-          'data-focused': focusedKey.value === row.node.id ? '' : undefined,
+          'data-focused': snap.focused === id ? '' : undefined,
           'data-disabled': row.node.disabled ? '' : undefined,
-          'data-dragging': draggingId.value === row.node.id ? '' : undefined,
+          'data-dragging': snap.dragging === id ? '' : undefined,
           'data-drop-position': rowDropPos ?? undefined,
-          style: {
-            paddingLeft: `${row.depth * 20 + 8}px`,
-            ...(isVirtualized.value
-              ? {
-                  position: 'absolute',
-                  top: `${index * props.itemHeight}px`,
-                  left: '0',
-                  right: '0',
-                  height: `${props.itemHeight}px`,
-                }
-              : {}),
-          },
+          style: snap.virtualized
+            ? {
+                paddingLeft: `${row.depth * 20 + 8}px`,
+                position: 'absolute',
+                top: `${index * snap.itemHeight}px`,
+                left: '0',
+                right: '0',
+                height: `${snap.itemHeight}px`,
+              }
+            : { paddingLeft: `${row.depth * 20 + 8}px` },
           onFocus: () => {
-            focusedKey.value = row.node.id
+            focusedKey.value = id
           },
           onClick: () => {
-            focusedKey.value = row.node.id
+            focusedKey.value = id
             if (row.node.disabled) return
-            emit('update:selectedKey', row.node.id)
+            emit('update:selectedKey', id)
             emit('nodeClick', row.node)
           },
-          onDragstart: props.draggable ? (e: DragEvent) => onDragStart(row, e) : undefined,
-          onDragover: props.draggable ? (e: DragEvent) => onDragOver(row, e) : undefined,
-          onDrop: props.draggable ? (e: DragEvent) => onDrop(row, e) : undefined,
-          onDragend: props.draggable ? onDragEnd : undefined,
+          onDragstart: snap.draggable ? (e: DragEvent) => onDragStart(row, e) : undefined,
+          onDragover: snap.draggable ? (e: DragEvent) => onDragOver(row, e) : undefined,
+          onDrop: snap.draggable ? (e: DragEvent) => onDrop(row, e) : undefined,
+          onDragend: snap.draggable ? onDragEnd : undefined,
         },
         [
           row.hasChildren
@@ -706,15 +732,13 @@ export const FsusTree = defineComponent({
                   },
                 },
                 [
-                  h(FsusIcon, {
-                    name: isLoading ? 'loading' : row.expanded ? 'caret-bottom' : 'caret-right',
-                    size: 12,
-                    spin: isLoading,
-                  }),
+                  isLoading
+                    ? h(FsusIconLoading, { size: 12, spin: true })
+                    : h(row.expanded ? FsusIconCaretBottom : FsusIconCaretRight, { size: 12 }),
                 ],
               )
             : h('span', { class: 'fsus-tree__expand-placeholder' }),
-          props.checkable
+          snap.checkable
             ? h('input', {
                 type: 'checkbox',
                 class: 'fsus-tree__checkbox',
@@ -722,7 +746,7 @@ export const FsusTree = defineComponent({
                 indeterminate: isIndeterminate,
                 'data-indeterminate': isIndeterminate ? '' : undefined,
                 disabled: row.node.disabled,
-                onClick: (e: MouseEvent) => e.stopPropagation(),
+                onClick: stopEventPropagation,
                 onChange: () => toggleCheck(row.node),
               })
             : null,
@@ -736,11 +760,33 @@ export const FsusTree = defineComponent({
     }
 
     return () => {
-      if (flatRows.value.length === 0) {
+      const allRows = flatRows.value
+      if (allRows.length === 0) {
         return h('div', { class: 'fsus-tree fsus-tree__empty', role: 'tree' }, t('common.empty'))
       }
       const range = visibleRange.value
-      const sliced = flatRows.value.slice(range.start, range.end)
+      const states = checkStates.value
+      const virtualized = isVirtualized.value
+      const snap: TreeRenderSnapshot = {
+        selectedKey: props.selectedKey,
+        checkedSet: states.checked,
+        indeterminateSet: states.indeterminate,
+        loadingSet: loadingIds.value,
+        focused: focusedKey.value,
+        dragging: draggingId.value,
+        dropTarget: dropTargetId.value,
+        dropPos: dropType.value,
+        virtualized,
+        checkable: props.checkable,
+        draggable: props.draggable,
+        itemHeight: props.itemHeight,
+      }
+      const count = range.end - range.start
+      const rendered = new Array(count)
+      for (let i = 0; i < count; i += 1) {
+        const realIdx = range.start + i
+        rendered[i] = renderRow(allRows[realIdx]!, realIdx, snap)
+      }
       return h(
         'div',
         {
@@ -750,17 +796,17 @@ export const FsusTree = defineComponent({
           style:
             props.height !== undefined ? { height: addUnit(props.height), overflow: 'auto' } : undefined,
           onKeydown: onTreeKeydown,
-          onScroll: (e: Event) => {
+          onScrollPassive: (e: Event) => {
             scrollTop.value = (e.target as HTMLElement).scrollTop
           },
         },
-        isVirtualized.value
+        virtualized
           ? h(
               'div',
-              { style: { height: `${flatRows.value.length * props.itemHeight}px`, position: 'relative' } },
-              sliced.map((row, offset) => renderRow(row, range.start + offset)),
+              { style: { height: `${allRows.length * props.itemHeight}px`, position: 'relative' } },
+              rendered,
             )
-          : sliced.map((row, idx) => renderRow(row, idx)),
+          : rendered,
       )
     }
   },
@@ -829,7 +875,7 @@ export const FsusTreeSelect = defineComponent({
                   { class: label.value ? 'fsus-select__value' : 'fsus-select__placeholder' },
                   label.value || (props.placeholder ?? t('common.selectPlaceholder')),
                 ),
-                h(FsusIcon, { name: 'arrow-down', size: 14, class: 'fsus-select__chevron' }),
+                h(FsusIconArrowDown, { size: 14, class: 'fsus-select__chevron' }),
               ],
             ),
           default: () =>

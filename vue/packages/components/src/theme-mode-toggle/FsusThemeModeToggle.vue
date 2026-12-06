@@ -7,7 +7,7 @@ import {
   type FsusSize,
   type ThemeMode,
 } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import { FsusIconMonitor, FsusIconMoon, FsusIconSun } from '@fsusui/icons'
 
 defineOptions({ name: 'FsusThemeModeToggle' })
 
@@ -36,12 +36,6 @@ const {
 const model = defineModel<ThemeMode>({ default: 'system' })
 
 const emit = defineEmits<{ change: [mode: ThemeMode] }>()
-
-const iconMap: Record<ThemeMode, 'sunny' | 'moon' | 'monitor'> = {
-  light: 'sunny',
-  dark: 'moon',
-  system: 'monitor',
-}
 
 const labelFor = (mode: ThemeMode) =>
   labels?.[mode] ?? (mode === 'light' ? 'Light' : mode === 'dark' ? 'Dark' : 'System')
@@ -97,7 +91,9 @@ const cycle = () => {
       :disabled="disabled"
       @click="selectMode(mode)"
     >
-      <FsusIcon :name="iconMap[mode]" :size="14" />
+      <FsusIconSun v-if="mode === 'light'" :size="14" />
+      <FsusIconMoon v-else-if="mode === 'dark'" :size="14" />
+      <FsusIconMonitor v-else :size="14" />
       <span v-if="!compact">{{ labelFor(mode) }}</span>
     </button>
   </div>
@@ -112,7 +108,9 @@ const cycle = () => {
     :aria-label="`${label ?? 'Theme mode'}: ${currentLabel}`"
     @click="cycle"
   >
-    <FsusIcon :name="iconMap[model]" />
+    <FsusIconSun v-if="model === 'light'" />
+    <FsusIconMoon v-else-if="model === 'dark'" />
+    <FsusIconMonitor v-else />
     <slot :mode="model" :label="currentLabel">
       <span class="fsus-theme-toggle__label">{{ currentLabel }}</span>
     </slot>

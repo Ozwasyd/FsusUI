@@ -25,30 +25,55 @@ export interface HslaColor {
   a: number
 }
 
-const clamp = (val: number, min: number, max: number) => Math.min(max, Math.max(min, val))
-const toHex2 = (n: number) => clamp(Math.round(n), 0, 255).toString(16).padStart(2, '0')
+const clamp = (val: number, min: number, max: number) =>
+  val < min ? min : val > max ? max : val
+
+const roundAlpha = (a: number) => {
+  const clamped = clamp(a, 0, 1)
+  return Math.round(clamped * 100) / 100
+}
+
+const HEX_TABLE: readonly string[] = /*#__PURE__*/ Array.from(
+  { length: 256 },
+  (_, i) => i.toString(16).padStart(2, '0').toUpperCase(),
+)
+
+const toHex2Upper = (n: number) => HEX_TABLE[clamp(Math.round(n), 0, 255)]!
 
 export const hsvaToRgba = ({ h, s, v, a }: HsvaColor): RgbaColor => {
   const hh = ((h % 360) + 360) % 360
-  const ss = clamp(s, 0, 100) / 100
-  const vv = clamp(v, 0, 100) / 100
+  const ss = clamp(s, 0, 100) * 0.01
+  const vv = clamp(v, 0, 100) * 0.01
   const c = vv * ss
   const x = c * (1 - Math.abs(((hh / 60) % 2) - 1))
   const m = vv - c
   let r1 = 0
   let g1 = 0
   let b1 = 0
-  if (hh < 60) [r1, g1, b1] = [c, x, 0]
-  else if (hh < 120) [r1, g1, b1] = [x, c, 0]
-  else if (hh < 180) [r1, g1, b1] = [0, c, x]
-  else if (hh < 240) [r1, g1, b1] = [0, x, c]
-  else if (hh < 300) [r1, g1, b1] = [x, 0, c]
-  else [r1, g1, b1] = [c, 0, x]
+  if (hh < 60) {
+    r1 = c
+    g1 = x
+  } else if (hh < 120) {
+    r1 = x
+    g1 = c
+  } else if (hh < 180) {
+    g1 = c
+    b1 = x
+  } else if (hh < 240) {
+    g1 = x
+    b1 = c
+  } else if (hh < 300) {
+    r1 = x
+    b1 = c
+  } else {
+    r1 = c
+    b1 = x
+  }
   return {
     r: Math.round((r1 + m) * 255),
     g: Math.round((g1 + m) * 255),
     b: Math.round((b1 + m) * 255),
-    a: clamp(Number(a.toFixed(2)), 0, 1),
+    a: roundAlpha(a),
   }
 }
 
@@ -72,33 +97,33 @@ export const rgbaToHsva = (r: number, g: number, b: number, a = 1): HsvaColor =>
     h: Math.round(h),
     s: Math.round(s),
     v: Math.round(v),
-    a: clamp(Number(a.toFixed(2)), 0, 1),
+    a: roundAlpha(a),
   }
 }
 
 export const hsvaToHsla = ({ h, s, v, a }: HsvaColor): HslaColor => {
-  const ss = clamp(s, 0, 100) / 100
-  const vv = clamp(v, 0, 100) / 100
-  const l = vv * (1 - ss / 2)
+  const ss = clamp(s, 0, 100) * 0.01
+  const vv = clamp(v, 0, 100) * 0.01
+  const l = vv * (1 - ss * 0.5)
   const sl = l === 0 || l === 1 ? 0 : (vv - l) / Math.min(l, 1 - l)
   return {
     h: Math.round(((h % 360) + 360) % 360),
     s: Math.round(sl * 100),
     l: Math.round(l * 100),
-    a: clamp(Number(a.toFixed(2)), 0, 1),
+    a: roundAlpha(a),
   }
 }
 
 export const hslaToHsva = (h: number, s: number, l: number, a = 1): HsvaColor => {
-  const ss = clamp(s, 0, 100) / 100
-  const ll = clamp(l, 0, 100) / 100
+  const ss = clamp(s, 0, 100) * 0.01
+  const ll = clamp(l, 0, 100) * 0.01
   const v = ll + ss * Math.min(ll, 1 - ll)
   const sv = v === 0 ? 0 : 2 * (1 - ll / v)
   return {
     h: Math.round(((h % 360) + 360) % 360),
     s: Math.round(sv * 100),
     v: Math.round(v * 100),
-    a: clamp(Number(a.toFixed(2)), 0, 1),
+    a: roundAlpha(a),
   }
 }
 
@@ -169,20 +194,38 @@ export const formatColor = (
   format: FsusColorFormat = 'hex',
   showAlpha = false,
 ): string => {
-  const rgba = hsvaToRgba(hsva)
-  const includeAlpha = showAlpha && rgba.a < 1
-
-  if (format === 'rgb') {
-    return showAlpha
-      ? `rgba(${rgba.r}, ${rgba.g}, ${rgba.b}, ${rgba.a})`
-      : `rgb(${rgba.r}, ${rgba.g}, ${rgba.b})`
-  }
   if (format === 'hsl') {
     const hsla = hsvaToHsla(hsva)
     return showAlpha
       ? `hsla(${hsla.h}, ${hsla.s}%, ${hsla.l}%, ${hsla.a})`
       : `hsl(${hsla.h}, ${hsla.s}%, ${hsla.l}%)`
   }
-  const baseHex = `#${toHex2(rgba.r)}${toHex2(rgba.g)}${toHex2(rgba.b)}`.toUpperCase()
-  return includeAlpha ? `${baseHex}${toHex2(rgba.a * 255).toUpperCase()}` : baseHex
+
+  const rgba = hsvaToRgba(hsva)
+  if (format === 'rgb') {
+    return showAlpha
+      ? `rgba(${rgba.r}, ${rgba.g}, ${rgba.b}, ${rgba.a})`
+      : `rgb(${rgba.r}, ${rgba.g}, ${rgba.b})`
+  }
+  const baseHex = `#${toHex2Upper(rgba.r)}${toHex2Upper(rgba.g)}${toHex2Upper(rgba.b)}`
+  return showAlpha && rgba.a < 1
+    ? `${baseHex}${toHex2Upper(rgba.a * 255)}`
+    : baseHex
 }
+
+export const COLOR_PICKER_FORMATS = /*#__PURE__*/ Object.freeze([
+  'hex',
+  'rgb',
+  'hsl',
+] as const)
+
+export const DEFAULT_COLOR_PICKER_PREDEFINE = /*#__PURE__*/ [
+  '#0F0F11',
+  '#2A599C',
+  '#16A34A',
+  '#D97706',
+  '#D92D20',
+  '#71717A',
+]
+
+export { toHex2Upper }

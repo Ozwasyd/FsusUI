@@ -115,6 +115,7 @@ interface NodeRecord {
   resources: Partial<MarkdownHeavyFeatureResources>
   state: Exclude<MarkdownHeavyFeatureState, 'unmounted'>
   teardown?: () => void
+  unitRoot?: HTMLElement | null
 }
 
 const identityParts = (identity: MarkdownHeavyFeatureIdentity) => [
@@ -212,7 +213,43 @@ export const createMarkdownHeavyFeatureLifecycle = (
   const cache = new Map<string, CacheEntry>()
   const nodes = new Map<string, NodeRecord>()
   const activeRecords = new Set<NodeRecord>()
+  const unitRootIndex = new WeakMap<HTMLElement, Set<string>>()
   let staticNodesCount = 0
+
+  const resolveUnitRoot = (element: HTMLElement): HTMLElement | null =>
+    typeof element.closest === 'function'
+      ? element.closest<HTMLElement>('[data-fsus-render-unit-key]')
+      : null
+
+  const attachUnitRoot = (nodeKey: string, record: NodeRecord) => {
+    const unitRoot = resolveUnitRoot(record.element)
+    record.unitRoot = unitRoot
+    if (!unitRoot) return
+    let bucket = unitRootIndex.get(unitRoot)
+    if (!bucket) {
+      bucket = new Set<string>()
+      unitRootIndex.set(unitRoot, bucket)
+    }
+    bucket.add(nodeKey)
+  }
+
+  const detachUnitRoot = (nodeKey: string, record: NodeRecord) => {
+    const unitRoot = record.unitRoot
+    if (!unitRoot) return
+    record.unitRoot = null
+    const bucket = unitRootIndex.get(unitRoot)
+    if (bucket) {
+      bucket.delete(nodeKey)
+      if (bucket.size === 0) unitRootIndex.delete(unitRoot)
+    }
+  }
+
+  const reindexUnitRoot = (nodeKey: string, record: NodeRecord, nextEl: HTMLElement) => {
+    if (record.element === nextEl) return
+    detachUnitRoot(nodeKey, record)
+    record.element = nextEl
+    attachUnitRoot(nodeKey, record)
+  }
   let cacheBytes = 0
   let clock = 0
   let aborts = 0
@@ -283,6 +320,7 @@ export const createMarkdownHeavyFeatureLifecycle = (
     const identityKey = cacheKeyOf(input.identity)
     const previous = nodes.get(nodeKey)
     if (previous) {
+      detachUnitRoot(nodeKey, previous)
       removeRecordTracking(previous)
       teardownRecord(previous)
       nodes.delete(nodeKey)
@@ -300,11 +338,13 @@ export const createMarkdownHeavyFeatureLifecycle = (
       teardown: input.teardown,
     }
     nodes.set(nodeKey, record)
+    attachUnitRoot(nodeKey, record)
     activeRecords.add(record)
     record.removeResourceChange = resources.subscribe?.(notifyMetricsChange)
     notifyMetricsChange()
     const discardIfCurrent = () => {
       if (nodes.get(nodeKey) !== record) return
+      detachUnitRoot(nodeKey, record)
       removeRecordTracking(record)
       teardownRecord(record)
       nodes.delete(nodeKey)
@@ -338,7 +378,7 @@ export const createMarkdownHeavyFeatureLifecycle = (
           staleCommits += 1
           return false
         }
-        if (committed) record.element = committed
+        if (committed) reindexUnitRoot(nodeKey, record, committed)
         releaseActiveResource(record)
         record.controller = null
         transitionToStatic(record)
@@ -370,7 +410,7 @@ export const createMarkdownHeavyFeatureLifecycle = (
         staleCommits += 1
         return false
       }
-      if (committed) current.element = committed
+      if (committed) reindexUnitRoot(nodeKey, current, committed)
       releaseActiveResource(current)
       current.controller = null
       transitionToStatic(current)
@@ -411,9 +451,31 @@ export const createMarkdownHeavyFeatureLifecycle = (
   const unmountRoot = (root: ParentNode) => {
     if (nodes.size === 0) return
     const rootNode = root as Node
+    if (
+      typeof HTMLElement !== 'undefined' &&
+      rootNode instanceof HTMLElement &&
+      rootNode.hasAttribute('data-fsus-render-unit-key')
+    ) {
+      const bucket = unitRootIndex.get(rootNode)
+      if (!bucket || bucket.size === 0) return
+      let changed = false
+      for (const key of Array.from(bucket)) {
+        const record = nodes.get(key)
+        if (!record) continue
+        detachUnitRoot(key, record)
+        removeRecordTracking(record)
+        teardownRecord(record)
+        nodes.delete(key)
+        unmountedNodes += 1
+        changed = true
+      }
+      if (changed) notifyMetricsChange()
+      return
+    }
     let changed = false
     for (const [key, record] of nodes) {
       if (rootNode === record.element || rootNode.contains(record.element)) {
+        detachUnitRoot(key, record)
         removeRecordTracking(record)
         teardownRecord(record)
         nodes.delete(key)
@@ -429,10 +491,11 @@ export const createMarkdownHeavyFeatureLifecycle = (
     const nodeKey = nodeKeyOf(input.identity)
     const previous = nodes.get(nodeKey)
     if (previous) {
+      detachUnitRoot(nodeKey, previous)
       removeRecordTracking(previous)
       teardownRecord(previous)
     }
-    nodes.set(nodeKey, {
+    const record: NodeRecord = {
       controller: null,
       documentEpoch: input.identity.documentEpoch,
       documentKey: input.identity.documentKey,
@@ -440,7 +503,9 @@ export const createMarkdownHeavyFeatureLifecycle = (
       identityKey: cacheKeyOf(input.identity),
       resources: EMPTY_RESOURCES,
       state: 'static-mounted',
-    })
+    }
+    nodes.set(nodeKey, record)
+    attachUnitRoot(nodeKey, record)
     staticNodesCount += 1
     notifyMetricsChange()
     return true
@@ -457,6 +522,7 @@ export const createMarkdownHeavyFeatureLifecycle = (
         record.documentKey !== documentKey ||
         record.documentEpoch !== documentEpoch
       ) {
+        detachUnitRoot(key, record)
         removeRecordTracking(record)
         teardownRecord(record)
         nodes.delete(key)

@@ -136,7 +136,7 @@ const props = defineProps(markdownRendererProps)
 const localDocumentKey = `${useId()}-markdown-renderer`
 const heavyDocumentContext = useMarkdownHeavyFeatureDocumentContext()
 const heavyLifecycle = createMarkdownHeavyFeatureLifecycle({
-  onMetricsChange: recordHeavyLifecycleMetrics,
+  onMetricsChange: scheduleHeavyLifecycleMetrics,
 })
 const heavyThemeRevision = ref(0)
 let heavyThemeListenerInstalled = false
@@ -311,7 +311,10 @@ const loadHeavyProjectionTracker = () =>
         createMarkdownHeavyFeatureProjectionTracker(),
     ))
 
-function recordHeavyLifecycleMetrics() {
+let heavyLifecycleMetricsScheduled = false
+
+function flushHeavyLifecycleMetrics() {
+  heavyLifecycleMetricsScheduled = false
   const target = rootEl.value
   if (!target) return
   const metrics = heavyLifecycle.metrics()
@@ -342,6 +345,18 @@ function recordHeavyLifecycleMetrics() {
     teardowns: metrics.teardowns,
     unmounted: metrics.unmountedNodes,
   })
+}
+
+function scheduleHeavyLifecycleMetrics() {
+  if (heavyLifecycleMetricsScheduled) return
+  heavyLifecycleMetricsScheduled = true
+  queueMicrotask(() => {
+    if (heavyLifecycleMetricsScheduled) flushHeavyLifecycleMetrics()
+  })
+}
+
+function recordHeavyLifecycleMetrics() {
+  flushHeavyLifecycleMetrics()
 }
 
 type RenderAnchor = {
@@ -595,7 +610,7 @@ const setChunkUnitTemplateRef = (
     heavyLifecycle.unmountRoot(previous)
     activatedChunkKeys.delete(key)
     chunkActivationElements.delete(key)
-    recordHeavyLifecycleMetrics()
+    scheduleHeavyLifecycleMetrics()
   }
   if (!(element instanceof HTMLElement)) return
   chunkActivationElements.set(key, element)
@@ -611,7 +626,7 @@ const vMarkdownHeavyLifecycleUnmount = {
       chunkActivationElements.delete(key)
     }
     heavyLifecycle.unmountRoot(element)
-    recordHeavyLifecycleMetrics()
+    scheduleHeavyLifecycleMetrics()
   },
 }
 
@@ -1038,16 +1053,12 @@ const createHeavyFeatureIdentityResolver = async (
       theme,
     })
     lastHeavyLifecycleIdentityContext = context
-    heavyLifecycleIdentityContexts = {
-      ...heavyLifecycleIdentityContexts,
-      [input.kind]: context,
-    }
-    heavyLifecycleIdentitySequences = {
-      ...heavyLifecycleIdentitySequences,
-      [input.kind]: [
-        ...(heavyLifecycleIdentitySequences[input.kind] ?? []),
-        context,
-      ],
+    heavyLifecycleIdentityContexts[input.kind] = context
+    const seq = heavyLifecycleIdentitySequences[input.kind]
+    if (seq) {
+      ;(seq as Array<typeof context>).push(context)
+    } else {
+      heavyLifecycleIdentitySequences[input.kind] = [context]
     }
     return Object.freeze({
       config,
@@ -1262,7 +1273,7 @@ const performRender = async () => {
     })
   commitDurationMs = 0
   rootEl.value?.removeAttribute('data-fsus-markdown-commit-ms')
-  const request = createMarkdownRenderRequest()
+  const request = markdownRenderRequest.value
   isRendering.value = request.source.length > 0
 
   try {
@@ -1439,12 +1450,11 @@ const normalizeFragmentId = (input: string) => {
 const escapeRegExpPattern = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-const hasFragmentIdInHtml = (html: string, id: string) => {
-  if (!html.includes(id)) return false
-  return new RegExp(`(?:^|[\\s<])id=["']${escapeRegExpPattern(id)}["']`).test(
-    html,
-  )
-}
+const createFragmentIdRegex = (id: string) =>
+  new RegExp(`(?:^|[\\s<])id=["']${escapeRegExpPattern(id)}["']`)
+
+const hasFragmentIdInHtml = (html: string, id: string, pattern: RegExp) =>
+  html.includes(id) && pattern.test(html)
 
 const findMountedFragmentElement = (id: string): HTMLElement | null => {
   const root = rootEl.value
@@ -1491,9 +1501,13 @@ const locateFragment = (fragmentOrId: string): MarkdownFragmentLocateResult => {
     }
   }
 
-  const chunkIndex = id
-    ? chunkUnits.value.findIndex((unit) => hasFragmentIdInHtml(unit.html, id))
-    : -1
+  const idPattern = id ? createFragmentIdRegex(id) : null
+  const chunkIndex =
+    id && idPattern
+      ? chunkUnits.value.findIndex((unit) =>
+          hasFragmentIdInHtml(unit.html, id, idPattern),
+        )
+      : -1
   return {
     found: chunkIndex >= 0,
     mounted: false,

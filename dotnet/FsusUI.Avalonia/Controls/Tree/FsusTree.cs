@@ -991,8 +991,8 @@ public partial class FsusTree : ContentControl
         }
         else if (previousKey != nextKey)
         {
-          RefreshNodePresentation(previousKey);
-          RefreshNodePresentation(nextKey);
+          RefreshNodeSelectionFocus(previousKey);
+          RefreshNodeSelectionFocus(nextKey);
         }
         SyncState();
         return ValueTask.FromResult(true);
@@ -1008,8 +1008,8 @@ public partial class FsusTree : ContentControl
         }
         else if (previousKey != nextKey)
         {
-          RefreshNodePresentation(previousKey);
-          RefreshNodePresentation(nextKey);
+          RefreshNodeSelectionFocus(previousKey);
+          RefreshNodeSelectionFocus(nextKey);
         }
         SyncState();
         return ValueTask.FromResult(true);

@@ -213,9 +213,14 @@ public sealed class FsusFormAdapterIncrementalGenerator : IIncrementalGenerator
 
   private static bool IsAdapterForAttribute(AttributeSyntax attribute)
   {
-    var name = attribute.Name.ToString();
-    return name.EndsWith(AdapterForAttributeName, StringComparison.Ordinal) ||
-           name.EndsWith(AdapterForAttributeName + "Attribute", StringComparison.Ordinal);
+    var identifier = attribute.Name switch
+    {
+      IdentifierNameSyntax id => id.Identifier.ValueText,
+      QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
+      AliasQualifiedNameSyntax aliasQualified => aliasQualified.Name.Identifier.ValueText,
+      _ => null,
+    };
+    return identifier is AdapterForAttributeName or (AdapterForAttributeName + "Attribute");
   }
 
   private static INamedTypeSymbol? ResolveControlType(

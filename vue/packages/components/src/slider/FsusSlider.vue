@@ -62,24 +62,36 @@ const values = computed<[number, number]>(() => {
 const startPct = computed(() => ((values.value[0] - props.min) / span.value) * 100)
 const endPct = computed(() => ((values.value[1] - props.min) / span.value) * 100)
 
-const stops = computed<number[]>(() => {
+const stopStyles = computed<CSSProperties[]>(() => {
   if (!props.showStops || props.step <= 0) return []
   const count = Math.floor(span.value / props.step)
   if (count <= 1 || count > 100) return []
-  const out: number[] = []
-  for (let i = 1; i < count; i++) {
-    out.push(((i * props.step) / span.value) * 100)
+  const out = new Array<CSSProperties>(count - 1)
+  const isVert = props.vertical
+  const step = props.step
+  const totalSpan = span.value
+  for (let i = 1; i < count; i += 1) {
+    const pct = `${((i * step) / totalSpan) * 100}%`
+    out[i - 1] = isVert ? { bottom: pct } : { left: pct }
   }
   return out
 })
 
 const normalizedMarks = computed(() => {
   if (!props.marks) return []
+  const isVert = props.vertical
+  const minVal = props.min
+  const totalSpan = span.value
   return Object.entries(props.marks).map(([posStr, raw]) => {
     const pos = Number(posStr)
-    const pct = clamp(((pos - props.min) / span.value) * 100, 0, 100)
-    if (typeof raw === 'string') return { pos, pct, label: raw, style: undefined }
-    return { pos, pct, label: raw.label, style: raw.style }
+    const pct = `${clamp(((pos - minVal) / totalSpan) * 100, 0, 100)}%`
+    const posCss: CSSProperties = isVert ? { bottom: pct } : { left: pct }
+    if (typeof raw === 'string') return { pos, label: raw, computedStyle: posCss }
+    return {
+      pos,
+      label: raw.label,
+      computedStyle: raw.style ? [posCss, raw.style] : posCss,
+    }
   })
 })
 
@@ -183,10 +195,10 @@ const posStyle = (pct: number): CSSProperties =>
       <div class="fsus-slider__fill" :style="fillStyle" />
 
       <span
-        v-for="(pct, idx) in stops"
+        v-for="(stopStyle, idx) in stopStyles"
         :key="`stop-${idx}`"
         class="fsus-slider__stop"
-        :style="posStyle(pct)"
+        :style="stopStyle"
       />
 
       <button
@@ -258,7 +270,7 @@ const posStyle = (pct: number): CSSProperties =>
         v-for="m in normalizedMarks"
         :key="m.pos"
         class="fsus-slider__mark"
-        :style="[posStyle(m.pct), m.style]"
+        :style="m.computedStyle"
       >
         {{ m.label }}
       </span>

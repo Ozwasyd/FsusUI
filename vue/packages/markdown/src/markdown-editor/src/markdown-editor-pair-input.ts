@@ -4,7 +4,10 @@ import {
 } from '@fsusui/wasm/markdown-runtime'
 
 import type { MarkdownEditorMode } from './markdown-editor-live-contract'
-import { resolveMarkdownEditorProjection } from './markdown-editor-syntax'
+import {
+  forEachMarkdownSyntaxNodeCoveringOffset,
+  resolveMarkdownEditorProjection,
+} from './markdown-editor-syntax'
 import {
   createMarkdownEditorInputTransaction,
   type MarkdownEditorSelection,
@@ -66,15 +69,39 @@ const isEscaped = (source: string, offset: number) => {
   return slashes % 2 === 1
 }
 
+const PASSTHROUGH_PLAN: MarkdownPairInputPlan = Object.freeze({
+  action: 'passthrough' as const,
+  transaction: null,
+})
+const REJECTED_COMPOSITION_PLAN: MarkdownPairInputPlan = Object.freeze({
+  action: 'passthrough' as const,
+  transaction: null,
+  rejected: 'composition-active' as const,
+})
+const REJECTED_READONLY_PLAN: MarkdownPairInputPlan = Object.freeze({
+  action: 'passthrough' as const,
+  transaction: null,
+  rejected: 'readonly' as const,
+})
+const REJECTED_PREVIEW_PLAN: MarkdownPairInputPlan = Object.freeze({
+  action: 'passthrough' as const,
+  transaction: null,
+  rejected: 'preview' as const,
+})
+const REJECTED_DISABLED_CONTEXT_PLAN: MarkdownPairInputPlan = Object.freeze({
+  action: 'passthrough' as const,
+  transaction: null,
+  rejected: 'disabled-context' as const,
+})
+
 const contextDisablesPairing = (
   projection: MarkdownStableProjection,
   offset: number,
 ) =>
-  projection.nodes.some(
-    (node) =>
-      node.rawRange.start <= offset &&
-      offset <= node.rawRange.end &&
-      (node.kind === 'code' || node.kind === 'malformed'),
+  forEachMarkdownSyntaxNodeCoveringOffset(
+    projection.nodes,
+    offset,
+    (node) => node.kind === 'code' || node.kind === 'malformed',
   )
 
 const insideLinkDestination = (
@@ -82,11 +109,10 @@ const insideLinkDestination = (
   source: string,
   offset: number,
 ) =>
-  projection.nodes.some((node) => {
+  forEachMarkdownSyntaxNodeCoveringOffset(projection.nodes, offset, (node) => {
     if (node.kind !== 'link' && node.kind !== 'image') return false
-    if (offset < node.rawRange.start || offset > node.rawRange.end) return false
-    const slice = source.slice(node.rawRange.start, offset)
-    return slice.includes('](')
+    const idx = source.indexOf('](', node.rawRange.start)
+    return idx !== -1 && idx + 2 <= offset
   })
 
 export const resolveMarkdownPairInput = (input: {
@@ -105,27 +131,9 @@ export const resolveMarkdownPairInput = (input: {
   const end = input.selection.end
   const collapsed = start === end
 
-  if (input.composing) {
-    return Object.freeze({
-      action: 'passthrough' as const,
-      transaction: null,
-      rejected: 'composition-active' as const,
-    })
-  }
-  if (input.readonly) {
-    return Object.freeze({
-      action: 'passthrough' as const,
-      transaction: null,
-      rejected: 'readonly' as const,
-    })
-  }
-  if (input.mode === 'preview') {
-    return Object.freeze({
-      action: 'passthrough' as const,
-      transaction: null,
-      rejected: 'preview' as const,
-    })
-  }
+  if (input.composing) return REJECTED_COMPOSITION_PLAN
+  if (input.readonly) return REJECTED_READONLY_PLAN
+  if (input.mode === 'preview') return REJECTED_PREVIEW_PLAN
 
   const identity = input.documentIdentity ?? { id: 'editor', epoch: 0 }
   const projection = resolveMarkdownEditorProjection(
@@ -135,11 +143,7 @@ export const resolveMarkdownPairInput = (input: {
   )
 
   if (contextDisablesPairing(projection, start) || isEscaped(source, start)) {
-    return Object.freeze({
-      action: 'passthrough' as const,
-      transaction: null,
-      rejected: 'disabled-context' as const,
-    })
+    return REJECTED_DISABLED_CONTEXT_PLAN
   }
 
   if (input.key === 'backspace' && collapsed && start > 0 && start < source.length) {
@@ -155,30 +159,26 @@ export const resolveMarkdownPairInput = (input: {
 
   const inserted = input.inserted
   if (!inserted) {
-    return Object.freeze({ action: 'passthrough' as const, transaction: null })
+    return PASSTHROUGH_PLAN
   }
 
-  const lineStart = lineStartAt(source, start)
-  const beforeCaret = source.slice(lineStart, start)
-  if (
-    inserted === '`' &&
-    collapsed &&
-    beforeCaret === '``' &&
-    source.slice(lineStart, source.indexOf('\n', start) === -1 ? source.length : source.indexOf('\n', start)).trim() === '``'
-  ) {
-    return Object.freeze({
-      action: 'insert-fence' as const,
-      transaction: createMarkdownEditorInputTransaction(start, end, '`\n\n```', start + 2),
-    })
+  if (inserted === '`' && collapsed) {
+    const lineStart = lineStartAt(source, start)
+    if (start - lineStart === 2 && source[lineStart] === '`' && source[lineStart + 1] === '`') {
+      const nl = source.indexOf('\n', start)
+      const lineEnd = nl === -1 ? source.length : nl
+      if (source.slice(lineStart, lineEnd).trim() === '``') {
+        return Object.freeze({
+          action: 'insert-fence' as const,
+          transaction: createMarkdownEditorInputTransaction(start, end, '`\n\n```', start + 2),
+        })
+      }
+    }
   }
 
   if (inserted === '(' && collapsed && start > 0 && source[start - 1] === ']') {
     if (insideLinkDestination(projection, source, start)) {
-      return Object.freeze({
-        action: 'passthrough' as const,
-        transaction: null,
-        rejected: 'disabled-context' as const,
-      })
+      return REJECTED_DISABLED_CONTEXT_PLAN
     }
     return Object.freeze({
       action: 'insert-pair' as const,
@@ -187,11 +187,7 @@ export const resolveMarkdownPairInput = (input: {
   }
 
   if (insideLinkDestination(projection, source, start)) {
-    return Object.freeze({
-      action: 'passthrough' as const,
-      transaction: null,
-      rejected: 'disabled-context' as const,
-    })
+    return REJECTED_DISABLED_CONTEXT_PLAN
   }
 
   if (
@@ -200,7 +196,7 @@ export const resolveMarkdownPairInput = (input: {
     start > 0 &&
     isWordChar(source[start - 1]!)
   ) {
-    return Object.freeze({ action: 'passthrough' as const, transaction: null })
+    return PASSTHROUGH_PLAN
   }
 
   if (CLOSE_TO_OPEN.has(inserted) && collapsed && source[start] === inserted) {
@@ -232,7 +228,7 @@ export const resolveMarkdownPairInput = (input: {
     })
   }
 
-  return Object.freeze({ action: 'passthrough' as const, transaction: null })
+  return PASSTHROUGH_PLAN
 }
 
 export const evaluateMarkdownPairInputMutations = () => {

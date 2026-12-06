@@ -40,9 +40,13 @@ public sealed record FsusTimeSelectOption(
 public class FsusCalendar : ContentControl
 {
   private readonly List<FsusCalendarDay> visibleDays = [];
+  private readonly ReadOnlyCollection<FsusCalendarDay> visibleDaysReadOnly;
+  private string? cachedLocale;
+  private CultureInfo? cachedCulture;
 
   public FsusCalendar()
   {
+    visibleDaysReadOnly = visibleDays.AsReadOnly();
     FsusComponentClasses.SetBaseClasses(this, "fsus-calendar");
     Focusable = true;
     SyncState();
@@ -60,7 +64,7 @@ public class FsusCalendar : ContentControl
   public string Format { get; set; } = "yyyy-MM-dd";
   public string Locale { get; set; } = "en-US";
   public Func<DateOnly, bool>? DisabledDate { get; set; }
-  public IReadOnlyList<FsusCalendarDay> VisibleDays => visibleDays.AsReadOnly();
+  public IReadOnlyList<FsusCalendarDay> VisibleDays => visibleDaysReadOnly;
 
   public string DisplayText =>
     RangeStart is not null && RangeEnd is not null
@@ -150,8 +154,19 @@ public class FsusCalendar : ContentControl
     return ValueTask.FromResult(false);
   }
 
+  private CultureInfo ResolveCulture()
+  {
+    if (cachedCulture is not null && string.Equals(cachedLocale, Locale, StringComparison.Ordinal))
+    {
+      return cachedCulture;
+    }
+    cachedLocale = Locale;
+    cachedCulture = CultureInfo.GetCultureInfo(Locale);
+    return cachedCulture;
+  }
+
   protected string FormatDate(DateOnly date) =>
-    date.ToDateTime(TimeOnly.MinValue).ToString(Format, CultureInfo.GetCultureInfo(Locale));
+    date.ToDateTime(TimeOnly.MinValue).ToString(Format, ResolveCulture());
 
   private bool IsDisabled(DateOnly date) => DisabledDate?.Invoke(date) == true;
 
@@ -190,6 +205,9 @@ file static class FsusDateNavigation
 
 public class FsusDatePicker : ContentControl
 {
+  private string? cachedLocale;
+  private CultureInfo? cachedCulture;
+
   public FsusDatePicker()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-date-picker");
@@ -245,8 +263,14 @@ public class FsusDatePicker : ContentControl
 
   public bool ApplyShortcut(string label)
   {
-    var shortcut = Shortcuts.FirstOrDefault((candidate) => candidate.Label == label);
-    return shortcut is not null && SelectDate(shortcut.Date);
+    for (var i = 0; i < Shortcuts.Count; i += 1)
+    {
+      if (Shortcuts[i].Label == label)
+      {
+        return SelectDate(Shortcuts[i].Date);
+      }
+    }
+    return false;
   }
 
   public void ClearSelection()
@@ -275,8 +299,19 @@ public class FsusDatePicker : ContentControl
     SyncState();
   }
 
+  private CultureInfo ResolveCulture()
+  {
+    if (cachedCulture is not null && string.Equals(cachedLocale, Locale, StringComparison.Ordinal))
+    {
+      return cachedCulture;
+    }
+    cachedLocale = Locale;
+    cachedCulture = CultureInfo.GetCultureInfo(Locale);
+    return cachedCulture;
+  }
+
   private string FormatDate(DateOnly date) =>
-    date.ToDateTime(TimeOnly.MinValue).ToString(Format, CultureInfo.GetCultureInfo(Locale));
+    date.ToDateTime(TimeOnly.MinValue).ToString(Format, ResolveCulture());
 
   private void SyncState()
   {
@@ -285,16 +320,21 @@ public class FsusDatePicker : ContentControl
     FsusComponentClasses.Ensure(this, "fsus-selected", Value is not null);
     FsusComponentClasses.Ensure(this, "fsus-range", RangeStart is not null && RangeEnd is not null);
     FsusComponentClasses.Ensure(this, "fsus-clearable", IsClearable);
-    AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(AccessibleName, DisplayText));
+    var display = DisplayText;
+    AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(AccessibleName, display));
     AutomationProperties.SetControlTypeOverride(this, AutomationControlType.ComboBox);
     AutomationProperties.SetItemStatus(
       this,
-      string.IsNullOrEmpty(DisplayText) ? "empty" : $"selected {DisplayText}");
+      string.IsNullOrEmpty(display) ? "empty" : $"selected {display}");
   }
 }
 
 public class FsusTimePicker : ContentControl
 {
+  private static readonly DateTime FixedReferenceDate = new(2000, 1, 1);
+  private string? cachedLocale;
+  private CultureInfo? cachedCulture;
+
   public FsusTimePicker()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-time-picker");
@@ -381,8 +421,19 @@ public class FsusTimePicker : ContentControl
     SyncState();
   }
 
+  private CultureInfo ResolveCulture()
+  {
+    if (cachedCulture is not null && string.Equals(cachedLocale, Locale, StringComparison.Ordinal))
+    {
+      return cachedCulture;
+    }
+    cachedLocale = Locale;
+    cachedCulture = CultureInfo.GetCultureInfo(Locale);
+    return cachedCulture;
+  }
+
   private string FormatTime(TimeOnly time) =>
-    DateTime.Today.Add(time.ToTimeSpan()).ToString(Format, CultureInfo.GetCultureInfo(Locale));
+    FixedReferenceDate.Add(time.ToTimeSpan()).ToString(Format, ResolveCulture());
 
   private void SyncState()
   {
@@ -391,11 +442,12 @@ public class FsusTimePicker : ContentControl
     FsusComponentClasses.Ensure(this, "fsus-selected", Value is not null);
     FsusComponentClasses.Ensure(this, "fsus-range", RangeStart is not null && RangeEnd is not null);
     FsusComponentClasses.Ensure(this, "fsus-clearable", IsClearable);
-    AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(AccessibleName, DisplayText));
+    var display = DisplayText;
+    AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(AccessibleName, display));
     AutomationProperties.SetControlTypeOverride(this, AutomationControlType.ComboBox);
     AutomationProperties.SetItemStatus(
       this,
-      string.IsNullOrEmpty(DisplayText) ? "empty" : $"selected {DisplayText}");
+      string.IsNullOrEmpty(display) ? "empty" : $"selected {display}");
   }
 }
 
@@ -468,7 +520,7 @@ public class FsusTimeSelect : ContentControl
     var useFastHourMinute =
       string.Equals(Format, "HH:mm", StringComparison.Ordinal) &&
       string.Equals(culture.DateTimeFormat.TimeSeparator, ":", StringComparison.Ordinal);
-    var baseDate = useFastHourMinute ? default : DateTime.Today;
+    var baseDate = new DateTime(2000, 1, 1);
     var disabledCallback = DisabledTime;
     var estimatedCount = End >= Start
       ? (int)((End - Start).Ticks / step.Ticks) + 1
@@ -608,7 +660,7 @@ public class FsusTimeSelect : ContentControl
     {
       return DefaultHourMinuteLabels[(time.Hour * 60) + time.Minute];
     }
-    return DateTime.Today.Add(time.ToTimeSpan()).ToString(Format, culture);
+    return new DateTime(2000, 1, 1).Add(time.ToTimeSpan()).ToString(Format, culture);
   }
 
   private void SyncState()

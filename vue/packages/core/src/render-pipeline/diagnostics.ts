@@ -92,10 +92,10 @@ export const createFsusRenderPipelineDiagnosticsHub = (
   }
 }
 
-const defaultDiagnosticBuffer = createFsusRenderPipelineDiagnosticsBuffer(
+const defaultDiagnosticBuffer = /*#__PURE__*/ createFsusRenderPipelineDiagnosticsBuffer(
   DEFAULT_DIAGNOSTICS_BUFFER_LIMIT,
 )
-const defaultDiagnosticSinks = new Set<FsusRenderPipelineDiagnosticSink>()
+const defaultDiagnosticSinks = /*#__PURE__*/ new Set<FsusRenderPipelineDiagnosticSink>()
 let cachedDefaultSinks: FsusRenderPipelineDiagnosticSink[] | null = null
 
 export const emitDefaultFsusRenderPipelineDiagnostic = (

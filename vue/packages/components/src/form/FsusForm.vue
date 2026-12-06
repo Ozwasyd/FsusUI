@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, provide } from 'vue'
+import { provide, shallowRef, type ComputedRef } from 'vue'
 import {
   createFsusError,
   fsusErr,
@@ -9,7 +9,7 @@ import {
   type FsusSize,
   type FsusValidationRule,
 } from '@fsusui/core'
-import { FSUS_FORM_KEY, type FsusFormItemInstance } from './context'
+import { FSUS_FORM_KEY, type FsusFormContext, type FsusFormItemInstance } from './context'
 
 defineOptions({ name: 'FsusForm' })
 
@@ -35,25 +35,36 @@ const {
 
 const emit = defineEmits<{ submit: [event: SubmitEvent] }>()
 
-const resolvedSize = useFsusSize(computed(() => size))
+const resolvedSize = useFsusSize(() => size)
 const fields = new Set<FsusFormItemInstance>()
 
 const registerField = (field: FsusFormItemInstance) => fields.add(field)
 const unregisterField = (field: FsusFormItemInstance) => fields.delete(field)
 
-provide(
-  FSUS_FORM_KEY,
-  computed(() => ({
-    model,
-    rules,
-    size: resolvedSize.value,
-    disabled,
-    labelPosition,
-    labelWidth,
-    registerField,
-    unregisterField,
-  })),
-)
+const formContext: FsusFormContext = {
+  get model() {
+    return model
+  },
+  get rules() {
+    return rules
+  },
+  get size() {
+    return resolvedSize.value
+  },
+  get disabled() {
+    return disabled
+  },
+  get labelPosition() {
+    return labelPosition
+  },
+  get labelWidth() {
+    return labelWidth
+  },
+  registerField,
+  unregisterField,
+}
+
+provide(FSUS_FORM_KEY, shallowRef(formContext) as unknown as ComputedRef<FsusFormContext>)
 
 const validate = async (props?: string[]): Promise<FsusResult<true>> => {
   const propSet = props ? new Set(props) : null
@@ -61,9 +72,10 @@ const validate = async (props?: string[]): Promise<FsusResult<true>> => {
   for (const f of fields) {
     if (!propSet || (f.prop && propSet.has(f.prop))) targets.push(f)
   }
+  const results = await Promise.all(targets.map((field) => field.validate('submit')))
   const errors: string[] = []
-  for (const field of targets) {
-    const res = await field.validate('submit')
+  for (let i = 0; i < results.length; i += 1) {
+    const res = results[i]!
     if (!res.valid) errors.push(res.message)
   }
   if (errors.length > 0) {

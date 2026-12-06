@@ -443,7 +443,23 @@ export const flattenTreeRows = (
   rowKey: string,
   childrenKey: string,
   treeExpandedKeys: Set<string | number>,
+  hasTree = true,
 ): TableFlatRow[] => {
+  if (!hasTree) {
+    const len = rows.length
+    const out = new Array<TableFlatRow>(len)
+    for (let idx = 0; idx < len; idx += 1) {
+      const row = rows[idx]!
+      out[idx] = {
+        row,
+        key: row[rowKey] ?? String(idx),
+        depth: 0,
+        hasChildren: false,
+        treeExpanded: false,
+      }
+    }
+    return out
+  }
   const out: TableFlatRow[] = []
   const walk = (list: Record<string, any>[], depth: number, prefix: string) => {
     for (let idx = 0; idx < list.length; idx += 1) {

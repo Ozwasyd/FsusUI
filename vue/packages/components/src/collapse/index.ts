@@ -12,7 +12,12 @@ import {
   type PropType,
 } from 'vue'
 import { addUnit, FSUS_KEY } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import {
+  FsusIconArrowDown,
+  FsusIconArrowLeft,
+  FsusIconArrowRight,
+  FsusIconArrowUp,
+} from '@fsusui/icons'
 
 interface CarouselCtx {
   activeIndex: ComputedRef<number>
@@ -170,7 +175,7 @@ export const FsusCarousel = defineComponent({
               'aria-label': 'Previous',
               onClick: prev,
             },
-            [h(FsusIcon, { name: props.direction === 'vertical' ? 'arrow-up' : 'arrow-left', size: 16 })],
+            [h(props.direction === 'vertical' ? FsusIconArrowUp : FsusIconArrowLeft, { size: 16 })],
           ),
           h(
             'button',
@@ -181,7 +186,7 @@ export const FsusCarousel = defineComponent({
               'aria-label': 'Next',
               onClick: next,
             },
-            [h(FsusIcon, { name: props.direction === 'vertical' ? 'arrow-down' : 'arrow-right', size: 16 })],
+            [h(props.direction === 'vertical' ? FsusIconArrowDown : FsusIconArrowRight, { size: 16 })],
           ),
           h(
             'div',
@@ -271,7 +276,7 @@ export const FsusCollapseItem = defineComponent({
           },
           [
             h('span', { class: 'fsus-collapse__title' }, slots.title ? slots.title() : props.title),
-            h(FsusIcon, { name: isOpen.value ? 'arrow-down' : 'arrow-right', size: 14 }),
+            h(isOpen.value ? FsusIconArrowDown : FsusIconArrowRight, { size: 14 }),
           ],
         ),
         isOpen.value ? h('div', { class: 'fsus-collapse__body' }, slots.default?.()) : null,

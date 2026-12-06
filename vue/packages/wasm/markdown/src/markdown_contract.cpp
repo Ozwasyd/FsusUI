@@ -876,28 +876,45 @@ void render_inline_into(
     return cursor;
   };
 
+#ifdef __wasm_simd128__
+  // Zero-false-positive nibble classifier for kInlineSpecialLut (12 bytes across 5 high nibbles).
+  // hi: 2->0x01, 3->0x02, 5->0x04, 6->0x08, 7->0x10; 8..15->0 (skips all UTF-8 >= 0x80 automatically)
+  const v128_t kInlineMask0F = wasm_i8x16_const_splat(0x0F);
+  const v128_t kInlineZero = wasm_i8x16_const_splat(0);
+  const v128_t kInlineHiLut = wasm_i8x16_const(
+    0x00, 0x00, 0x01, 0x02, 0x00, 0x04, 0x08, 0x10,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
+  const v128_t kInlineLoLut = wasm_i8x16_const(
+    0x08, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01, 0x01,
+    0x00, 0x00, 0x01, 0x04, 0x06, 0x00, 0x12, 0x04);
+#endif
+
   while (index < len) {
-    // Fast-skip non-special characters (SIMD128 accelerates 16-byte UTF-8 non-ASCII runs)
+    // Fast-skip non-special ASCII + UTF-8 bytes in 16-byte SIMD128 chunks (zero false positives)
 #ifdef __wasm_simd128__
     while (index + 16 <= len) {
       const v128_t v = wasm_v128_load(data + index);
-      if (wasm_i8x16_bitmask(v) == 0xFFFF) {
-        index += 16;
-      } else {
+      const v128_t hit = wasm_v128_and(
+        wasm_i8x16_swizzle(kInlineLoLut, wasm_v128_and(v, kInlineMask0F)),
+        wasm_i8x16_swizzle(kInlineHiLut, wasm_u8x16_shr(v, 4)));
+      if (wasm_v128_any_true(hit)) {
+        const std::uint32_t m =
+          static_cast<std::uint32_t>(~wasm_i8x16_bitmask(wasm_i8x16_eq(hit, kInlineZero))) & 0xFFFFu;
+        index += static_cast<std::size_t>(__builtin_ctz(m));
         break;
       }
+      index += 16;
     }
-#endif
+    if (index < len && !kInlineSpecialLut[static_cast<unsigned char>(data[index])]) {
+      while (index < len && !kInlineSpecialLut[static_cast<unsigned char>(data[index])]) {
+        ++index;
+      }
+    }
+#else
     while (index < len && !kInlineSpecialLut[static_cast<unsigned char>(data[index])]) {
       ++index;
-#ifdef __wasm_simd128__
-      if ((static_cast<unsigned char>(data[index - 1]) & 0x80u) != 0u && index + 16 <= len) {
-        while (index + 16 <= len && wasm_i8x16_bitmask(wasm_v128_load(data + index)) == 0xFFFF) {
-          index += 16;
-        }
-      }
-#endif
     }
+#endif
     if (index >= len) {
       break;
     }
@@ -1695,6 +1712,11 @@ bool parse_table_separator_row(std::string_view row, std::vector<table_alignment
   if (row.empty()) {
     return false;
   }
+  for (const char ch : row) {
+    if (ch != '|' && ch != ':' && ch != '-' && ch != ' ' && ch != '\t' && ch != '\\') {
+      return false;
+    }
+  }
   const auto ranges = table_cell_source_ranges(row);
   return parse_table_separator_row_from_ranges(row, ranges, alignments);
 }
@@ -1760,6 +1782,48 @@ void append_table_row(
   out.append("</tr>");
 }
 
+void append_table_row_views(
+  std::string& out,
+  std::string_view row,
+  bool header,
+  const std::vector<table_alignment>& alignments,
+  const render_request& request,
+  document_tables& tables,
+  std::string_view anchor_id = {}
+) {
+  if (row.find('\\') != std::string_view::npos) {
+    append_table_row(out, split_table_cells(row), header, alignments, request, tables, anchor_id);
+    return;
+  }
+
+  const auto ranges = table_cell_source_ranges(row);
+  if (anchor_id.empty()) {
+    out.append("<tr>");
+  } else {
+    out.append("<tr id=\"");
+    out.append(anchor_id);
+    out.append("\">");
+  }
+
+  const std::size_t column_count = std::max(ranges.size(), alignments.size());
+  for (std::size_t index = 0; index < column_count; ++index) {
+    const bool has_cell = index < ranges.size();
+    const std::string_view cell = has_cell
+      ? trim(row.substr(ranges[index].start, ranges[index].end - ranges[index].start))
+      : std::string_view{};
+    const table_alignment alignment = index < alignments.size() ? alignments[index] : table_alignment::none;
+    out.append(header ? "<th" : "<td");
+    out.append(table_alignment_attribute(alignment));
+    out.push_back('>');
+    if (has_cell) {
+      render_inline_into(cell, request, tables, out);
+    }
+    out.append(header ? "</th>" : "</td>");
+  }
+
+  out.append("</tr>");
+}
+
 std::size_t find_next_table_body_row(
   const std::vector<std::string_view>& lines,
   std::size_t cursor
@@ -1774,9 +1838,11 @@ std::size_t find_next_table_body_row(
     }
   }
   const auto row = trim(lines[cursor]);
+  if (row.find('|') == std::string_view::npos) {
+    return std::string_view::npos;
+  }
   std::vector<table_alignment> ignored;
-  return row.find('|') == std::string_view::npos || parse_table_separator_row(row, ignored)
-    ? std::string_view::npos : cursor;
+  return parse_table_separator_row(row, ignored) ? std::string_view::npos : cursor;
 }
 
 std::string render_table_block(
@@ -1802,8 +1868,8 @@ std::string render_table_block(
     return {};
   }
 
-  const std::vector<std::string> header_cells = split_table_cells(header_row);
-  if (header_cells.empty()) {
+  const auto header_ranges = table_cell_source_ranges(header_row);
+  if (header_ranges.empty()) {
     return {};
   }
 
@@ -1812,7 +1878,7 @@ std::string render_table_block(
   const std::string_view header_anchor =
     line_end_anchors && index < line_end_anchors->size() ? (*line_end_anchors)[index] : std::string_view{};
   html.append("<table><thead>");
-  append_table_row(html, header_cells, true, alignments, request, tables, header_anchor);
+  append_table_row_views(html, header_row, true, alignments, request, tables, header_anchor);
   html.append("</thead><tbody>");
 
   std::size_t cursor = separator_index + 1;
@@ -1826,7 +1892,7 @@ std::string render_table_block(
 
     const std::string_view row_anchor =
       line_end_anchors && cursor < line_end_anchors->size() ? (*line_end_anchors)[cursor] : std::string_view{};
-    append_table_row(html, split_table_cells(row), false, alignments, request, tables, row_anchor);
+    append_table_row_views(html, row, false, alignments, request, tables, row_anchor);
     ++cursor;
   }
 
@@ -3194,11 +3260,44 @@ void scan_inline_syntax(
     return lut;
   }();
 
+#ifdef __wasm_simd128__
+  // Zero-false-positive nibble classifier for kScanSpecialLut ('!', '<', '[', '\\', '`')
+  const v128_t kScanMask0F = wasm_i8x16_const_splat(0x0F);
+  const v128_t kScanZero = wasm_i8x16_const_splat(0);
+  const v128_t kScanHiLut = wasm_i8x16_const(
+    0x00, 0x00, 0x01, 0x02, 0x00, 0x04, 0x08, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
+  const v128_t kScanLoLut = wasm_i8x16_const(
+    0x08, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x04, 0x06, 0x00, 0x00, 0x00);
+#endif
+
   std::size_t index = 0;
   while (index < len) {
+#ifdef __wasm_simd128__
+    while (index + 16 <= len) {
+      const v128_t v = wasm_v128_load(data + index);
+      const v128_t hit = wasm_v128_and(
+        wasm_i8x16_swizzle(kScanLoLut, wasm_v128_and(v, kScanMask0F)),
+        wasm_i8x16_swizzle(kScanHiLut, wasm_u8x16_shr(v, 4)));
+      if (wasm_v128_any_true(hit)) {
+        const std::uint32_t m =
+          static_cast<std::uint32_t>(~wasm_i8x16_bitmask(wasm_i8x16_eq(hit, kScanZero))) & 0xFFFFu;
+        index += static_cast<std::size_t>(__builtin_ctz(m));
+        break;
+      }
+      index += 16;
+    }
+    if (index < len && !kScanSpecialLut[static_cast<unsigned char>(data[index])]) {
+      while (index < len && !kScanSpecialLut[static_cast<unsigned char>(data[index])]) {
+        ++index;
+      }
+    }
+#else
     while (index < len && !kScanSpecialLut[static_cast<unsigned char>(data[index])]) {
       ++index;
     }
+#endif
     if (index >= len) {
       break;
     }
@@ -3478,6 +3577,7 @@ std::vector<syntax_node> collect_syntax_blocks_impl(
   }
 
   std::vector<syntax_node> nodes;
+  nodes.reserve(raw_lines.size() / 2 + 16);
   std::vector<SourceLine> lines;
   lines.reserve(raw_lines.size());
   for (const auto& line : raw_lines) {
@@ -4131,9 +4231,31 @@ void scan_features_and_lines(
   bool has_star_or_under = false;
   bool has_footnote = false;
 
+#ifdef __wasm_simd128__
+  // Zero-false-positive nibble classifier for kFeatureTriggerLut (14 bytes across 6 high nibbles)
+  const v128_t kFeatMask0F = wasm_i8x16_const_splat(0x0F);
+  const v128_t kFeatZero = wasm_i8x16_const_splat(0);
+  const v128_t kFeatHiLut = wasm_i8x16_const(
+    0x01, 0x00, 0x02, 0x04, 0x00, 0x08, 0x10, 0x20,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
+  const v128_t kFeatLoLut = wasm_i8x16_const(
+    0x10, 0x02, 0x00, 0x02, 0x02, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x07, 0x08, 0x28, 0x0A, 0x20, 0x08);
+#endif
+
   for (std::size_t i = 0; i < len; ++i) {
 #ifdef __wasm_simd128__
-    while (i + 16 <= len && wasm_i8x16_bitmask(wasm_v128_load(data + i)) == 0xFFFF) {
+    while (i + 16 <= len) {
+      const v128_t v = wasm_v128_load(data + i);
+      const v128_t hit = wasm_v128_and(
+        wasm_i8x16_swizzle(kFeatLoLut, wasm_v128_and(v, kFeatMask0F)),
+        wasm_i8x16_swizzle(kFeatHiLut, wasm_u8x16_shr(v, 4)));
+      if (wasm_v128_any_true(hit)) {
+        const std::uint32_t m =
+          static_cast<std::uint32_t>(~wasm_i8x16_bitmask(wasm_i8x16_eq(hit, kFeatZero))) & 0xFFFFu;
+        i += static_cast<std::size_t>(__builtin_ctz(m));
+        break;
+      }
       i += 16;
     }
     if (i >= len) {

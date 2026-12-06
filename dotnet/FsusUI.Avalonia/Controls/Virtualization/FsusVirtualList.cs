@@ -72,8 +72,10 @@ public class FsusVirtualList : ContentControl
   private readonly List<FsusVirtualListItem> loadedItems = [];
   private readonly Dictionary<int, FsusVirtualListItem> loadedItemsByIndex = [];
   private readonly Dictionary<int, FsusVirtualListItemContainer> realizedContainers = [];
+  private readonly Dictionary<int, FsusRealizedVirtualItem> realizedItemsByIndex = [];
   private readonly List<KeyValuePair<int, FsusVirtualListItemContainer>> staleContainersScratch = [];
   private readonly List<int> missingIndicesScratch = [];
+  private readonly HashSet<int> missingIndicesSetScratch = [];
   private readonly HashSet<int> retainedIndicesScratch = [];
   private readonly Dictionary<int, string> retainedItemKeys = [];
   private readonly Queue<FsusVirtualListItemContainer> containerPool = [];
@@ -82,6 +84,13 @@ public class FsusVirtualList : ContentControl
   private readonly ScrollViewer scrollViewer = new();
   private CancellationTokenSource? loadCancellation;
   private int loadVersion;
+  private int layoutVersion;
+  private int lastBoundLayoutVersion = -1;
+  private int lastStartIndex = -1;
+  private int lastEndIndex = -1;
+  private FsusVirtualSizeMode lastBoundSizeMode = FsusVirtualSizeMode.Fixed;
+  private double lastBoundFixedItemSize = double.NaN;
+  private IDataTemplate? lastBoundTemplate;
   private int nextContainerId;
   private int previousItemCount;
   private double scrollOffset;
@@ -89,6 +98,10 @@ public class FsusVirtualList : ContentControl
   private string? lastAutomationName;
   private string? lastAutomationStatus;
   private string? lastStateName;
+  private bool lastVirtualized;
+  private bool lastVariableSize;
+  private bool stateClassesInitialized;
+  private bool controlTypeInitialized;
   private bool isApplyingScroll;
   private Func<int, string>? previousItemKeyProvider;
   private Func<int, object?>? previousItemProvider;
@@ -111,7 +124,7 @@ public class FsusVirtualList : ContentControl
       {
         ViewportSize = scrollViewer.Viewport.Height;
       }
-      RefreshWindow(updateScrollViewer: false, reconcileIdentities: false);
+      RefreshWindow(updateScrollViewer: false, reconcileIdentities: false, isPureScroll: true);
     };
     Content = scrollViewer;
     SyncState();
@@ -175,6 +188,7 @@ public class FsusVirtualList : ContentControl
   public IReadOnlyList<FsusVirtualListItem> LoadedItems => loadedItems;
   public IReadOnlyCollection<FsusVirtualListItemContainer> RealizedContainers => realizedContainers.Values;
   internal Action<FsusVirtualListItemContainer, int>? ContainerPrepared { get; set; }
+  internal Func<int, object?, object?>? RecyclingItemProvider { get; set; }
   public string DisplayText =>
     State switch
     {
@@ -184,12 +198,19 @@ public class FsusVirtualList : ContentControl
       _ => string.Empty,
     };
 
-  public void RefreshWindow() => RefreshWindow(updateScrollViewer: true);
+  public void RefreshWindow() => RefreshWindow(updateScrollViewer: true, isPureScroll: false);
 
-  private void RefreshWindow(bool updateScrollViewer, int? restoreFocusIndex = null, bool reconcileIdentities = true)
+  private void RefreshWindow(
+    bool updateScrollViewer,
+    int? restoreFocusIndex = null,
+    bool reconcileIdentities = true,
+    bool isPureScroll = false)
   {
-    if (reconcileIdentities && ReconcileItemIdentities(out var reconciledFocusIndex))
+    int? reconciledFocusIndex = null;
+    var reconciled = reconcileIdentities && ReconcileItemIdentities(out reconciledFocusIndex);
+    if (reconciled)
     {
+      layoutVersion++;
       restoreFocusIndex = reconciledFocusIndex ?? restoreFocusIndex;
       updateScrollViewer = true;
     }
@@ -215,7 +236,10 @@ public class FsusVirtualList : ContentControl
       }
       RecycleAllContainers();
       realizedItems.Clear();
-      itemHost.Height = 0;
+      realizedItemsByIndex.Clear();
+      lastStartIndex = -1;
+      lastEndIndex = -1;
+      if (itemHost.Height != 0) itemHost.Height = 0;
       AnchorKey = string.Empty;
       ApplyScrollOffset();
       RememberItemKeys();
@@ -229,6 +253,41 @@ public class FsusVirtualList : ContentControl
     var startIndex = Math.Clamp(anchorIndex - Overscan, 0, Math.Max(0, ItemCount - visibleCount));
     var endIndex = Math.Min(ItemCount, startIndex + visibleCount);
 
+    var canReuseBoundContainers =
+      isPureScroll &&
+      !reconciled &&
+      lastBoundLayoutVersion == layoutVersion &&
+      lastStartIndex >= 0 &&
+      previousItemCount == ItemCount &&
+      lastBoundSizeMode == SizeMode &&
+      lastBoundFixedItemSize == FixedItemSize &&
+      ReferenceEquals(previousItemKeyProvider, ItemKeyProvider) &&
+      ReferenceEquals(previousItemProvider, ItemProvider) &&
+      ReferenceEquals(previousSourceProvider, SourceProvider) &&
+      ReferenceEquals(lastBoundTemplate, ItemTemplate);
+
+    if (canReuseBoundContainers &&
+      startIndex == lastStartIndex &&
+      endIndex == lastEndIndex &&
+      realizedContainers.Count == endIndex - startIndex &&
+      realizedItems.Count == endIndex - startIndex)
+    {
+      var fastTotalSize = ResolveTotalSize();
+      if (itemHost.Height != fastTotalSize) itemHost.Height = fastTotalSize;
+      var fastMinWidth = Math.Max(1d, Bounds.Width);
+      if (itemHost.MinWidth != fastMinWidth) itemHost.MinWidth = fastMinWidth;
+      if (restoreFocusIndex is int fastFocused && realizedContainers.TryGetValue(fastFocused, out var fastFocusedContainer))
+      {
+        fastFocusedContainer.Focus();
+      }
+      if (updateScrollViewer)
+      {
+        ApplyScrollOffset();
+      }
+      SyncState();
+      return;
+    }
+
     staleContainersScratch.Clear();
     foreach (var pair in realizedContainers)
     {
@@ -238,11 +297,13 @@ public class FsusVirtualList : ContentControl
       }
     }
     missingIndicesScratch.Clear();
+    missingIndicesSetScratch.Clear();
     for (var index = startIndex; index < endIndex; index++)
     {
       if (!realizedContainers.ContainsKey(index))
       {
         missingIndicesScratch.Add(index);
+        missingIndicesSetScratch.Add(index);
       }
     }
 
@@ -251,6 +312,7 @@ public class FsusVirtualList : ContentControl
     {
       var stale = staleContainersScratch[position];
       realizedContainers.Remove(stale.Key);
+      realizedItemsByIndex.Remove(stale.Key);
       realizedContainers[missingIndicesScratch[position]] = stale.Value;
       RecycledContainerCount++;
     }
@@ -258,6 +320,7 @@ public class FsusVirtualList : ContentControl
     {
       var stale = staleContainersScratch[position];
       realizedContainers.Remove(stale.Key);
+      realizedItemsByIndex.Remove(stale.Key);
       itemHost.Children.Remove(stale.Value);
       RecycleContainer(stale.Value);
     }
@@ -269,28 +332,54 @@ public class FsusVirtualList : ContentControl
     }
 
     realizedItems.Clear();
+    if (!canReuseBoundContainers)
+    {
+      realizedItemsByIndex.Clear();
+    }
     var runningOffset = startIndex < endIndex ? ResolveOffset(startIndex) : 0d;
     for (var index = startIndex; index < endIndex; index++)
     {
-      var item = ResolveItem(index);
       var size = GetResolvedSize(index);
       var offset = runningOffset;
       runningOffset += size;
       var container = realizedContainers[index];
+      if (canReuseBoundContainers &&
+        !missingIndicesSetScratch.Contains(index) &&
+        realizedItemsByIndex.TryGetValue(index, out var existingRealized) &&
+        existingRealized.ContainerId == container.ContainerId &&
+        existingRealized.Offset == offset &&
+        existingRealized.Size == size)
+      {
+        realizedItems.Add(existingRealized);
+        continue;
+      }
+
+      var item = ResolveItem(index, container.Content);
       container.Bind(item, ItemTemplate, size);
       ContainerPrepared?.Invoke(container, index);
-      Canvas.SetTop(container, offset);
-      Canvas.SetLeft(container, 0d);
-      realizedItems.Add(new FsusRealizedVirtualItem(
+      if (Canvas.GetTop(container) != offset) Canvas.SetTop(container, offset);
+      if (Canvas.GetLeft(container) != 0d) Canvas.SetLeft(container, 0d);
+      var realized = new FsusRealizedVirtualItem(
         index,
         item.Key,
         offset,
         size,
-        container.ContainerId));
+        container.ContainerId);
+      realizedItems.Add(realized);
+      realizedItemsByIndex[index] = realized;
     }
 
-    itemHost.Height = ResolveTotalSize();
-    itemHost.MinWidth = Math.Max(1d, Bounds.Width);
+    lastStartIndex = startIndex;
+    lastEndIndex = endIndex;
+    lastBoundLayoutVersion = layoutVersion;
+    lastBoundSizeMode = SizeMode;
+    lastBoundFixedItemSize = FixedItemSize;
+    lastBoundTemplate = ItemTemplate;
+
+    var totalSize = ResolveTotalSize();
+    if (itemHost.Height != totalSize) itemHost.Height = totalSize;
+    var minWidth = Math.Max(1d, Bounds.Width);
+    if (itemHost.MinWidth != minWidth) itemHost.MinWidth = minWidth;
     if (!reconcileIdentities &&
       ItemKeyProvider is not null &&
       previousItemCount == ItemCount &&
@@ -471,7 +560,7 @@ public class FsusVirtualList : ContentControl
   {
     FocusedIndex = Math.Clamp(index, 0, Math.Max(0, ItemCount - 1));
     ScrollOffset = ResolveOffset(FocusedIndex);
-    RefreshWindow();
+    RefreshWindow(updateScrollViewer: true, reconcileIdentities: true, isPureScroll: true);
     if (realizedContainers.TryGetValue(FocusedIndex, out var container))
     {
       container.Focus();
@@ -481,7 +570,7 @@ public class FsusVirtualList : ContentControl
   public void ScrollToOffset(double offset)
   {
     ScrollOffset = Math.Min(Math.Max(0d, offset), Math.Max(0d, ResolveTotalSize() - ViewportSize));
-    RefreshWindow();
+    RefreshWindow(updateScrollViewer: true, reconcileIdentities: true, isPureScroll: true);
   }
 
   protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -510,6 +599,7 @@ public class FsusVirtualList : ContentControl
       measurementOrder.Enqueue(index);
     }
     measurementCache[index] = nextSize;
+    layoutVersion++;
     variableSizeIndex.Update(index, previousSize, nextSize);
     TrimMeasurementCache();
     if (ItemKeyProvider is not null && index < ItemCount && measurementCache.ContainsKey(index))
@@ -591,6 +681,7 @@ public class FsusVirtualList : ContentControl
     }
 
     ItemCount += insertedCount;
+    layoutVersion++;
     variableSizeIndex.Ensure(ItemCount, FixedItemSize, measurementCache);
     if (hadItems && index <= anchor.Index)
     {
@@ -669,6 +760,7 @@ public class FsusVirtualList : ContentControl
           loadedItemsByIndex[item.Index] = item;
         }
         State = FsusVirtualListState.Ready;
+        layoutVersion++;
         RefreshWindow();
       });
       return !cancellation.IsCancellationRequested && version == loadVersion;
@@ -762,10 +854,15 @@ public class FsusVirtualList : ContentControl
   private string ResolveKey(int index) =>
     ItemKeyProvider?.Invoke(index) ?? index.ToString(CultureInfo.InvariantCulture);
 
-  private FsusVirtualListItem ResolveItem(int index) =>
+  private FsusVirtualListItem ResolveItem(int index, object? existingContent) =>
     loadedItemsByIndex.TryGetValue(index, out var loaded)
       ? loaded
-      : new FsusVirtualListItem(index, ResolveKey(index), ItemProvider?.Invoke(index) ?? $"Item {index + 1}");
+      : new FsusVirtualListItem(
+          index,
+          ResolveKey(index),
+          RecyclingItemProvider is not null
+            ? RecyclingItemProvider(index, existingContent)
+            : ItemProvider?.Invoke(index) ?? $"Item {index + 1}");
 
   private FsusVirtualListItemContainer AcquireContainer()
   {
@@ -897,8 +994,19 @@ public class FsusVirtualList : ContentControl
       lastStateName = stateName;
     }
 
-    FsusComponentClasses.Ensure(this, "fsus-virtualized", IsVirtualized);
-    FsusComponentClasses.Ensure(this, "fsus-variable-size", SizeMode == FsusVirtualSizeMode.Variable);
+    var isVirtualized = IsVirtualized;
+    if (!stateClassesInitialized || lastVirtualized != isVirtualized)
+    {
+      lastVirtualized = isVirtualized;
+      FsusComponentClasses.Ensure(this, "fsus-virtualized", isVirtualized);
+    }
+    var isVariableSize = SizeMode == FsusVirtualSizeMode.Variable;
+    if (!stateClassesInitialized || lastVariableSize != isVariableSize)
+    {
+      lastVariableSize = isVariableSize;
+      FsusComponentClasses.Ensure(this, "fsus-variable-size", isVariableSize);
+    }
+    stateClassesInitialized = true;
     var automationName = FsusComponentClasses.ResolveName(AccessibleName, ItemCount);
     if (!string.Equals(lastAutomationName, automationName, StringComparison.Ordinal))
     {
@@ -906,8 +1014,9 @@ public class FsusVirtualList : ContentControl
       lastAutomationName = automationName;
       AutomationUpdateCount++;
     }
-    if (AutomationProperties.GetControlTypeOverride(this) != AutomationControlType.List)
+    if (!controlTypeInitialized || AutomationProperties.GetControlTypeOverride(this) != AutomationControlType.List)
     {
+      controlTypeInitialized = true;
       AutomationProperties.SetControlTypeOverride(this, AutomationControlType.List);
       AutomationUpdateCount++;
     }

@@ -7,12 +7,19 @@ import {
   render,
   type App,
   type AppContext,
+  type Component,
   type InjectionKey,
   type PropType,
   type VNode,
 } from 'vue'
 import type { FsusTone } from '@fsusui/core'
-import { FsusIcon, type FsusIconName } from '@fsusui/icons'
+import {
+  FsusIconCircleCheckFilled,
+  FsusIconCircleCloseFilled,
+  FsusIconClose,
+  FsusIconInfoFilled,
+  FsusIconWarningFilled,
+} from '@fsusui/icons'
 
 export interface FsusMessageOptions {
   message: string | VNode
@@ -55,12 +62,12 @@ interface MessageRecord {
 
 export const FSUS_MESSAGE_KEY: InjectionKey<FsusMessageService> = Symbol('fsus-message')
 
-const toneIcon: Record<FsusTone, FsusIconName> = {
-  neutral: 'info-filled',
-  info: 'info-filled',
-  success: 'circle-check-filled',
-  warning: 'warning-filled',
-  danger: 'circle-close-filled',
+const toneIcon: Record<FsusTone, Component> = {
+  neutral: FsusIconInfoFilled,
+  info: FsusIconInfoFilled,
+  success: FsusIconCircleCheckFilled,
+  warning: FsusIconWarningFilled,
+  danger: FsusIconCircleCloseFilled,
 }
 
 const hasDomHost = (): boolean =>
@@ -88,7 +95,7 @@ const MessageContainer = defineComponent({
             'div',
             { key: item.id, class: 'fsus-message', role: 'status', 'data-tone': item.tone },
             [
-              h(FsusIcon, { name: toneIcon[item.tone], class: 'fsus-message__icon' }),
+              h(toneIcon[item.tone], { class: 'fsus-message__icon' }),
               h('span', { class: 'fsus-message__content' }, [item.message]),
               item.closable
                 ? h(
@@ -99,7 +106,7 @@ const MessageContainer = defineComponent({
                       'aria-label': 'Close',
                       onClick: () => props.onRemove(item.id),
                     },
-                    [h(FsusIcon, { name: 'close', size: 12 })],
+                    [h(FsusIconClose, { size: 12 })],
                   )
                 : null,
             ],
@@ -245,7 +252,14 @@ export const createFsusMessageService = (
   })
 }
 
-const globalMessageService = createFsusMessageService()
+let globalMessageService: FsusMessageServiceController | null = null
+
+const getGlobalMessageService = (): FsusMessageServiceController => {
+  if (!globalMessageService) {
+    globalMessageService = createFsusMessageService()
+  }
+  return globalMessageService
+}
 
 const resolveCurrentAppMessageService = (): FsusMessageService | null => {
   if (!hasInjectionContext()) return null
@@ -282,10 +296,10 @@ export const installFsusMessage = (app: App): FsusMessageServiceController => {
  * to its owner when invoked asynchronously.
  */
 export const useFsusMessage = (): FsusMessageService =>
-  resolveCurrentAppMessageService() ?? globalMessageService
+  resolveCurrentAppMessageService() ?? getGlobalMessageService()
 
 const showContextualMessage = (options: string | FsusMessageOptions): FsusMessageHandle =>
-  (resolveCurrentAppMessageService() ?? globalMessageService)(options)
+  (resolveCurrentAppMessageService() ?? getGlobalMessageService())(options)
 
 const createContextualToneMethod =
   (tone: FsusTone) =>
@@ -303,10 +317,15 @@ const createContextualToneMethod =
  * - `FsusMessage.closeAll()` always operates strictly on the global convenience
  *   scope; use `useFsusMessage().closeAll()` to clear a specific app's messages.
  */
-export const FsusMessage: FsusMessageService = Object.assign(showContextualMessage, {
-  info: createContextualToneMethod('info'),
-  success: createContextualToneMethod('success'),
-  warning: createContextualToneMethod('warning'),
-  danger: createContextualToneMethod('danger'),
-  closeAll: () => globalMessageService.closeAll(),
-})
+export const FsusMessage: FsusMessageService = /*#__PURE__*/ Object.assign(
+  showContextualMessage,
+  {
+    info: /*#__PURE__*/ createContextualToneMethod('info'),
+    success: /*#__PURE__*/ createContextualToneMethod('success'),
+    warning: /*#__PURE__*/ createContextualToneMethod('warning'),
+    danger: /*#__PURE__*/ createContextualToneMethod('danger'),
+    closeAll: () => {
+      globalMessageService?.closeAll()
+    },
+  },
+)

@@ -1,6 +1,7 @@
 import { computed, nextTick, ref, watch, type ComputedRef, type Ref } from 'vue'
 import type { MarkdownEditorFrameScheduler } from '../../../internal/bridge'
 import type {
+  MarkdownAnchorMap,
   MarkdownDocumentIdentity,
   MarkdownStableProjection,
 } from '@fsusui/wasm/markdown-runtime'
@@ -31,6 +32,7 @@ import {
 export interface UseEditorLiveViewportOptions {
   readonly currentMode: Ref<MarkdownEditorMode>
   readonly documentIdentity: MarkdownDocumentIdentity
+  readonly editorAnchorMap?: ComputedRef<MarkdownAnchorMap | undefined>
   readonly editorProjection: ComputedRef<MarkdownStableProjection | undefined>
   readonly editorValue: Ref<string>
   readonly focusLayerRef: Ref<HTMLElement | null>
@@ -73,6 +75,7 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
   const {
     currentMode,
     documentIdentity,
+    editorAnchorMap,
     editorProjection,
     editorValue,
     focusLayerRef,
@@ -100,6 +103,7 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
   const liveWindow = ref<MarkdownLiveVirtualWindow | null>(null)
   const liveLayout = ref<MarkdownLiveLayoutPlan>(
     resolveMarkdownLiveLayoutStability({
+      anchorMap: editorAnchorMap?.value,
       documentIdentity,
       projection: editorProjection.value,
       revision: getRevision(),
@@ -135,6 +139,8 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
     | OffscreenCanvasRenderingContext2D
     | null
     | undefined
+  let typewriterMeasureFont = ''
+  const typewriterWidthCache = new Map<string, number>()
   let viewportHeightNext: number | null = null
   let viewportTrigger: MarkdownLiveLayoutTrigger | null = null
   let typewriterResizeObserver: ResizeObserver | null = null
@@ -247,6 +253,7 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
     } = {},
   ) => {
     const plan = resolveMarkdownLiveLayoutStability({
+      anchorMap: editorAnchorMap?.value,
       composing: isComposing.value,
       documentIdentity,
       gesture: extras.gesture ?? layoutGesture.value,
@@ -314,17 +321,31 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
       typewriterTextContext = new OffscreenCanvas(1, 1).getContext('2d')
     }
     if (!typewriterTextContext) return undefined
-    typewriterTextContext.font = style.font
+    const font = style.font
+    if (typewriterMeasureFont !== font) {
+      typewriterMeasureFont = font
+      typewriterWidthCache.clear()
+    }
+    typewriterTextContext.font = font
     const inlineSize =
       textarea.clientWidth -
       parseCssLength(style, 'padding-inline-start') -
       parseCssLength(style, 'padding-inline-end')
+    const measureTextWidth = (text: string) => {
+      const cached = typewriterWidthCache.get(text)
+      if (cached !== undefined) return cached
+      const width = typewriterTextContext?.measureText(text).width ?? 0
+      if (typewriterWidthCache.size >= 2048) {
+        typewriterWidthCache.clear()
+      }
+      typewriterWidthCache.set(text, width)
+      return width
+    }
     return calculateMarkdownSourceAnchorY({
       caretSourceOffset: getSelection().end,
       inlineSize,
       lineHeight,
-      measureTextWidth: (text) =>
-        typewriterTextContext?.measureText(text).width ?? 0,
+      measureTextWidth,
       paddingBlockStart: parseCssLength(style, 'padding-block-start'),
       source: getSource(),
     })

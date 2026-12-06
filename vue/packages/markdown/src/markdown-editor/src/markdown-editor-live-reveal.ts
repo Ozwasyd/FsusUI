@@ -615,6 +615,15 @@ const collectCandidates = (
 ): MarkerCandidate[] => {
   const candidates: MarkerCandidate[] = []
   const nodes = projection.nodes
+  if (activeNodeIds !== null && activeNodeIds.size * 2 < nodes.length) {
+    for (const id of activeNodeIds) {
+      const resolved = projection.resolve(id)
+      if (resolved.status === 'current' && resolved.node) {
+        collectNodeCandidates(source, resolved.node, candidates)
+      }
+    }
+    return candidates
+  }
   for (let i = 0; i < nodes.length; i += 1) {
     const node = nodes[i]!
     if (activeNodeIds && !activeNodeIds.has(node.id)) {

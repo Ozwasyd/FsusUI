@@ -10,7 +10,16 @@ import {
   type PropType,
 } from 'vue'
 import { useEscapeKeydown, useFsusLocale, useFsusZIndex } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import {
+  FsusIconArrowLeft,
+  FsusIconArrowRight,
+  FsusIconClose,
+  FsusIconRefreshLeft,
+  FsusIconRefreshRight,
+  FsusIconScaleOriginal,
+  FsusIconZoomIn,
+  FsusIconZoomOut,
+} from '@fsusui/icons'
 
 export const FsusImageViewer = defineComponent({
   name: 'FsusImageViewer',
@@ -51,17 +60,17 @@ export const FsusImageViewer = defineComponent({
             }),
           ]),
           h('div', { class: 'fsus-image-viewer__toolbar' }, [
-            h('button', { type: 'button', 'aria-label': t('image.zoomOut'), onClick: () => (scale.value = Math.max(0.25, scale.value - 0.25)) }, [h(FsusIcon, { name: 'zoom-out' })]),
-            h('button', { type: 'button', 'aria-label': t('image.zoomIn'), onClick: () => (scale.value = Math.min(4, scale.value + 0.25)) }, [h(FsusIcon, { name: 'zoom-in' })]),
-            h('button', { type: 'button', 'aria-label': t('image.rotateLeft'), onClick: () => (rotate.value -= 90) }, [h(FsusIcon, { name: 'refresh-left' })]),
-            h('button', { type: 'button', 'aria-label': t('image.rotateRight'), onClick: () => (rotate.value += 90) }, [h(FsusIcon, { name: 'refresh-right' })]),
-            h('button', { type: 'button', 'aria-label': t('image.resetScale'), onClick: () => { scale.value = 1; rotate.value = 0 } }, [h(FsusIcon, { name: 'scale-to-original' })]),
-            h('button', { type: 'button', 'aria-label': t('common.close'), onClick: () => emit('close') }, [h(FsusIcon, { name: 'close' })]),
+            h('button', { type: 'button', 'aria-label': t('image.zoomOut'), onClick: () => (scale.value = Math.max(0.25, scale.value - 0.25)) }, [h(FsusIconZoomOut)]),
+            h('button', { type: 'button', 'aria-label': t('image.zoomIn'), onClick: () => (scale.value = Math.min(4, scale.value + 0.25)) }, [h(FsusIconZoomIn)]),
+            h('button', { type: 'button', 'aria-label': t('image.rotateLeft'), onClick: () => (rotate.value -= 90) }, [h(FsusIconRefreshLeft)]),
+            h('button', { type: 'button', 'aria-label': t('image.rotateRight'), onClick: () => (rotate.value += 90) }, [h(FsusIconRefreshRight)]),
+            h('button', { type: 'button', 'aria-label': t('image.resetScale'), onClick: () => { scale.value = 1; rotate.value = 0 } }, [h(FsusIconScaleOriginal)]),
+            h('button', { type: 'button', 'aria-label': t('common.close'), onClick: () => emit('close') }, [h(FsusIconClose)]),
           ]),
           props.urlList.length > 1
             ? [
-                h('button', { type: 'button', class: 'fsus-image-viewer__nav', 'data-dir': 'prev', 'aria-label': 'Previous image', onClick: () => step(-1) }, [h(FsusIcon, { name: 'arrow-left' })]),
-                h('button', { type: 'button', class: 'fsus-image-viewer__nav', 'data-dir': 'next', 'aria-label': 'Next image', onClick: () => step(1) }, [h(FsusIcon, { name: 'arrow-right' })]),
+                h('button', { type: 'button', class: 'fsus-image-viewer__nav', 'data-dir': 'prev', 'aria-label': 'Previous image', onClick: () => step(-1) }, [h(FsusIconArrowLeft)]),
+                h('button', { type: 'button', class: 'fsus-image-viewer__nav', 'data-dir': 'next', 'aria-label': 'Next image', onClick: () => step(1) }, [h(FsusIconArrowRight)]),
               ]
             : null,
         ]),

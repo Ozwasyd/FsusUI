@@ -90,12 +90,13 @@ const resolveDelay = (
   preset: MotionPresetDefinition,
   bundle: { stagger: string },
   options: MotionRunOptions,
+  resolvedBudget?: ReturnType<typeof resolveMotionBudget>,
 ) => {
   const directDelay = toTimeValue(options.delay, preset.delay || '0ms')
   const stagger = preset.stagger ?? bundle.stagger
   if (!stagger || options.index === undefined) return directDelay
 
-  const budget = resolveMotionBudget(options.budget)
+  const budget = resolvedBudget ?? resolveMotionBudget(options.budget)
   const index = clampStaggerIndex(options.index ?? 0, budget)
   if (index <= 0) return directDelay
 
@@ -178,8 +179,8 @@ const resolveMotionSurface = (
   explicit ??
   (el.closest(readingSurfaceSelector) ? 'reading-surface' : undefined)
 
-const readingSurfaceGuarded = new WeakSet<HTMLElement>()
-const readingSurfaceTokenEntries = Object.entries(readingSurfaceMotionTokens)
+const readingSurfaceGuarded = /*#__PURE__*/ new WeakSet<HTMLElement>()
+const readingSurfaceTokenEntries = /*#__PURE__*/ Object.entries(readingSurfaceMotionTokens)
 
 const applyReadingSurfaceGuard = (el: HTMLElement) => {
   if (readingSurfaceGuarded.has(el)) return
@@ -397,7 +398,7 @@ export const runMotion = (
 
   const bundle = getMotionPresetBundle(preset.name)
   const durationStr = toTimeValue(options.duration, bundle.duration)
-  const delayStr = resolveDelay(preset, bundle, options)
+  const delayStr = resolveDelay(preset, bundle, options, budget!)
   const easing = options.easing || bundle.easing
   const durationMs = numericTimeValue(durationStr) ?? 260
   const delayMs = numericTimeValue(delayStr) ?? 0

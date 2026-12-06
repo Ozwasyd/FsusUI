@@ -99,10 +99,31 @@ export interface MarkdownTableCellIdentity {
   readonly status: 'current' | 'deleted' | 'invalid'
 }
 
-const editableTableRows = (node: MarkdownStableSyntaxNode) =>
-  node.table?.rows.filter(
-    (_, index) => index !== node.table!.separatorRow,
-  ) ?? []
+const editableTableRowsCache = new WeakMap<
+  MarkdownStableSyntaxNode,
+  readonly MarkdownEditorTableSyntaxRow[]
+>()
+
+const EMPTY_TABLE_ROWS: readonly MarkdownEditorTableSyntaxRow[] = Object.freeze([])
+
+const editableTableRows = (
+  node: MarkdownStableSyntaxNode,
+): readonly MarkdownEditorTableSyntaxRow[] => {
+  const table = node.table
+  if (!table) return EMPTY_TABLE_ROWS
+  let cached = editableTableRowsCache.get(node)
+  if (!cached) {
+    const rawRows = table.rows
+    const sep = table.separatorRow
+    const out: MarkdownEditorTableSyntaxRow[] = []
+    for (let i = 0; i < rawRows.length; i += 1) {
+      if (i !== sep) out.push(rawRows[i]!)
+    }
+    cached = out
+    editableTableRowsCache.set(node, cached)
+  }
+  return cached
+}
 
 const semanticHash = (value: string) => {
   let hash = 0x811c9dc5
@@ -113,31 +134,76 @@ const semanticHash = (value: string) => {
   return (hash >>> 0).toString(36)
 }
 
+const slicesEqual = (
+  source: string,
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number,
+): boolean => {
+  const len = aEnd - aStart
+  if (len !== bEnd - bStart) return false
+  for (let i = 0; i < len; i += 1) {
+    if (source.charCodeAt(aStart + i) !== source.charCodeAt(bStart + i)) {
+      return false
+    }
+  }
+  return true
+}
+
 const createCellId = (
   source: string,
   table: MarkdownStableSyntaxNode,
   row: MarkdownEditorTableSyntaxRow,
   column: number,
 ) => {
-  const rowText = row.rawCellRanges
-    .map((range) => source.slice(range.start, range.end))
-    .join('\u001f')
-  const matchingRows = editableTableRows(table).filter(
-    (candidate) =>
-      candidate.rawRange.end <= row.rawRange.start &&
-      candidate.rawCellRanges
-        .map((range) => source.slice(range.start, range.end))
-        .join('\u001f') === rowText,
-  ).length
-  const cellText = source.slice(
-    row.rawCellRanges[column]!.start,
-    row.rawCellRanges[column]!.end,
-  )
-  const matchingCells = row.rawCellRanges
-    .slice(0, column)
-    .filter((range) => source.slice(range.start, range.end) === cellText).length
+  const rowRanges = row.rawCellRanges
+  const colCount = rowRanges.length
+  const editable = editableTableRows(table)
+  let matchingRows = 0
+  for (let r = 0; r < editable.length; r += 1) {
+    const candidate = editable[r]!
+    if (candidate.rawRange.end > row.rawRange.start) continue
+    const candRanges = candidate.rawCellRanges
+    if (candRanges.length !== colCount) continue
+    let sameRow = true
+    for (let c = 0; c < colCount; c += 1) {
+      const a = candRanges[c]!
+      const b = rowRanges[c]!
+      if (!slicesEqual(source, a.start, a.end, b.start, b.end)) {
+        sameRow = false
+        break
+      }
+    }
+    if (sameRow) matchingRows += 1
+  }
+
+  const targetRange = rowRanges[column]!
+  let matchingCells = 0
+  for (let c = 0; c < column; c += 1) {
+    const prevRange = rowRanges[c]!
+    if (
+      slicesEqual(
+        source,
+        prevRange.start,
+        prevRange.end,
+        targetRange.start,
+        targetRange.end,
+      )
+    ) {
+      matchingCells += 1
+    }
+  }
+
+  const cellTexts = new Array<string>(colCount)
+  for (let c = 0; c < colCount; c += 1) {
+    const range = rowRanges[c]!
+    cellTexts[c] = source.slice(range.start, range.end)
+  }
+  const rowText = cellTexts.join('\u001f')
+  const cellText = cellTexts[column]!
   return `${table.id}:cell:${semanticHash(
-    [rowText, matchingRows, cellText, matchingCells].join('\u001e'),
+    `${rowText}\u001e${matchingRows}\u001e${cellText}\u001e${matchingCells}`,
   )}`
 }
 

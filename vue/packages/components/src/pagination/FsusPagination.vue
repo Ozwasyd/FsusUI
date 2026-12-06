@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { clamp, useFsusLocale } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import { FsusIconArrowLeft, FsusIconArrowRight } from '@fsusui/icons'
 
 defineOptions({ name: 'FsusPagination' })
 
@@ -133,7 +133,7 @@ const commitJump = () => {
         :disabled="disabled || currentPage <= 1"
         @click="go(currentPage - 1)"
       >
-        <FsusIcon name="arrow-left" :size="14" />
+        <FsusIconArrowLeft :size="14" />
       </button>
 
       <template v-else-if="part === 'pager'">
@@ -161,7 +161,7 @@ const commitJump = () => {
         :disabled="disabled || currentPage >= pageCount"
         @click="go(currentPage + 1)"
       >
-        <FsusIcon name="arrow-right" :size="14" />
+        <FsusIconArrowRight :size="14" />
       </button>
 
       <label v-else-if="part === 'jumper'" class="fsus-pagination__jumper">

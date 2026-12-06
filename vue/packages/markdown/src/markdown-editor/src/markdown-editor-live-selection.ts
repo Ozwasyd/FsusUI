@@ -20,7 +20,7 @@ import {
   type MarkdownClipboardCutPlan,
 } from './markdown-editor-clipboard'
 import {
-  findNarrowestMarkdownSyntaxNode,
+  findNarrowestMarkdownSyntaxNodeAtOffset,
   resolveMarkdownEditorProjection,
 } from './markdown-editor-syntax'
 import type {
@@ -217,12 +217,13 @@ export const createMarkdownLiveAnchorMap = (input: {
   })
 
 export const roundTripMarkdownLiveSelection = (input: {
+  readonly anchorMap?: MarkdownAnchorMap
   readonly documentIdentity: MarkdownDocumentIdentity
   readonly projection?: MarkdownStableProjection
   readonly selection: MarkdownEditorSelection
   readonly source: string
 }) => {
-  const map = createMarkdownLiveAnchorMap(input)
+  const map = input.anchorMap ?? createMarkdownLiveAnchorMap(input)
   const sourceSelection = toSourceSelection(input.selection)
   const visual = map.sourceSelectionToVisual(sourceSelection)
   const back = map.visualAnchorToSourceSelection(visual)
@@ -239,15 +240,12 @@ export const roundTripMarkdownLiveSelection = (input: {
 const coveringAtomicNode = (
   projection: MarkdownStableProjection,
   offset: number,
-): MarkdownStableSyntaxNode | null => {
-  return findNarrowestMarkdownSyntaxNode(
+): MarkdownStableSyntaxNode | null =>
+  findNarrowestMarkdownSyntaxNodeAtOffset(
     projection.nodes,
-    (node) =>
-      ATOMIC_KIND_SET.has(node.kind) &&
-      node.rawRange.start <= offset &&
-      offset <= node.rawRange.end,
+    offset,
+    (node) => ATOMIC_KIND_SET.has(node.kind),
   )
-}
 
 const snapOffset = (
   source: string,
@@ -403,11 +401,16 @@ export const resolveMarkdownAtomicNodeIntent = (input: {
   const projection = resolveMarkdownEditorProjection(input.source, identity, input.projection)
   const located =
     input.nodeId && !input.nodeId.startsWith('atomic:')
-      ? projection.nodes.find((item) => item.id === input.nodeId)
+      ? (() => {
+          const resolved = projection.resolve(input.nodeId!)
+          return resolved.status === 'current' ? resolved.node : undefined
+        })()
       : input.kind
         ? projection.nodes.find((item) => item.kind === input.kind)
         : coveringAtomicNode(projection, selection.start) ??
-          coveringAtomicNode(projection, selection.end)
+          (selection.end !== selection.start
+            ? coveringAtomicNode(projection, selection.end)
+            : null)
 
   const node =
     located ??
@@ -566,6 +569,7 @@ export const resolveMarkdownAtomicNodeIntent = (input: {
 }
 
 export const resolveMarkdownLiveSelectionMotion = (input: {
+  readonly anchorMap?: MarkdownAnchorMap
   readonly composing?: boolean
   readonly currentIdentity?: MarkdownDocumentIdentity
   readonly documentIdentity?: MarkdownDocumentIdentity
@@ -619,11 +623,13 @@ export const resolveMarkdownLiveSelectionMotion = (input: {
   }
 
   const projection = resolveMarkdownEditorProjection(input.source, identity, input.projection)
-  const map = createMarkdownLiveAnchorMap({
-    documentIdentity: identity,
-    projection,
-    source: input.source,
-  })
+  const map =
+    input.anchorMap ??
+    createMarkdownLiveAnchorMap({
+      documentIdentity: identity,
+      projection,
+      source: input.source,
+    })
   const allowInterior = input.session?.phase === 'source'
   const caret = input.selection.direction === 'backward'
     ? input.selection.start
@@ -683,21 +689,21 @@ export const resolveMarkdownLiveSelectionMotion = (input: {
   const visual = map.sourceSelectionToVisual(toSourceSelection(nextSelection))
   const roundTrip = map.visualAnchorToSourceSelection(visual)
   const verified = fromSourceSelection(roundTrip)
+  const atomicNode = coveringAtomicNode(projection, verified.start)
   return Object.freeze({
     action: extend ? 'extend' : 'move',
-    atomic: coveringAtomicNode(projection, verified.start)
+    atomic: atomicNode
       ? resolveMarkdownAtomicNodeIntent({
           action:
             verified.start === verified.end &&
-            coveringAtomicNode(projection, verified.start)?.rawRange.start ===
-              verified.start
+            atomicNode.rawRange.start === verified.start
               ? 'caret-before'
-              : coveringAtomicNode(projection, verified.start)?.rawRange.end ===
-                  verified.start
+              : atomicNode.rawRange.end === verified.start
                 ? 'caret-after'
                 : 'enter-source',
           documentIdentity: identity,
           mode: input.mode,
+          nodeId: atomicNode.id,
           projection,
           revision: input.revision,
           selection: verified,
@@ -712,6 +718,7 @@ export const resolveMarkdownLiveSelectionMotion = (input: {
 }
 
 export const retainMarkdownLiveSelection = (input: {
+  readonly anchorMap?: MarkdownAnchorMap
   readonly documentIdentity: MarkdownDocumentIdentity
   readonly mode: MarkdownEditorMode
   readonly projection?: MarkdownStableProjection

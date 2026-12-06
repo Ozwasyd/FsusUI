@@ -77,15 +77,31 @@ public partial class FsusTree
     }
   }
 
+  private readonly HashSet<string> visibleKeysScratch = new(StringComparer.Ordinal);
+  private readonly List<string> staleRowKeysScratch = [];
+
   private bool ReconcileExpansionRows(Dictionary<string, FsusTreeRowContext> previousContexts)
   {
-    var visibleKeys = flattenedNodes.Select(view => view.Node.Key).ToHashSet(StringComparer.Ordinal);
-    if (visibleKeys.Count != flattenedNodes.Count)
+    visibleKeysScratch.Clear();
+    for (var i = 0; i < flattenedNodes.Count; i += 1)
     {
-      return false;
+      if (!visibleKeysScratch.Add(flattenedNodes[i].Node.Key))
+      {
+        return false;
+      }
     }
-    foreach (var key in renderedRows.Keys.Where(key => !visibleKeys.Contains(key)).ToArray())
+
+    staleRowKeysScratch.Clear();
+    foreach (var key in renderedRows.Keys)
     {
+      if (!visibleKeysScratch.Contains(key))
+      {
+        staleRowKeysScratch.Add(key);
+      }
+    }
+    for (var i = 0; i < staleRowKeysScratch.Count; i += 1)
+    {
+      var key = staleRowKeysScratch[i];
       var oldRow = renderedRows[key];
       RowChildren.Remove(oldRow);
       renderedRows.Remove(key);
@@ -129,7 +145,7 @@ public partial class FsusTree
           if (previous != context)
           {
             ApplyRowState(row, context, resolvedMinHeight, resolvedPadding);
-            row.Child = BuildNodeContent(view, context);
+            UpdateNodeContentInPlace(row, view, context);
           }
         }
       }
@@ -675,7 +691,14 @@ public partial class FsusTree
     Exception? exception = null)
   {
     lazyLoadStates[key] = state;
-    RefreshRows();
+    if (renderedRows.Count > 0 && renderedRows.ContainsKey(key))
+    {
+      RefreshNodePresentation(key);
+    }
+    else
+    {
+      RefreshRows();
+    }
     SyncState();
     LazyLoadStateChanged?.Invoke(this, new FsusTreeLazyLoadEventArgs(key, state, exception));
   }
@@ -818,14 +841,50 @@ public partial class FsusTree
     }
   }
 
+  private bool treeStateInitialized;
+  private bool lastTreeCheckable;
+  private bool lastTreeMultiple;
+  private bool lastTreeEmpty;
+  private string? lastTreeAutoName;
+  private int lastTreeNodeCount = -1;
+  private int lastTreeSelectedCount = -1;
+
   protected virtual void SyncState()
   {
-    FsusComponentClasses.Ensure(this, "fsus-checkable", Checkable);
-    FsusComponentClasses.Ensure(this, "fsus-multiple", SelectionMode == FsusTreeSelectionMode.Multiple);
-    FsusComponentClasses.Ensure(this, "fsus-empty", flattenedNodes.Count == 0);
-    AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(AccessibleName, FocusedKey));
-    AutomationProperties.SetItemStatus(
-      this,
-      $"{flattenedNodes.Count.ToString(CultureInfo.InvariantCulture)} nodes, {selectedKeys.Count.ToString(CultureInfo.InvariantCulture)} selected");
+    var checkable = Checkable;
+    var multiple = SelectionMode == FsusTreeSelectionMode.Multiple;
+    var nodeCount = flattenedNodes.Count;
+    var empty = nodeCount == 0;
+    if (!treeStateInitialized || lastTreeCheckable != checkable)
+    {
+      lastTreeCheckable = checkable;
+      FsusComponentClasses.Ensure(this, "fsus-checkable", checkable);
+    }
+    if (!treeStateInitialized || lastTreeMultiple != multiple)
+    {
+      lastTreeMultiple = multiple;
+      FsusComponentClasses.Ensure(this, "fsus-multiple", multiple);
+    }
+    if (!treeStateInitialized || lastTreeEmpty != empty)
+    {
+      lastTreeEmpty = empty;
+      FsusComponentClasses.Ensure(this, "fsus-empty", empty);
+    }
+    var name = FsusComponentClasses.ResolveName(AccessibleName, FocusedKey);
+    if (!treeStateInitialized || !string.Equals(lastTreeAutoName, name, StringComparison.Ordinal))
+    {
+      lastTreeAutoName = name;
+      AutomationProperties.SetName(this, name);
+    }
+    var selCount = selectedKeys.Count;
+    if (!treeStateInitialized || lastTreeNodeCount != nodeCount || lastTreeSelectedCount != selCount)
+    {
+      lastTreeNodeCount = nodeCount;
+      lastTreeSelectedCount = selCount;
+      AutomationProperties.SetItemStatus(
+        this,
+        $"{nodeCount.ToString(CultureInfo.InvariantCulture)} nodes, {selCount.ToString(CultureInfo.InvariantCulture)} selected");
+    }
+    treeStateInitialized = true;
   }
 }

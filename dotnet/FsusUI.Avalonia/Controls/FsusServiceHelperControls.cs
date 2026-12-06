@@ -635,6 +635,9 @@ public class FsusLoadingIndicator : TemplatedControl
   private const string MotionModeCurrentResourceKey = "FsusMotionModeCurrent";
 
   private Ellipse? progressArc;
+  private AvaloniaList<double>? progressDashArray;
+  private double lastDashUnits = double.NaN;
+  private double lastGapUnits = double.NaN;
 
   public FsusLoadingIndicator()
   {
@@ -768,12 +771,32 @@ public class FsusLoadingIndicator : TemplatedControl
     var dashUnits = IsIndeterminate
       ? circumferenceUnits / 4
       : Math.Clamp(Value, 0d, 1d) * circumferenceUnits;
+    var gapUnits = Math.Max(0d, circumferenceUnits - dashUnits);
 
-    progressArc.StrokeDashArray = new AvaloniaList<double>
+    if (progressDashArray is not null &&
+      ReferenceEquals(progressArc.StrokeDashArray, progressDashArray) &&
+      lastDashUnits == dashUnits &&
+      lastGapUnits == gapUnits)
     {
-      dashUnits,
-      Math.Max(0d, circumferenceUnits - dashUnits),
-    };
+      return;
+    }
+
+    lastDashUnits = dashUnits;
+    lastGapUnits = gapUnits;
+    if (progressDashArray is null)
+    {
+      progressDashArray = new AvaloniaList<double> { dashUnits, gapUnits };
+      progressArc.StrokeDashArray = progressDashArray;
+    }
+    else
+    {
+      progressDashArray[0] = dashUnits;
+      progressDashArray[1] = gapUnits;
+      if (!ReferenceEquals(progressArc.StrokeDashArray, progressDashArray))
+      {
+        progressArc.StrokeDashArray = progressDashArray;
+      }
+    }
   }
 }
 
@@ -823,11 +846,20 @@ public class FsusAffix : ContentControl
 
   public double CurrentOffset { get; private set; }
 
+  private bool affixStateInitialized;
+  private bool lastAffixedState;
+
   public void UpdateScroll(double scrollOffset)
   {
     var next = scrollOffset >= Threshold;
-    CurrentOffset = next ? Offset : 0d;
-    if (next != IsAffixed)
+    var nextOffset = next ? Offset : 0d;
+    var affixedChanged = next != IsAffixed;
+    if (!affixedChanged && CurrentOffset == nextOffset && affixStateInitialized)
+    {
+      return;
+    }
+    CurrentOffset = nextOffset;
+    if (affixedChanged)
     {
       IsAffixed = next;
       AffixedChanged?.Invoke(this, new FsusAffixChangedEventArgs(next));
@@ -850,9 +882,19 @@ public class FsusAffix : ContentControl
 
   private void SyncState()
   {
-    FsusComponentClasses.Ensure(this, "fsus-affixed", IsAffixed);
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Group);
-    AutomationProperties.SetItemStatus(this, IsAffixed ? "affixed" : "normal");
+    var affixed = IsAffixed;
+    if (affixStateInitialized && lastAffixedState == affixed)
+    {
+      return;
+    }
+    if (!affixStateInitialized)
+    {
+      AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Group);
+    }
+    affixStateInitialized = true;
+    lastAffixedState = affixed;
+    FsusComponentClasses.Ensure(this, "fsus-affixed", affixed);
+    AutomationProperties.SetItemStatus(this, affixed ? "affixed" : "normal");
   }
 }
 
@@ -887,10 +929,18 @@ public class FsusBacktop : ContentControl
 
   public double ScrollOffset { get; private set; }
 
+  private bool backtopStateInitialized;
+  private bool lastBacktopVisible;
+
   public void UpdateScroll(double scrollOffset)
   {
     ScrollOffset = Math.Max(0d, scrollOffset);
-    IsVisible = ScrollOffset >= VisibilityHeight;
+    var nextVisible = ScrollOffset >= VisibilityHeight;
+    if (backtopStateInitialized && lastBacktopVisible == nextVisible && IsVisible == nextVisible)
+    {
+      return;
+    }
+    IsVisible = nextVisible;
     SyncState();
   }
 
@@ -926,38 +976,78 @@ public class FsusBacktop : ContentControl
 
   private void SyncState()
   {
-    FsusComponentClasses.Ensure(this, "fsus-visible", IsVisible);
-    AutomationProperties.SetName(this, "Back to top");
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Button);
-    AutomationProperties.SetItemStatus(this, IsVisible ? "visible" : "hidden");
+    var visible = IsVisible;
+    if (backtopStateInitialized && lastBacktopVisible == visible)
+    {
+      return;
+    }
+    if (!backtopStateInitialized)
+    {
+      AutomationProperties.SetName(this, "Back to top");
+      AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Button);
+    }
+    backtopStateInitialized = true;
+    lastBacktopVisible = visible;
+    FsusComponentClasses.Ensure(this, "fsus-visible", visible);
+    AutomationProperties.SetItemStatus(this, visible ? "visible" : "hidden");
   }
 }
 
 internal static class FsusServiceVisuals
 {
+  private static readonly string[] TypeClasses =
+  [
+    "fsus-info",
+    "fsus-success",
+    "fsus-warning",
+    "fsus-danger",
+  ];
+
+  private static readonly string[] PlacementClasses =
+  [
+    "fsus-placement-top-right",
+    "fsus-placement-top-left",
+    "fsus-placement-bottom-right",
+    "fsus-placement-bottom-left",
+  ];
+
   public static void SyncServiceClasses(
     Control control,
     FsusServiceType type,
     FsusServicePlacement placement,
     bool reducedMotion)
   {
-    foreach (var className in new[]
+    var activeType = type switch
     {
-      "fsus-info",
-      "fsus-success",
-      "fsus-warning",
-      "fsus-danger",
-      "fsus-placement-top-right",
-      "fsus-placement-top-left",
-      "fsus-placement-bottom-right",
-      "fsus-placement-bottom-left",
-    })
+      FsusServiceType.Success => TypeClasses[1],
+      FsusServiceType.Warning => TypeClasses[2],
+      FsusServiceType.Danger => TypeClasses[3],
+      _ => TypeClasses[0],
+    };
+    for (var i = 0; i < TypeClasses.Length; i += 1)
     {
-      FsusComponentClasses.Ensure(control, className, false);
+      if (!ReferenceEquals(TypeClasses[i], activeType))
+      {
+        FsusComponentClasses.Ensure(control, TypeClasses[i], false);
+      }
     }
+    FsusComponentClasses.Ensure(control, activeType, true);
 
-    FsusComponentClasses.Ensure(control, $"fsus-{TypeName(type)}", true);
-    FsusComponentClasses.Ensure(control, $"fsus-placement-{PlacementName(placement)}", true);
+    var activePlacement = placement switch
+    {
+      FsusServicePlacement.TopLeft => PlacementClasses[1],
+      FsusServicePlacement.BottomRight => PlacementClasses[2],
+      FsusServicePlacement.BottomLeft => PlacementClasses[3],
+      _ => PlacementClasses[0],
+    };
+    for (var i = 0; i < PlacementClasses.Length; i += 1)
+    {
+      if (!ReferenceEquals(PlacementClasses[i], activePlacement))
+      {
+        FsusComponentClasses.Ensure(control, PlacementClasses[i], false);
+      }
+    }
+    FsusComponentClasses.Ensure(control, activePlacement, true);
     FsusComponentClasses.Ensure(control, "fsus-motion-reduced", reducedMotion);
   }
 

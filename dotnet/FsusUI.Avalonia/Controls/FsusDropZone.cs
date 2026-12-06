@@ -77,6 +77,10 @@ public class FsusDropZone : ContentControl
 {
   private bool hasDropFeedback;
   private int lastAcceptedCount;
+  private string? cachedAcceptsRule;
+  private string[]? cachedAcceptPatterns;
+  private object? lastDragDataTransfer;
+  private bool lastDragHasFiles;
 
   public static readonly RoutedEvent<FsusFileDropEventArgs> FilesDroppedEvent =
     RoutedEvent.Register<FsusDropZone, FsusFileDropEventArgs>(
@@ -480,17 +484,39 @@ public class FsusDropZone : ContentControl
       return true;
     }
 
+    var patterns = acceptRule
+      .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    return MatchesAcceptPatterns(fileName, filePath, patterns);
+  }
+
+  private string[]? ResolveCachedAcceptPatterns()
+  {
+    var rule = Accepts;
+    if (string.IsNullOrWhiteSpace(rule))
+    {
+      cachedAcceptsRule = null;
+      cachedAcceptPatterns = null;
+      return null;
+    }
+    if (!string.Equals(cachedAcceptsRule, rule, StringComparison.Ordinal) || cachedAcceptPatterns is null)
+    {
+      cachedAcceptsRule = rule;
+      cachedAcceptPatterns = rule.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+    return cachedAcceptPatterns;
+  }
+
+  private static bool MatchesAcceptPatterns(string fileName, string filePath, string[] patterns)
+  {
     var extension = System.IO.Path.GetExtension(fileName);
     if (string.IsNullOrEmpty(extension))
       extension = System.IO.Path.GetExtension(filePath);
 
-    var patterns = acceptRule
-      .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-    foreach (var rawPattern in patterns)
+    for (var i = 0; i < patterns.Length; i += 1)
     {
-      var pattern = rawPattern.Trim();
-      if (pattern.StartsWith('.'))
+      var pattern = patterns[i];
+      if (pattern.Length == 0) continue;
+      if (pattern[0] == '.')
       {
         if (string.Equals(extension, pattern, StringComparison.OrdinalIgnoreCase))
         {
@@ -499,8 +525,7 @@ public class FsusDropZone : ContentControl
       }
       else if (pattern.EndsWith("/*", StringComparison.OrdinalIgnoreCase))
       {
-        var category = pattern[..^2];
-        if (MatchesMimeCategory(extension, category))
+        if (MatchesMimeCategory(extension, pattern.AsSpan(0, pattern.Length - 2)))
         {
           return true;
         }
@@ -512,13 +537,11 @@ public class FsusDropZone : ContentControl
           return true;
         }
       }
-      else
+      else if (extension.Length == pattern.Length + 1 &&
+        extension[0] == '.' &&
+        extension.AsSpan(1).Equals(pattern.AsSpan(), StringComparison.OrdinalIgnoreCase))
       {
-        var normalized = "." + pattern;
-        if (string.Equals(extension, normalized, StringComparison.OrdinalIgnoreCase))
-        {
-          return true;
-        }
+        return true;
       }
     }
 
@@ -568,6 +591,8 @@ public class FsusDropZone : ContentControl
   protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
   {
     base.OnDetachedFromVisualTree(e);
+    lastDragDataTransfer = null;
+    lastDragHasFiles = false;
 
     if (IsDragOver)
     {
@@ -621,6 +646,20 @@ public class FsusDropZone : ContentControl
     FsusComponentClasses.Ensure(this, "fsus-pointerover", false);
   }
 
+  private bool DragTransferHasFiles(DragEventArgs e)
+  {
+    var transfer = e.DataTransfer;
+    if (ReferenceEquals(lastDragDataTransfer, transfer))
+    {
+      return lastDragHasFiles;
+    }
+    var files = transfer.TryGetFiles();
+    var hasFiles = files is not null && files.Length > 0;
+    lastDragDataTransfer = transfer;
+    lastDragHasFiles = hasFiles;
+    return hasFiles;
+  }
+
   private void OnDragEnter(object? sender, DragEventArgs e)
   {
     if (IsDisabled || !IsEnabled || IsLoading)
@@ -630,8 +669,7 @@ public class FsusDropZone : ContentControl
       return;
     }
 
-    var files = e.DataTransfer.TryGetFiles();
-    if (files is not null && files.Length > 0)
+    if (DragTransferHasFiles(e))
     {
       ResetDropResult();
       e.DragEffects = DragDropEffects.Copy;
@@ -655,8 +693,7 @@ public class FsusDropZone : ContentControl
       return;
     }
 
-    var files = e.DataTransfer.TryGetFiles();
-    if (files is not null && files.Length > 0)
+    if (DragTransferHasFiles(e))
     {
       e.DragEffects = DragDropEffects.Copy;
       if (!IsDragOver)
@@ -675,6 +712,8 @@ public class FsusDropZone : ContentControl
 
   private void OnDragLeave(object? sender, DragEventArgs e)
   {
+    lastDragDataTransfer = null;
+    lastDragHasFiles = false;
     if (IsDragOver)
     {
       IsDragOver = false;
@@ -685,6 +724,8 @@ public class FsusDropZone : ContentControl
 
   private void OnDrop(object? sender, DragEventArgs e)
   {
+    lastDragDataTransfer = null;
+    lastDragHasFiles = false;
     if (IsDragOver)
     {
       IsDragOver = false;
@@ -734,12 +775,13 @@ public class FsusDropZone : ContentControl
       return false;
     }
 
-    if (string.IsNullOrWhiteSpace(Accepts))
+    var patterns = ResolveCachedAcceptPatterns();
+    if (patterns is null)
     {
       return true;
     }
 
-    return MatchesAccept(item.Name, localPath, Accepts);
+    return MatchesAcceptPatterns(item.Name, localPath, patterns);
   }
 
   private bool IsPathAccepted(string path)
@@ -757,46 +799,61 @@ public class FsusDropZone : ContentControl
       return false;
     }
 
-    if (string.IsNullOrWhiteSpace(Accepts))
+    var patterns = ResolveCachedAcceptPatterns();
+    if (patterns is null)
     {
       return true;
     }
 
-    return MatchesAccept(System.IO.Path.GetFileName(path), path, Accepts);
+    return MatchesAcceptPatterns(System.IO.Path.GetFileName(path), path, patterns);
   }
 
-  private static bool MatchesMimeCategory(string extension, string category)
+  private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
   {
-    var ext = extension.ToLowerInvariant();
-    return category.ToLowerInvariant() switch
-    {
-      "image" => ext is ".png" or ".jpg" or ".jpeg" or ".gif" or ".webp" or ".svg" or ".bmp" or ".ico" or ".tiff" or ".tif" or ".heic" or ".avif",
-      "video" => ext is ".mp4" or ".webm" or ".mov" or ".avi" or ".mkv" or ".flv" or ".wmv" or ".m4v",
-      "audio" => ext is ".mp3" or ".wav" or ".ogg" or ".m4a" or ".flac" or ".aac" or ".wma",
-      "text" => ext is ".txt" or ".csv" or ".tsv" or ".md" or ".json" or ".xml" or ".html" or ".css" or ".js" or ".ts" or ".yaml" or ".yml" or ".log",
-      _ => false,
-    };
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".tiff", ".tif", ".heic", ".avif",
+  };
+  private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+  {
+    ".mp4", ".webm", ".mov", ".avi", ".mkv", ".flv", ".wmv", ".m4v",
+  };
+  private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
+  {
+    ".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac", ".wma",
+  };
+  private static readonly HashSet<string> TextExtensions = new(StringComparer.OrdinalIgnoreCase)
+  {
+    ".txt", ".csv", ".tsv", ".md", ".json", ".xml", ".html", ".css", ".js", ".ts", ".yaml", ".yml", ".log",
+  };
+
+  private static bool MatchesMimeCategory(string extension, ReadOnlySpan<char> category)
+  {
+    if (category.Equals("image", StringComparison.OrdinalIgnoreCase)) return ImageExtensions.Contains(extension);
+    if (category.Equals("video", StringComparison.OrdinalIgnoreCase)) return VideoExtensions.Contains(extension);
+    if (category.Equals("audio", StringComparison.OrdinalIgnoreCase)) return AudioExtensions.Contains(extension);
+    if (category.Equals("text", StringComparison.OrdinalIgnoreCase)) return TextExtensions.Contains(extension);
+    return false;
   }
 
   private static bool MatchesExactMime(string extension, string mimeType)
   {
-    var ext = extension.ToLowerInvariant();
-    return mimeType.ToLowerInvariant() switch
-    {
-      "application/pdf" => ext == ".pdf",
-      "application/json" => ext == ".json",
-      "application/zip" => ext is ".zip" or ".tar" or ".gz" or ".7z",
-      "application/xml" or "text/xml" => ext == ".xml",
-      "text/plain" => ext is ".txt" or ".log",
-      "text/csv" => ext == ".csv",
-      "text/html" => ext is ".html" or ".htm",
-      "image/png" => ext == ".png",
-      "image/jpeg" => ext is ".jpg" or ".jpeg",
-      "image/gif" => ext == ".gif",
-      "image/webp" => ext == ".webp",
-      "image/svg+xml" => ext == ".svg",
-      _ => false,
-    };
+    if (mimeType.Equals("application/pdf", StringComparison.OrdinalIgnoreCase)) return extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase);
+    if (mimeType.Equals("application/json", StringComparison.OrdinalIgnoreCase)) return extension.Equals(".json", StringComparison.OrdinalIgnoreCase);
+    if (mimeType.Equals("application/zip", StringComparison.OrdinalIgnoreCase))
+      return extension.Equals(".zip", StringComparison.OrdinalIgnoreCase) || extension.Equals(".tar", StringComparison.OrdinalIgnoreCase) || extension.Equals(".gz", StringComparison.OrdinalIgnoreCase) || extension.Equals(".7z", StringComparison.OrdinalIgnoreCase);
+    if (mimeType.Equals("application/xml", StringComparison.OrdinalIgnoreCase) || mimeType.Equals("text/xml", StringComparison.OrdinalIgnoreCase))
+      return extension.Equals(".xml", StringComparison.OrdinalIgnoreCase);
+    if (mimeType.Equals("text/plain", StringComparison.OrdinalIgnoreCase))
+      return extension.Equals(".txt", StringComparison.OrdinalIgnoreCase) || extension.Equals(".log", StringComparison.OrdinalIgnoreCase);
+    if (mimeType.Equals("text/csv", StringComparison.OrdinalIgnoreCase)) return extension.Equals(".csv", StringComparison.OrdinalIgnoreCase);
+    if (mimeType.Equals("text/html", StringComparison.OrdinalIgnoreCase))
+      return extension.Equals(".html", StringComparison.OrdinalIgnoreCase) || extension.Equals(".htm", StringComparison.OrdinalIgnoreCase);
+    if (mimeType.Equals("image/png", StringComparison.OrdinalIgnoreCase)) return extension.Equals(".png", StringComparison.OrdinalIgnoreCase);
+    if (mimeType.Equals("image/jpeg", StringComparison.OrdinalIgnoreCase))
+      return extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase) || extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase);
+    if (mimeType.Equals("image/gif", StringComparison.OrdinalIgnoreCase)) return extension.Equals(".gif", StringComparison.OrdinalIgnoreCase);
+    if (mimeType.Equals("image/webp", StringComparison.OrdinalIgnoreCase)) return extension.Equals(".webp", StringComparison.OrdinalIgnoreCase);
+    if (mimeType.Equals("image/svg+xml", StringComparison.OrdinalIgnoreCase)) return extension.Equals(".svg", StringComparison.OrdinalIgnoreCase);
+    return false;
   }
 
   private void SyncClasses()

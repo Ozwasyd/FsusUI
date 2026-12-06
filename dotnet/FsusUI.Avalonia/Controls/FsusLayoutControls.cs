@@ -531,80 +531,89 @@ internal static class FsusLayoutMetrics
       _ => FsusLayoutBreakpoint.Lg,
     };
 
+  private static readonly string[] GapClasses =
+  [
+    "fsus-gap-none",
+    "fsus-gap-xs",
+    "fsus-gap-sm",
+    "fsus-gap-md",
+    "fsus-gap-lg",
+  ];
+
+  private static readonly string[] AlignmentClasses =
+  [
+    "fsus-align-start",
+    "fsus-align-center",
+    "fsus-align-end",
+    "fsus-align-stretch",
+  ];
+
+  private static readonly string[] BreakpointClasses =
+  [
+    "fsus-breakpoint-xs",
+    "fsus-breakpoint-sm",
+    "fsus-breakpoint-md",
+    "fsus-breakpoint-lg",
+  ];
+
   public static void SyncGapClasses(Control control, FsusLayoutGap gap)
   {
-    foreach (var className in new[]
+    var target = gap switch
     {
-      "fsus-gap-none",
-      "fsus-gap-xs",
-      "fsus-gap-sm",
-      "fsus-gap-md",
-      "fsus-gap-lg",
-    })
+      FsusLayoutGap.Xs => "fsus-gap-xs",
+      FsusLayoutGap.Sm => "fsus-gap-sm",
+      FsusLayoutGap.Md => "fsus-gap-md",
+      FsusLayoutGap.Lg => "fsus-gap-lg",
+      _ => "fsus-gap-none",
+    };
+    for (var i = 0; i < GapClasses.Length; i += 1)
     {
-      FsusComponentClasses.Ensure(control, className, false);
+      if (!ReferenceEquals(GapClasses[i], target))
+      {
+        FsusComponentClasses.Ensure(control, GapClasses[i], false);
+      }
     }
 
-    FsusComponentClasses.Ensure(
-      control,
-      gap switch
-      {
-        FsusLayoutGap.Xs => "fsus-gap-xs",
-        FsusLayoutGap.Sm => "fsus-gap-sm",
-        FsusLayoutGap.Md => "fsus-gap-md",
-        FsusLayoutGap.Lg => "fsus-gap-lg",
-        _ => "fsus-gap-none",
-      },
-      true);
+    FsusComponentClasses.Ensure(control, target, true);
   }
 
   public static void SyncAlignment(Control control, FsusLayoutAlignment align)
   {
-    foreach (var className in new[]
+    var target = align switch
     {
-      "fsus-align-start",
-      "fsus-align-center",
-      "fsus-align-end",
-      "fsus-align-stretch",
-    })
+      FsusLayoutAlignment.Center => "fsus-align-center",
+      FsusLayoutAlignment.End => "fsus-align-end",
+      FsusLayoutAlignment.Stretch => "fsus-align-stretch",
+      _ => "fsus-align-start",
+    };
+    for (var i = 0; i < AlignmentClasses.Length; i += 1)
     {
-      FsusComponentClasses.Ensure(control, className, false);
+      if (!ReferenceEquals(AlignmentClasses[i], target))
+      {
+        FsusComponentClasses.Ensure(control, AlignmentClasses[i], false);
+      }
     }
 
-    FsusComponentClasses.Ensure(
-      control,
-      align switch
-      {
-        FsusLayoutAlignment.Center => "fsus-align-center",
-        FsusLayoutAlignment.End => "fsus-align-end",
-        FsusLayoutAlignment.Stretch => "fsus-align-stretch",
-        _ => "fsus-align-start",
-      },
-      true);
+    FsusComponentClasses.Ensure(control, target, true);
   }
 
   public static void SyncBreakpointClasses(Control control, FsusLayoutBreakpoint breakpoint)
   {
-    foreach (var className in new[]
+    var target = breakpoint switch
     {
-      "fsus-breakpoint-xs",
-      "fsus-breakpoint-sm",
-      "fsus-breakpoint-md",
-      "fsus-breakpoint-lg",
-    })
+      FsusLayoutBreakpoint.Sm => "fsus-breakpoint-sm",
+      FsusLayoutBreakpoint.Md => "fsus-breakpoint-md",
+      FsusLayoutBreakpoint.Lg => "fsus-breakpoint-lg",
+      _ => "fsus-breakpoint-xs",
+    };
+    for (var i = 0; i < BreakpointClasses.Length; i += 1)
     {
-      FsusComponentClasses.Ensure(control, className, false);
+      if (!ReferenceEquals(BreakpointClasses[i], target))
+      {
+        FsusComponentClasses.Ensure(control, BreakpointClasses[i], false);
+      }
     }
 
-    FsusComponentClasses.Ensure(
-      control,
-      breakpoint switch
-      {
-        FsusLayoutBreakpoint.Sm => "fsus-breakpoint-sm",
-        FsusLayoutBreakpoint.Md => "fsus-breakpoint-md",
-        FsusLayoutBreakpoint.Lg => "fsus-breakpoint-lg",
-        _ => "fsus-breakpoint-xs",
-      },
-      true);
+    FsusComponentClasses.Ensure(control, target, true);
   }
 }

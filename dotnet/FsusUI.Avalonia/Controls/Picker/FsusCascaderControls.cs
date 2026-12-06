@@ -30,12 +30,17 @@ public sealed class FsusCascaderNode(
 public class FsusCascaderPanel : ContentControl
 {
   private readonly List<IReadOnlyList<FsusCascaderNode>> columns = [];
+  private readonly ReadOnlyCollection<IReadOnlyList<FsusCascaderNode>> columnsReadOnly;
   private readonly List<FsusCascaderNode> activePath = [];
   private readonly List<FsusCascaderNode> selectedPath = [];
   private readonly List<int> highlightedIndexes = [];
+  private readonly ReadOnlyCollection<int> highlightedIndexesReadOnly;
+  private string cachedSelectedLabel = string.Empty;
 
   public FsusCascaderPanel()
   {
+    columnsReadOnly = columns.AsReadOnly();
+    highlightedIndexesReadOnly = highlightedIndexes.AsReadOnly();
     FsusComponentClasses.SetBaseClasses(this, "fsus-cascader-panel");
     Focusable = true;
     SyncState();
@@ -44,19 +49,51 @@ public class FsusCascaderPanel : ContentControl
   public event EventHandler<FsusCascaderPathSelectedEventArgs>? PathSelected;
 
   public Collection<FsusCascaderNode> Nodes { get; } = [];
-  public IReadOnlyList<IReadOnlyList<FsusCascaderNode>> Columns => columns.AsReadOnly();
-  public IReadOnlyList<int> HighlightedIndexes => highlightedIndexes.AsReadOnly();
-  public IReadOnlyList<object?> ActivePathValues => activePath.Select((node) => node.Value).ToArray();
-  public IReadOnlyList<object?> SelectedPathValues => selectedPath.Select((node) => node.Value).ToArray();
-  public IReadOnlyList<string> SelectedPathLabels => selectedPath.Select((node) => node.Label).ToArray();
-  public object? SelectedValue => selectedPath.LastOrDefault()?.Value;
-  public string SelectedLabel => string.Join(" / ", SelectedPathLabels);
+  public IReadOnlyList<IReadOnlyList<FsusCascaderNode>> Columns => columnsReadOnly;
+  public IReadOnlyList<int> HighlightedIndexes => highlightedIndexesReadOnly;
+  public IReadOnlyList<object?> ActivePathValues => ExtractValues(activePath);
+  public IReadOnlyList<object?> SelectedPathValues => ExtractValues(selectedPath);
+  public IReadOnlyList<string> SelectedPathLabels => ExtractLabels(selectedPath);
+  public object? SelectedValue => selectedPath.Count > 0 ? selectedPath[^1].Value : null;
+  public string SelectedLabel => cachedSelectedLabel;
+
+  private static object?[] ExtractValues(List<FsusCascaderNode> path)
+  {
+    if (path.Count == 0) return Array.Empty<object?>();
+    var arr = new object?[path.Count];
+    for (var i = 0; i < path.Count; i += 1) arr[i] = path[i].Value;
+    return arr;
+  }
+
+  private static string[] ExtractLabels(List<FsusCascaderNode> path)
+  {
+    if (path.Count == 0) return Array.Empty<string>();
+    var arr = new string[path.Count];
+    for (var i = 0; i < path.Count; i += 1) arr[i] = path[i].Label;
+    return arr;
+  }
+
+  private void UpdateSelectedLabelCache()
+  {
+    if (selectedPath.Count == 0)
+    {
+      cachedSelectedLabel = string.Empty;
+    }
+    else if (selectedPath.Count == 1)
+    {
+      cachedSelectedLabel = selectedPath[0].Label;
+    }
+    else
+    {
+      cachedSelectedLabel = string.Join(" / ", ExtractLabels(selectedPath));
+    }
+  }
 
   public void RefreshColumns()
   {
     columns.Clear();
     highlightedIndexes.Clear();
-    columns.Add(Nodes.ToArray());
+    columns.Add(Nodes);
     highlightedIndexes.Add(FindFirstEnabledIndex(Nodes));
     SyncState();
   }
@@ -66,7 +103,15 @@ public class FsusCascaderPanel : ContentControl
     EnsureColumns();
     var columnIndex = Math.Max(0, columns.Count - 1);
     var column = columns[columnIndex];
-    var node = column.FirstOrDefault((candidate) => ValuesEqual(candidate.Value, value));
+    FsusCascaderNode? node = null;
+    for (var i = 0; i < column.Count; i += 1)
+    {
+      if (ValuesEqual(column[i].Value, value))
+      {
+        node = column[i];
+        break;
+      }
+    }
     if (node is null || node.IsDisabled)
     {
       return false;
@@ -90,7 +135,15 @@ public class FsusCascaderPanel : ContentControl
     IReadOnlyList<FsusCascaderNode> currentNodes = Nodes;
     foreach (var value in values)
     {
-      var node = currentNodes.FirstOrDefault((candidate) => ValuesEqual(candidate.Value, value));
+      FsusCascaderNode? node = null;
+      for (var i = 0; i < currentNodes.Count; i += 1)
+      {
+        if (ValuesEqual(currentNodes[i].Value, value))
+        {
+          node = currentNodes[i];
+          break;
+        }
+      }
       if (node is null || node.IsDisabled)
       {
         return false;
@@ -101,9 +154,13 @@ public class FsusCascaderPanel : ContentControl
     }
 
     activePath.Clear();
-    activePath.AddRange(nextPath.Take(Math.Max(0, nextPath.Count - 1)));
+    for (var i = 0; i < nextPath.Count - 1; i += 1)
+    {
+      activePath.Add(nextPath[i]);
+    }
     selectedPath.Clear();
     selectedPath.AddRange(nextPath);
+    UpdateSelectedLabelCache();
     RebuildColumnsForPath(nextPath);
     EmitSelectedPath();
     SyncState();
@@ -138,6 +195,7 @@ public class FsusCascaderPanel : ContentControl
     selectedPath.Clear();
     selectedPath.AddRange(activePath);
     selectedPath.Add(node);
+    UpdateSelectedLabelCache();
     EmitSelectedPath();
     SyncState();
     return true;
@@ -179,8 +237,8 @@ public class FsusCascaderPanel : ContentControl
       return null;
     }
 
-    var column = columns.Last();
-    var highlightedIndex = highlightedIndexes.Last();
+    var column = columns[^1];
+    var highlightedIndex = highlightedIndexes[^1];
     return highlightedIndex >= 0 && highlightedIndex < column.Count
       ? column[highlightedIndex]
       : null;
@@ -198,18 +256,17 @@ public class FsusCascaderPanel : ContentControl
   {
     columns.Clear();
     highlightedIndexes.Clear();
-    columns.Add(Nodes.ToArray());
-    highlightedIndexes.Add(IndexOf(Nodes, activePath.FirstOrDefault()));
-    IReadOnlyList<FsusCascaderNode> currentNodes = Nodes;
-    foreach (var node in activePath)
+    columns.Add(Nodes);
+    highlightedIndexes.Add(IndexOf(Nodes, activePath.Count > 0 ? activePath[0] : null));
+    for (var i = 0; i < activePath.Count; i += 1)
     {
-      currentNodes = node.Children;
+      var currentNodes = activePath[i].Children;
       if (currentNodes.Count == 0)
       {
         continue;
       }
 
-      columns.Add(currentNodes.ToArray());
+      columns.Add(currentNodes);
       highlightedIndexes.Add(FindFirstEnabledIndex(currentNodes));
     }
   }
@@ -218,15 +275,16 @@ public class FsusCascaderPanel : ContentControl
   {
     columns.Clear();
     highlightedIndexes.Clear();
-    columns.Add(Nodes.ToArray());
+    columns.Add(Nodes);
     var currentNodes = Nodes;
-    foreach (var node in path)
+    for (var i = 0; i < path.Count; i += 1)
     {
+      var node = path[i];
       highlightedIndexes.Add(IndexOf(currentNodes, node));
       currentNodes = node.Children;
       if (currentNodes.Count > 0)
       {
-        columns.Add(currentNodes.ToArray());
+        columns.Add(currentNodes);
       }
     }
   }

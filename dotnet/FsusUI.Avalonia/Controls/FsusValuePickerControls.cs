@@ -71,6 +71,17 @@ public class FsusSlider : ContentControl
   private double gestureStartValue;
   private double lastValue;
   private bool isDragging;
+  private bool sliderAutoInitialized;
+  private string? lastSliderAutoName;
+  private string? lastSliderItemStatus;
+  private double lastSliderMin = double.NaN;
+  private double lastSliderMax = double.NaN;
+  private double lastSliderStep = double.NaN;
+  private FsusComponentSize lastSliderSize = (FsusComponentSize)(-1);
+  private bool lastSliderDisabled;
+  private bool lastSliderHasMarks;
+  private bool lastSliderDragging;
+  private bool lastSliderFocusVisible;
 
   public FsusSlider()
   {
@@ -185,22 +196,69 @@ public class FsusSlider : ContentControl
 
   protected virtual void SyncState()
   {
-    FsusComponentClasses.SyncSize(this, Size);
-    FsusComponentClasses.Ensure(this, "fsus-disabled", !CanInteract);
-    FsusComponentClasses.Ensure(this, "fsus-has-marks", Marks.Count > 0);
-    FsusComponentClasses.Ensure(this, "fsus-dragging", isDragging);
-    FsusComponentClasses.Ensure(this, "fsus-focus-visible", IsKeyboardFocusWithin);
-    PseudoClasses.Set(":dragging", isDragging);
-    PseudoClasses.Set(":disabled", !CanInteract);
-    AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
-    AutomationProperties.SetName(
+    var size = Size;
+    var disabled = !CanInteract;
+    var hasMarks = Marks.Count > 0;
+    var focusVisible = IsKeyboardFocusWithin;
+    if (!sliderAutoInitialized || lastSliderSize != size)
+    {
+      lastSliderSize = size;
+      FsusComponentClasses.SyncSize(this, Size);
+    }
+    if (!sliderAutoInitialized || lastSliderDisabled != disabled)
+    {
+      lastSliderDisabled = disabled;
+      FsusComponentClasses.Ensure(this, "fsus-disabled", !CanInteract);
+      PseudoClasses.Set(":disabled", !CanInteract);
+    }
+    if (!sliderAutoInitialized || lastSliderHasMarks != hasMarks)
+    {
+      lastSliderHasMarks = hasMarks;
+      FsusComponentClasses.Ensure(this, "fsus-has-marks", Marks.Count > 0);
+    }
+    if (!sliderAutoInitialized || lastSliderDragging != isDragging)
+    {
+      lastSliderDragging = isDragging;
+      FsusComponentClasses.Ensure(this, "fsus-dragging", isDragging);
+      PseudoClasses.Set(":dragging", isDragging);
+    }
+    if (!sliderAutoInitialized || lastSliderFocusVisible != focusVisible)
+    {
+      lastSliderFocusVisible = focusVisible;
+      FsusComponentClasses.Ensure(this, "fsus-focus-visible", IsKeyboardFocusWithin);
+    }
+    if (!sliderAutoInitialized)
+    {
+      AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
+      AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Slider);
+    }
+    var accessibleName = AccessibleName;
+    if (!sliderAutoInitialized || !string.Equals(lastSliderAutoName, accessibleName, StringComparison.Ordinal))
+    {
+      lastSliderAutoName = accessibleName;
+      AutomationProperties.SetName(
       this,
       string.IsNullOrWhiteSpace(AccessibleName) ? "Slider" : AccessibleName);
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Slider);
-    AutomationProperties.SetItemStatus(this, ResolveAccessibleValueText());
-    AutomationProperties.SetHelpText(
-      this,
-      $"Range {Format(Math.Min(Min, Max))} to {Format(Math.Max(Min, Max))}; step {Format(Step)}");
+    }
+    var itemStatus = ResolveAccessibleValueText();
+    if (!sliderAutoInitialized || !string.Equals(lastSliderItemStatus, itemStatus, StringComparison.Ordinal))
+    {
+      lastSliderItemStatus = itemStatus;
+      AutomationProperties.SetItemStatus(this, itemStatus);
+    }
+    var min = Min;
+    var max = Max;
+    var step = Step;
+    if (!sliderAutoInitialized || lastSliderMin != min || lastSliderMax != max || lastSliderStep != step)
+    {
+      lastSliderMin = min;
+      lastSliderMax = max;
+      lastSliderStep = step;
+      AutomationProperties.SetHelpText(
+        this,
+        $"Range {Format(Math.Min(Min, Max))} to {Format(Math.Max(Min, Max))}; step {Format(Step)}");
+    }
+    sliderAutoInitialized = true;
     UpdateVisuals();
   }
 

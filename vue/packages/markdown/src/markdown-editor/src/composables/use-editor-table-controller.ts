@@ -34,6 +34,20 @@ import type {
   MarkdownEditorTransaction,
 } from '../markdown-editor-transaction'
 
+const TABLE_NAV_KEY_SET = new Set<string>([
+  'Tab',
+  'Enter',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Home',
+  'End',
+  'Escape',
+  'Delete',
+  'Backspace',
+])
+
 export const useEditorTableController = (options: {
   captureSelection: (breakMerge?: boolean) => MarkdownEditorSelection
   currentMode: Ref<MarkdownEditorMode>
@@ -103,6 +117,7 @@ export const useEditorTableController = (options: {
       cell.row,
       cell.column,
       cell.cellId,
+      options.editorProjection?.value,
     )
     if (!resolved?.anchor) {
       currentTableCell.value = null
@@ -394,6 +409,8 @@ export const useEditorTableController = (options: {
       payload,
       mime,
       options.getRevision(),
+      undefined,
+      options.editorProjection?.value,
     )
     if (!('changes' in plan)) return false
     event.preventDefault()
@@ -407,7 +424,14 @@ export const useEditorTableController = (options: {
   }
 
   const tryHandleTableKeydown = (event: KeyboardEvent): boolean => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return false
+    if (
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      !TABLE_NAV_KEY_SET.has(event.key)
+    ) {
+      return false
+    }
     const selection = options.captureSelection(false)
     const cell = refreshCurrentTableCell(selection.start)
     if (!cell?.anchor) return false
@@ -418,18 +442,18 @@ export const useEditorTableController = (options: {
         : event.key === 'Enter' && event.shiftKey
           ? 'Shift+Enter'
           : event.key
+    const source = options.getSource()
     const plan = resolveMarkdownTableInputIntent({
       cell,
       cellOffset: Math.max(0, selection.start - cell.anchor.start),
-      cellText: options
-        .getSource()
-        .slice(cell.anchor.start, cell.anchor.end),
+      cellText: source.slice(cell.anchor.start, cell.anchor.end),
       compositionActive: options.isComposing.value,
       documentIdentity: options.documentIdentity,
       expectedRevision: options.getRevision(),
       key: tableKey,
+      projection: options.editorProjection?.value,
       selection,
-      source: options.getSource(),
+      source,
     })
     const moved =
       plan.nextCell.row !== cell.row ||

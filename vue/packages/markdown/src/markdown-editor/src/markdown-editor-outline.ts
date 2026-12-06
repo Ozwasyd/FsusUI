@@ -91,65 +91,79 @@ export const resolveMarkdownEditorOutline = (
       }),
   )
 
+const EMPTY_OUTLINE_DIAGNOSTICS: readonly MarkdownOutlineDiagnostic[] =
+  Object.freeze([])
+
+const outlineModelCache = new WeakMap<
+  MarkdownStableProjection,
+  {
+    readonly projection: MarkdownStableProjection
+    readonly items: readonly MarkdownEditorOutlineItem[]
+  }
+>()
+
 export const createMarkdownOutlineModelFromProjection = (
-  source: string,
+  _source: string,
   projection: MarkdownStableProjection,
 ): {
   readonly projection: MarkdownStableProjection
   readonly items: readonly MarkdownEditorOutlineItem[]
 } => {
+  const cached = outlineModelCache.get(projection)
+  if (cached) return cached
   const entries = createMarkdownOutlineEntries(projection)
-  const nodesById = new Map(projection.nodes.map((node) => [node.id, node]))
   const stack: MarkdownEditorOutlineItem[] = []
-  const items: MarkdownEditorOutlineItem[] = []
-  const seenTitles = new Map<string, number>()
-  for (const entry of entries) {
-    const heading = headingTitleOf(source, entry.range)
-    while (stack.length && stack[stack.length - 1]!.depth >= heading.level) {
+  const items = new Array<MarkdownEditorOutlineItem>(entries.length)
+  let h1Count = 0
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!
+    const level = entry.level
+    while (stack.length > 0 && stack[stack.length - 1]!.depth >= level) {
       stack.pop()
     }
     const parent = stack[stack.length - 1]
-    const diagnostics: MarkdownOutlineDiagnostic[] = []
+    let diagnostics: MarkdownOutlineDiagnostic[] | null = null
     if (!entry.title) {
+      diagnostics ??= []
       diagnostics.push({ code: 'empty-heading', nodeId: entry.id })
     }
-    if (heading.level === 1 && seenTitles.get('#')) {
-      diagnostics.push({ code: 'duplicate-h1', nodeId: entry.id })
-    }
-    if (heading.level > 1 && !parent) {
+    if (level === 1) {
+      if (h1Count > 0) {
+        diagnostics ??= []
+        diagnostics.push({ code: 'duplicate-h1', nodeId: entry.id })
+      }
+      h1Count += 1
+    } else if (!parent || level > parent.depth + 1) {
+      diagnostics ??= []
       diagnostics.push({ code: 'heading-layer-jump', nodeId: entry.id })
     }
-    if (parent && heading.level > parent.depth + 1) {
-      diagnostics.push({ code: 'heading-layer-jump', nodeId: entry.id })
-    }
-    seenTitles.set(
-      '#',
-      (seenTitles.get('#') ?? 0) + (heading.level === 1 ? 1 : 0),
-    )
-    const node = nodesById.get(entry.id)!
-    const firstContent = node.rawContentRanges[0]
-    const lastContent = node.rawContentRanges[node.rawContentRanges.length - 1]
+    const node = projection.resolve(entry.id).node!
+    const contentRanges = node.rawContentRanges
+    const firstContent = contentRanges[0]
+    const lastContent = contentRanges[contentRanges.length - 1]
     const emptyContentOffset = node.rawMarkerRanges[0]?.end ?? entry.range.start
     const item: MarkdownEditorOutlineItem = Object.freeze({
       id: entry.id,
       nodeId: entry.id,
-      depth: heading.level,
+      depth: level,
       text: entry.title,
-      sourceRange: Object.freeze({ ...entry.range }),
+      sourceRange: entry.range,
       contentRange: Object.freeze({
         start: firstContent?.start ?? emptyContentOffset,
         end: lastContent?.end ?? emptyContentOffset,
       }),
       parentId: parent?.id ?? null,
-      diagnostics: Object.freeze(diagnostics),
+      diagnostics: diagnostics ? Object.freeze(diagnostics) : EMPTY_OUTLINE_DIAGNOSTICS,
     })
-    items.push(item)
+    items[i] = item
     stack.push(item)
   }
-  return Object.freeze({
+  const model = Object.freeze({
     projection,
     items: Object.freeze(items),
   })
+  outlineModelCache.set(projection, model)
+  return model
 }
 
 export const createMarkdownOutlineModel = (

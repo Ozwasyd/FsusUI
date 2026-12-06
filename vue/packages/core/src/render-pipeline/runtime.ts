@@ -213,7 +213,15 @@ export const useFsusRenderPipelineRuntime = <TSource, TUnit>(
       timestamp: readRenderPipelineNow(),
       ...event,
     }
-    diagnostics.value = [...diagnostics.value.slice(-31), nextEvent]
+    const prev = diagnostics.value
+    const keep = prev.length > 31 ? 31 : prev.length
+    const start = prev.length - keep
+    const nextList = new Array<FsusRenderPipelineDiagnosticEvent>(keep + 1)
+    for (let i = 0; i < keep; i += 1) {
+      nextList[i] = prev[start + i]!
+    }
+    nextList[keep] = nextEvent
+    diagnostics.value = nextList
     options.onDiagnostic?.(nextEvent)
     emitDiagnostic(nextEvent)
   }

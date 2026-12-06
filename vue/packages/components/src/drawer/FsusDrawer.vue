@@ -10,7 +10,7 @@ import {
   useFsusZIndex,
   useScrollLock,
 } from '@fsusui/core'
-import { FsusIcon } from '@fsusui/icons'
+import { FsusIconClose } from '@fsusui/icons'
 
 defineOptions({ name: 'FsusDrawer' })
 
@@ -129,7 +129,7 @@ const motionAttr = computed(() =>
               :aria-label="t('dialog.closeLabel')"
               @click="requestClose"
             >
-              <FsusIcon name="close" :size="16" />
+              <FsusIconClose :size="16" />
             </button>
           </header>
           <div class="fsus-drawer__body">

@@ -99,9 +99,34 @@ const FENCE_OPEN_WITH_LANG_RE =
 const TASK_CHECKBOX_RE = /\[[ xX]\]/
 const TASK_CHECKED_RE = /\[[xX]\]/
 
+interface CachedBaseVisual {
+  readonly source: string
+  readonly runs: readonly BaseVisualRun[]
+  readonly plainSegments: readonly MarkdownLiveVisualSegment[]
+}
+
+interface BaseVisualRun {
+  readonly start: number
+  readonly end: number
+  readonly kind: MarkdownLiveVisualSegmentKind
+  readonly marker: boolean
+  readonly plainSegment: MarkdownLiveVisualSegment
+}
+
+const baseVisualCache = new WeakMap<MarkdownStableProjection, CachedBaseVisual>()
+
+const isSortedByStart = (
+  ranges: readonly { readonly start: number }[],
+): boolean => {
+  for (let i = 1; i < ranges.length; i += 1) {
+    if (ranges[i]!.start < ranges[i - 1]!.start) return false
+  }
+  return true
+}
+
 const collectBlockSpans = (
   source: string,
-  nodes: readonly MarkdownStableSyntaxNode[],
+  projection: MarkdownStableProjection,
   activeSet: ReadonlySet<string> | null,
   pushSpan: (
     start: number,
@@ -111,17 +136,14 @@ const collectBlockSpans = (
     priority: number,
   ) => void,
 ) => {
-  for (const node of nodes) {
-    if (activeSet && !activeSet.has(node.id)) {
-      continue
-    }
-
+  const nodes = projection.nodes
+  const visitNode = (node: MarkdownStableSyntaxNode) => {
     if (node.kind === 'malformed' || node.status === 'malformed') {
       pushSpan(node.rawRange.start, node.rawRange.end, 'malformed', false, 70)
       for (const range of node.rawMarkerRanges) {
         pushSpan(range.start, range.end, 'malformed', true, 75)
       }
-      continue
+      return
     }
 
     if (node.kind === 'heading') {
@@ -129,7 +151,7 @@ const collectBlockSpans = (
       for (const range of node.rawMarkerRanges) {
         pushSpan(range.start, range.end, 'heading', true, 20)
       }
-      continue
+      return
     }
 
     if (node.kind === 'quote') {
@@ -137,29 +159,22 @@ const collectBlockSpans = (
       for (const range of node.rawMarkerRanges) {
         pushSpan(range.start, range.end, 'quote', true, 20)
       }
-      continue
+      return
     }
 
     if (node.kind === 'list') {
       for (const range of node.rawMarkerRanges) {
         pushSpan(range.start, range.end, 'list-marker', true, 20)
       }
-      continue
+      return
     }
 
     if (node.kind === 'task') {
-      const sortedMarkers = [...node.rawMarkerRanges].sort(
-        (left, right) => left.start - right.start,
-      )
+      const sortedMarkers = isSortedByStart(node.rawMarkerRanges)
+        ? node.rawMarkerRanges
+        : [...node.rawMarkerRanges].sort((left, right) => left.start - right.start)
       const contentRanges = node.rawContentRanges
-      let contentSorted = true
-      for (let c = 1; c < contentRanges.length; c += 1) {
-        if (contentRanges[c]!.start < contentRanges[c - 1]!.start) {
-          contentSorted = false
-          break
-        }
-      }
-      const orderedContents = contentSorted
+      const orderedContents = isSortedByStart(contentRanges)
         ? contentRanges
         : [...contentRanges].sort((a, b) => a.start - b.start)
       let contentCursor = 0
@@ -202,7 +217,7 @@ const collectBlockSpans = (
           contentCursor = k
         }
       }
-      continue
+      return
     }
 
     if (
@@ -230,7 +245,7 @@ const collectBlockSpans = (
         }
         pushSpan(range.start, range.end, 'code-block', true, 20)
       }
-      continue
+      return
     }
 
     if (node.kind === 'table') {
@@ -249,9 +264,9 @@ const collectBlockSpans = (
             continue
           }
 
-          const sortedCells = [...row.rawCellRanges].sort(
-            (left, right) => left.start - right.start,
-          )
+          const sortedCells = isSortedByStart(row.rawCellRanges)
+            ? row.rawCellRanges
+            : [...row.rawCellRanges].sort((left, right) => left.start - right.start)
           if (rowIndex < separatorRow) {
             for (const cell of sortedCells) {
               pushSpan(cell.start, cell.end, 'table-header', false, 10)
@@ -261,7 +276,7 @@ const collectBlockSpans = (
           let cursor = row.rawRange.start
           const scanPipes = (from: number, to: number) => {
             for (let offset = from; offset < to; offset += 1) {
-              if (source[offset] === '|') {
+              if (source.charCodeAt(offset) === 124 /* '|' */) {
                 pushSpan(offset, offset + 1, 'table-marker', true, 20)
               }
             }
@@ -281,7 +296,7 @@ const collectBlockSpans = (
           pushSpan(range.start, range.end, 'table-marker', true, 20)
         }
       }
-      continue
+      return
     }
 
     if (node.kind === 'footnote') {
@@ -291,7 +306,7 @@ const collectBlockSpans = (
       for (const range of node.rawContentRanges) {
         pushSpan(range.start, range.end, 'link-label', false, 30)
       }
-      continue
+      return
     }
 
     if (node.kind === 'explicit-paragraph') {
@@ -299,6 +314,24 @@ const collectBlockSpans = (
         pushSpan(range.start, range.end, 'plain', true, 20)
       }
     }
+  }
+
+  if (activeSet !== null && activeSet.size * 2 < nodes.length) {
+    for (const id of activeSet) {
+      const resolved = projection.resolve(id)
+      if (resolved.status === 'current' && resolved.node) {
+        visitNode(resolved.node)
+      }
+    }
+    return
+  }
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!
+    if (activeSet && !activeSet.has(node.id)) {
+      continue
+    }
+    visitNode(node)
   }
 }
 
@@ -420,6 +453,232 @@ const resolveActiveVisual = (
   return { kind: winner.kind, marker: winner.marker }
 }
 
+const makeSegment = (
+  source: string,
+  start: number,
+  end: number,
+  kind: MarkdownLiveVisualSegmentKind,
+  marker: boolean,
+  revealed: boolean,
+  dimmed: boolean,
+  exempt: boolean,
+  nodeId?: string,
+): MarkdownLiveVisualSegment =>
+  Object.freeze({
+    dimmed,
+    end,
+    exempt,
+    key: `${start}:${end}:${kind}:${marker ? 1 : 0}`,
+    kind,
+    marker,
+    ...(nodeId !== undefined ? { nodeId } : {}),
+    revealed,
+    start,
+    text: source.slice(start, end),
+  })
+
+const buildBaseVisualCache = (
+  source: string,
+  projection: MarkdownStableProjection,
+): CachedBaseVisual => {
+  const events: Array<{
+    readonly offset: number
+    readonly type: 'visual-enter' | 'visual-exit'
+    readonly span: VisualSpan
+  }> = []
+  const pushSpan = (
+    rawStart: number,
+    rawEnd: number,
+    kind: MarkdownLiveVisualSegmentKind,
+    marker: boolean,
+    priority: number,
+  ) => {
+    const start = clampBoundary(source, rawStart)
+    const end = clampBoundary(source, rawEnd)
+    if (end <= start) return
+    const span: VisualSpan = { end, kind, marker, priority, start }
+    events.push({ offset: start, span, type: 'visual-enter' })
+    events.push({ offset: end, span, type: 'visual-exit' })
+  }
+
+  collectBlockSpans(source, projection, null, pushSpan)
+  collectInlineSpans(source, projection, null, pushSpan)
+
+  if (events.length === 0) {
+    const seg = makeSegment(source, 0, source.length, 'plain', false, false, false, false)
+    return {
+      plainSegments: Object.freeze([seg]),
+      runs: [
+        {
+          end: source.length,
+          kind: 'plain',
+          marker: false,
+          plainSegment: seg,
+          start: 0,
+        },
+      ],
+      source,
+    }
+  }
+
+  events.sort((left, right) => left.offset - right.offset)
+
+  const activeVisuals: VisualSpan[] = []
+  const merged: Array<{
+    start: number
+    end: number
+    kind: MarkdownLiveVisualSegmentKind
+    marker: boolean
+  }> = []
+
+  const emitInterval = (start: number, end: number) => {
+    if (end <= start) return
+    const { kind, marker } = resolveActiveVisual(activeVisuals)
+    const previous = merged[merged.length - 1]
+    if (
+      previous &&
+      previous.end === start &&
+      previous.kind === kind &&
+      previous.marker === marker
+    ) {
+      previous.end = end
+      return
+    }
+    merged.push({ end, kind, marker, start })
+  }
+
+  let cursor = 0
+  let eventIndex = 0
+  while (eventIndex < events.length) {
+    const offset = events[eventIndex]!.offset
+    if (offset > cursor) {
+      emitInterval(cursor, offset)
+      cursor = offset
+    }
+    while (eventIndex < events.length && events[eventIndex]!.offset === offset) {
+      const event = events[eventIndex]!
+      if (event.type === 'visual-enter') {
+        activeVisuals.push(event.span)
+      } else {
+        const found = activeVisuals.indexOf(event.span)
+        if (found !== -1) activeVisuals.splice(found, 1)
+      }
+      eventIndex += 1
+    }
+  }
+  if (cursor < source.length) {
+    emitInterval(cursor, source.length)
+  }
+
+  const runs = new Array<BaseVisualRun>(merged.length)
+  const plainSegments = new Array<MarkdownLiveVisualSegment>(merged.length)
+  for (let i = 0; i < merged.length; i += 1) {
+    const m = merged[i]!
+    const seg = makeSegment(source, m.start, m.end, m.kind, m.marker, false, false, false)
+    runs[i] = {
+      end: m.end,
+      kind: m.kind,
+      marker: m.marker,
+      plainSegment: seg,
+      start: m.start,
+    }
+    plainSegments[i] = seg
+  }
+
+  return {
+    plainSegments: Object.freeze(plainSegments),
+    runs,
+    source,
+  }
+}
+
+const getBaseVisualCache = (
+  source: string,
+  projection: MarkdownStableProjection,
+): CachedBaseVisual => {
+  const existing = baseVisualCache.get(projection)
+  if (existing && existing.source === source) return existing
+  const built = buildBaseVisualCache(source, projection)
+  baseVisualCache.set(projection, built)
+  return built
+}
+
+const normalizeDisjointRanges = (
+  source: string,
+  ranges: readonly { readonly start: number; readonly end: number }[],
+): Array<{ start: number; end: number }> => {
+  const normalized: Array<{ start: number; end: number }> = []
+  for (let i = 0; i < ranges.length; i += 1) {
+    const range = ranges[i]!
+    const start = clampBoundary(source, range.start)
+    const end = clampBoundary(source, range.end)
+    if (end > start) normalized.push({ end, start })
+  }
+  if (normalized.length <= 1) return normalized
+  normalized.sort((a, b) => a.start - b.start || a.end - b.end)
+  const merged: Array<{ start: number; end: number }> = [normalized[0]!]
+  for (let i = 1; i < normalized.length; i += 1) {
+    const curr = normalized[i]!
+    const prev = merged[merged.length - 1]!
+    if (curr.start <= prev.end) {
+      if (curr.end > prev.end) prev.end = curr.end
+    } else {
+      merged.push(curr)
+    }
+  }
+  return merged
+}
+
+const applyRevealToBaseRuns = (
+  source: string,
+  runs: readonly BaseVisualRun[],
+  revealRanges: readonly { readonly start: number; readonly end: number }[],
+): readonly MarkdownLiveVisualSegment[] => {
+  const out: MarkdownLiveVisualSegment[] = []
+  let rIdx = 0
+  const rLen = revealRanges.length
+  for (let i = 0; i < runs.length; i += 1) {
+    const run = runs[i]!
+    while (rIdx < rLen && revealRanges[rIdx]!.end <= run.start) {
+      rIdx += 1
+    }
+    if (rIdx >= rLen || revealRanges[rIdx]!.start >= run.end) {
+      out.push(run.plainSegment)
+      continue
+    }
+    let pos = run.start
+    let scan = rIdx
+    while (scan < rLen && revealRanges[scan]!.start < run.end) {
+      const rv = revealRanges[scan]!
+      const overlapStart = rv.start > pos ? rv.start : pos
+      const overlapEnd = rv.end < run.end ? rv.end : run.end
+      if (overlapStart > pos) {
+        out.push(
+          makeSegment(source, pos, overlapStart, run.kind, run.marker, false, false, false),
+        )
+      }
+      if (overlapEnd > overlapStart) {
+        out.push(
+          makeSegment(source, overlapStart, overlapEnd, run.kind, run.marker, true, false, false),
+        )
+      }
+      pos = overlapEnd
+      if (rv.end <= run.end) {
+        scan += 1
+      } else {
+        break
+      }
+    }
+    if (pos < run.end) {
+      out.push(
+        makeSegment(source, pos, run.end, run.kind, run.marker, false, false, false),
+      )
+    }
+    rIdx = scan
+  }
+  return Object.freeze(out)
+}
+
 /**
  * Pure O(N) / O(S log S), SSR-safe visual segmentation for Live mode.
  * Produces a flat sorted list of non-overlapping segments covering
@@ -431,6 +690,171 @@ export const createMarkdownLiveVisualSegments = (
   const { source, projection, reveal, focusState, activeNodeIds } = input
   if (source.length === 0) {
     return Object.freeze([])
+  }
+
+  const focusEnabled = Boolean(focusState?.enabled)
+  const useWindow =
+    projection &&
+    projection.nodes.length > 0 &&
+    source.length > MARKDOWN_LIVE_VISUAL_WINDOW_THRESHOLD &&
+    activeNodeIds != null
+
+  // Cached base-visual fast path for unwindowed projections: cursor moves and reveal updates
+  // skip all block/inline parsing, regex matching, and O(S log S) visual span sorting.
+  if (projection && projection.nodes.length > 0 && !useWindow) {
+    const cached = getBaseVisualCache(source, projection)
+    const rawRevealRanges =
+      reveal && reveal.state !== 'inactive' && reveal.target
+        ? reveal.target.revealedRanges
+        : null
+    const revealRanges =
+      rawRevealRanges && rawRevealRanges.length > 0
+        ? normalizeDisjointRanges(source, rawRevealRanges)
+        : null
+
+    if (!focusEnabled) {
+      if (!revealRanges || revealRanges.length === 0) {
+        return cached.plainSegments
+      }
+      return applyRevealToBaseRuns(source, cached.runs, revealRanges)
+    }
+
+    // Focus enabled: merge pre-swept non-overlapping base runs with focus + reveal events
+    // without re-parsing inline decorations or re-sorting visual spans.
+    const overlayEvents: Array<
+      | { readonly offset: number; readonly type: 'reveal-enter' | 'reveal-exit' }
+      | {
+          readonly offset: number
+          readonly type: 'focus-enter' | 'focus-exit'
+          readonly block: MarkdownEditorFocusBlock
+        }
+    > = []
+    if (revealRanges) {
+      for (let i = 0; i < revealRanges.length; i += 1) {
+        const range = revealRanges[i]!
+        overlayEvents.push({ offset: range.start, type: 'reveal-enter' })
+        overlayEvents.push({ offset: range.end, type: 'reveal-exit' })
+      }
+    }
+    if (focusState) {
+      for (let i = 0; i < focusState.blocks.length; i += 1) {
+        const block = focusState.blocks[i]!
+        const start = clampBoundary(source, block.sourceRange[0])
+        const end = clampBoundary(source, block.sourceRange[1])
+        if (end <= start) continue
+        overlayEvents.push({ block, offset: start, type: 'focus-enter' })
+        overlayEvents.push({ block, offset: end, type: 'focus-exit' })
+      }
+    }
+    overlayEvents.sort((left, right) => left.offset - right.offset)
+
+    const activeFocusBlocks: MarkdownEditorFocusBlock[] = []
+    let revealDepth = 0
+    const merged: Array<{
+      start: number
+      end: number
+      kind: MarkdownLiveVisualSegmentKind
+      marker: boolean
+      revealed: boolean
+      dimmed: boolean
+      exempt: boolean
+      nodeId?: string
+    }> = []
+
+    const emitFocusInterval = (
+      start: number,
+      end: number,
+      kind: MarkdownLiveVisualSegmentKind,
+      marker: boolean,
+    ) => {
+      if (end <= start) return
+      const revealed = revealDepth > 0
+      const focusBlock =
+        activeFocusBlocks.length > 0
+          ? activeFocusBlocks[activeFocusBlocks.length - 1]
+          : undefined
+      const dimmed = focusBlock ? focusBlock.dimmed : false
+      const exempt = focusBlock ? focusBlock.exempt : true
+      const nodeId = focusBlock?.id
+      const previous = merged[merged.length - 1]
+      if (
+        previous &&
+        previous.end === start &&
+        previous.kind === kind &&
+        previous.marker === marker &&
+        previous.revealed === revealed &&
+        previous.dimmed === dimmed &&
+        previous.exempt === exempt &&
+        previous.nodeId === nodeId
+      ) {
+        previous.end = end
+        return
+      }
+      merged.push({ dimmed, end, exempt, kind, marker, nodeId, revealed, start })
+    }
+
+    const runs = cached.runs
+    let runIndex = 0
+    let overlayIndex = 0
+    let cursor = 0
+    const sourceLen = source.length
+    while (cursor < sourceLen) {
+      while (runIndex < runs.length && runs[runIndex]!.end <= cursor) {
+        runIndex += 1
+      }
+      while (
+        overlayIndex < overlayEvents.length &&
+        overlayEvents[overlayIndex]!.offset <= cursor
+      ) {
+        const event = overlayEvents[overlayIndex]!
+        if (event.type === 'reveal-enter') {
+          revealDepth += 1
+        } else if (event.type === 'reveal-exit') {
+          revealDepth = Math.max(0, revealDepth - 1)
+        } else if (event.type === 'focus-enter') {
+          activeFocusBlocks.push(event.block)
+        } else if (event.type === 'focus-exit') {
+          const found = activeFocusBlocks.indexOf(event.block)
+          if (found !== -1) activeFocusBlocks.splice(found, 1)
+        }
+        overlayIndex += 1
+      }
+      const run = runs[runIndex]
+      const runEnd = run ? run.end : sourceLen
+      const nextOverlay =
+        overlayIndex < overlayEvents.length
+          ? overlayEvents[overlayIndex]!.offset
+          : sourceLen
+      const nextOffset = runEnd < nextOverlay ? runEnd : nextOverlay
+      if (nextOffset > cursor) {
+        emitFocusInterval(
+          cursor,
+          nextOffset,
+          run ? run.kind : 'plain',
+          run ? run.marker : false,
+        )
+        cursor = nextOffset
+      } else {
+        break
+      }
+    }
+
+    const result = new Array<MarkdownLiveVisualSegment>(merged.length)
+    for (let i = 0; i < merged.length; i += 1) {
+      const seg = merged[i]!
+      result[i] = makeSegment(
+        source,
+        seg.start,
+        seg.end,
+        seg.kind,
+        seg.marker,
+        seg.revealed,
+        seg.dimmed,
+        seg.exempt,
+        seg.nodeId,
+      )
+    }
+    return Object.freeze(result)
   }
 
   const events: SweepEvent[] = []
@@ -451,10 +875,7 @@ export const createMarkdownLiveVisualSegments = (
 
   if (projection && projection.nodes.length > 0) {
     let activeSet: ReadonlySet<string> | null = null
-    if (
-      source.length > MARKDOWN_LIVE_VISUAL_WINDOW_THRESHOLD &&
-      activeNodeIds != null
-    ) {
+    if (useWindow) {
       const revealNodeId =
         reveal && reveal.state !== 'inactive' && reveal.target
           ? reveal.target.nodeId
@@ -471,7 +892,7 @@ export const createMarkdownLiveVisualSegments = (
       }
     }
 
-    collectBlockSpans(source, projection.nodes, activeSet, pushSpan)
+    collectBlockSpans(source, projection, activeSet, pushSpan)
     collectInlineSpans(source, projection, activeSet, pushSpan)
   }
 
@@ -485,7 +906,6 @@ export const createMarkdownLiveVisualSegments = (
     }
   }
 
-  const focusEnabled = Boolean(focusState?.enabled)
   if (focusEnabled && focusState) {
     for (const block of focusState.blocks) {
       const start = clampBoundary(source, block.sourceRange[0])
@@ -498,17 +918,7 @@ export const createMarkdownLiveVisualSegments = (
 
   if (events.length === 0) {
     return Object.freeze([
-      Object.freeze({
-        dimmed: false,
-        end: source.length,
-        exempt: false,
-        key: `0:${source.length}:plain:0`,
-        kind: 'plain',
-        marker: false,
-        revealed: false,
-        start: 0,
-        text: source,
-      }),
+      makeSegment(source, 0, source.length, 'plain', false, false, false, false),
     ])
   }
 
