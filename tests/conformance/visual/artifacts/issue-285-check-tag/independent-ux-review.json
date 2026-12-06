@@ -1,16 +1,16 @@
 {
   "schema": "fsusui-independent-ux-review.v1",
   "issue": 285,
-  "candidateSha": "d8e992b78be72f989f7233525460fcefe05685c9",
+  "candidateSha": "11c648a0d53e5dd79c74499a315202fb8b9a917c",
   "reviewMode": "read-only-rendered-evidence-inspection",
   "modifiedPaths": [],
   "productionFixture": true,
   "identity": {
-    "executionId": "conformance-v2-check-tag-d8e992b78be72f989f7233525460fcefe05685c9",
+    "executionId": "conformance-v2-check-tag-11c648a0d53e5dd79c74499a315202fb8b9a917c",
     "checkpoint": "check-tag-after-pointer-keyboard",
-    "candidate": "d8e992b78be72f989f7233525460fcefe05685c9",
-    "contractHash": "97ded8a04f40463ecfb7642a90f5043d05d74d384cee2e4182cb9412a9a094fb",
-    "webBaselineHash": "dd056d89efe0ad6d461ce38449433a03471a742dc22cc65aeb81eb1213cd407c",
+    "candidate": "11c648a0d53e5dd79c74499a315202fb8b9a917c",
+    "contractHash": "24e7c2cca8ba19112d7b55088e6dded7c6dc24fb86ba29ec9612c1ffdddea592",
+    "webBaselineHash": "161b74aaad2b0413e0fcd8c21b46a2e97710516cbca365017e287cf431bc1a91",
     "avaloniaBaselineHash": "9a73be3e57d83aef6661e187340482b509e93cff6b10d492ce585fa5988b89d7",
     "scenario": "scenario.v2.fsus-check-tag.real-interaction-trace",
     "contract": "component-v2.fsus-check-tag",
@@ -105,8 +105,8 @@
     }
   ],
   "observations": [
-    "Inspected both Linux production captures from GitHub Actions run 47637894267 (CheckTag rendering unaffected by performance optimization commit d8e992b78be72f989f7233525460fcefe05685c9).",
-    "The candidate manifests bind contract 97ded8a04f40463ecfb7642a90f5043d05d74d384cee2e4182cb9412a9a094fb, Web baseline dd056d89efe0ad6d461ce38449433a03471a742dc22cc65aeb81eb1213cd407c, Avalonia baseline 9a73be3e57d83aef6661e187340482b509e93cff6b10d492ce585fa5988b89d7, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
+    "Inspected both Linux production captures from GitHub Actions run 47637894267 (CheckTag rendering unaffected by performance optimization commit 11c648a0d53e5dd79c74499a315202fb8b9a917c).",
+    "The candidate manifests bind contract 24e7c2cca8ba19112d7b55088e6dded7c6dc24fb86ba29ec9612c1ffdddea592, Web baseline 161b74aaad2b0413e0fcd8c21b46a2e97710516cbca365017e287cf431bc1a91, Avalonia baseline 9a73be3e57d83aef6661e187340482b509e93cff6b10d492ce585fa5988b89d7, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
     "Both current PNGs match the tracked comparator images byte for byte, including the verified crop and window sizes."
   ],
   "limitations": [
@@ -116,7 +116,7 @@
   ],
   "blockers": [],
   "status": "accepted",
-  "classificationReceiptDigest": "0e9331d07921b76ef7feefc1731d0c21ce5aa29dcdbb580aeb5a4018a37c733d",
-  "candidateDigest": "146390a2e4759ee6f4cf4cd75297d011b7c0d646c4806e9fb310cd2cc6bcd0e6",
-  "receiptDigest": "87981c66f8025110c5098c8a3adfd11decaec2f60ac7992db533aef1b8e2b57a"
+  "classificationReceiptDigest": "e08cdfa55234d011210e273df223ee740fccc0d177f083dd93c29040143febd1",
+  "candidateDigest": "18ba3a7f3ce17b0c1115928617153933f28663db747e4ef1b84d9cd6e13ae707",
+  "receiptDigest": "84de4c66f322dbf142abcd231e541b8af1070328a7b63561ccbdac0b46b9d209"
 }
