@@ -283,13 +283,14 @@ public class FsusButtonGroup : StackPanel
       FsusComponentSize.Md);
 
   private readonly Dictionary<FsusButton, bool> enabledBeforeGroupDisabled = [];
+  private readonly List<FsusButton> cachedButtons = [];
 
   public FsusButtonGroup()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-button-group");
     Orientation = global::Avalonia.Layout.Orientation.Horizontal;
     Spacing = 0;
-    Children.CollectionChanged += (_, _) => RefreshGroupState();
+    Children.CollectionChanged += OnChildrenCollectionChanged;
     SyncClasses();
   }
 
@@ -305,38 +306,122 @@ public class FsusButtonGroup : StackPanel
     set => SetValue(SizeProperty, value);
   }
 
+  private void OnChildrenCollectionChanged(
+    object? sender,
+    System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+  {
+    if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add &&
+      e.NewItems is not null &&
+      e.NewStartingIndex == Children.Count - e.NewItems.Count)
+    {
+      var prevCount = cachedButtons.Count;
+      var addedCount = 0;
+      for (var i = 0; i < e.NewItems.Count; i += 1)
+      {
+        if (e.NewItems[i] is FsusButton added)
+        {
+          cachedButtons.Add(added);
+          addedCount += 1;
+        }
+      }
+      if (addedCount == 0)
+      {
+        return;
+      }
+
+      var totalCount = cachedButtons.Count;
+      var size = Size;
+      var variant = Variant;
+      var isEnabled = IsEnabled;
+
+      if (prevCount > 0)
+      {
+        var prevLast = cachedButtons[prevCount - 1];
+        prevLast.Classes.Set("fsus-group-single", false);
+        prevLast.Classes.Set("fsus-group-first", prevCount == 1);
+        prevLast.Classes.Set("fsus-group-middle", prevCount > 1);
+        prevLast.Classes.Set("fsus-group-last", false);
+      }
+
+      for (var index = prevCount; index < totalCount; index += 1)
+      {
+        var button = cachedButtons[index];
+        if (button.Size != size)
+        {
+          button.Size = size;
+        }
+        if (variant != FsusComponentVariant.Default && button.Variant != variant)
+        {
+          button.Variant = variant;
+        }
+        button.Classes.Set("fsus-grouped", true);
+        button.Classes.Set("fsus-group-single", totalCount == 1);
+        button.Classes.Set("fsus-group-first", totalCount > 1 && index == 0);
+        button.Classes.Set("fsus-group-middle", totalCount > 2 && index > 0 && index < totalCount - 1);
+        button.Classes.Set("fsus-group-last", totalCount > 1 && index == totalCount - 1);
+        FsusControlAvailability.SyncGroupChild(button, isEnabled, enabledBeforeGroupDisabled);
+      }
+      return;
+    }
+
+    RebuildButtonCache();
+    RefreshGroupState();
+  }
+
+  private void RebuildButtonCache()
+  {
+    cachedButtons.Clear();
+    for (var i = 0; i < Children.Count; i += 1)
+    {
+      if (Children[i] is FsusButton btn)
+      {
+        cachedButtons.Add(btn);
+      }
+    }
+  }
+
   public void RefreshGroupState()
   {
     SyncClasses();
 
-    var buttons = Children.OfType<FsusButton>().ToArray();
-    for (var index = 0; index < buttons.Length; index++)
+    if (cachedButtons.Count == 0 && Children.Count > 0)
     {
-      var button = buttons[index];
-      button.Size = Size;
-      if (Variant != FsusComponentVariant.Default)
+      RebuildButtonCache();
+    }
+    var count = cachedButtons.Count;
+    var size = Size;
+    var variant = Variant;
+    var isEnabled = IsEnabled;
+    for (var index = 0; index < count; index++)
+    {
+      var button = cachedButtons[index];
+      if (button.Size != size)
       {
-        button.Variant = Variant;
+        button.Size = size;
+      }
+      if (variant != FsusComponentVariant.Default && button.Variant != variant)
+      {
+        button.Variant = variant;
       }
       FsusComponentClasses.Ensure(button, "fsus-grouped", true);
       FsusComponentClasses.Ensure(
         button,
         "fsus-group-single",
-        buttons.Length == 1);
+        count == 1);
       FsusComponentClasses.Ensure(
         button,
         "fsus-group-first",
-        buttons.Length > 1 && index == 0);
+        count > 1 && index == 0);
       FsusComponentClasses.Ensure(
         button,
         "fsus-group-middle",
-        buttons.Length > 2 && index > 0 && index < buttons.Length - 1);
+        count > 2 && index > 0 && index < count - 1);
       FsusComponentClasses.Ensure(
         button,
         "fsus-group-last",
-        buttons.Length > 1 && index == buttons.Length - 1);
+        count > 1 && index == count - 1);
 
-      FsusControlAvailability.SyncGroupChild(button, IsEnabled, enabledBeforeGroupDisabled);
+      FsusControlAvailability.SyncGroupChild(button, isEnabled, enabledBeforeGroupDisabled);
     }
   }
 

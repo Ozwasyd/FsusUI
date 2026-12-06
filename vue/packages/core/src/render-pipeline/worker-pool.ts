@@ -221,6 +221,18 @@ const estimateStructuredCloneBytes = (
   limit: number,
   transfers: ReadonlySet<ArrayBuffer>,
 ) => {
+  if (value === null || value === undefined) return 0
+  if (typeof value === 'boolean') return 4
+  if (typeof value === 'number' || typeof value === 'bigint') return 8
+  if (typeof value === 'string') return value.length * 2
+  if (typeof value !== 'object') return 0
+  if (value instanceof ArrayBuffer) {
+    return transfers.has(value) ? 0 : value.byteLength
+  }
+  if (ArrayBuffer.isView(value)) {
+    return transfers.has(value.buffer as ArrayBuffer) ? 0 : value.byteLength
+  }
+
   const visited = new WeakSet<object>()
   const visit = (current: unknown): number => {
     if (current === null || current === undefined) return 0
@@ -241,14 +253,16 @@ const estimateStructuredCloneBytes = (
 
     let bytes = 0
     if (Array.isArray(current)) {
-      for (const item of current) {
-        bytes += visit(item)
+      for (let i = 0; i < current.length; i += 1) {
+        bytes += visit(current[i])
         if (bytes > limit) return bytes
       }
       return bytes
     }
-    for (const [key, item] of Object.entries(current)) {
-      bytes += key.length * 2 + visit(item)
+    const record = current as Record<string, unknown>
+    for (const key in record) {
+      if (!Object.prototype.hasOwnProperty.call(record, key)) continue
+      bytes += key.length * 2 + visit(record[key])
       if (bytes > limit) return bytes
     }
     return bytes
@@ -272,6 +286,9 @@ type WorkerTask<TRequest, TResponse> = {
   id: number
   key?: string
   lane: FsusWorkerTaskLane
+  next: WorkerTask<TRequest, TResponse> | null
+  prev: WorkerTask<TRequest, TResponse> | null
+  queued: boolean
   queuedAt: number
   release: () => void
   request: TRequest
@@ -282,6 +299,12 @@ type WorkerTask<TRequest, TResponse> = {
   startedAt: number | null
   timeoutId: ReturnType<typeof setTimeout> | null
   transfer: readonly Transferable[]
+}
+
+type TaskDeque<TRequest, TResponse> = {
+  head: WorkerTask<TRequest, TResponse> | null
+  length: number
+  tail: WorkerTask<TRequest, TResponse> | null
 }
 
 export const createFsusWorkerExecutor = <TRequest, TResponse>(
@@ -318,16 +341,68 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
     DEFAULT_STRUCTURED_CLONE_LIMIT_BYTES,
   )
   const backgroundDeferMs = positiveInteger(options.backgroundDeferMs, 16)
-  const queues: Record<
-    FsusWorkerTaskLane,
-    Array<WorkerTask<TRequest, TResponse>>
-  > = {
-    background: [],
-    latency: [],
-    throughput: [],
+  const queues: Record<FsusWorkerTaskLane, TaskDeque<TRequest, TResponse>> = {
+    background: { head: null, length: 0, tail: null },
+    latency: { head: null, length: 0, tail: null },
+    throughput: { head: null, length: 0, tail: null },
   }
+  const pushBack = (
+    q: TaskDeque<TRequest, TResponse>,
+    task: WorkerTask<TRequest, TResponse>,
+  ) => {
+    task.prev = q.tail
+    task.next = null
+    task.queued = true
+    if (q.tail) q.tail.next = task
+    else q.head = task
+    q.tail = task
+    q.length += 1
+  }
+  const pushFront = (
+    q: TaskDeque<TRequest, TResponse>,
+    task: WorkerTask<TRequest, TResponse>,
+  ) => {
+    task.prev = null
+    task.next = q.head
+    task.queued = true
+    if (q.head) q.head.prev = task
+    else q.tail = task
+    q.head = task
+    q.length += 1
+  }
+  const popFront = (
+    q: TaskDeque<TRequest, TResponse>,
+  ): WorkerTask<TRequest, TResponse> | undefined => {
+    const task = q.head
+    if (!task) return undefined
+    q.head = task.next
+    if (q.head) q.head.prev = null
+    else q.tail = null
+    task.prev = null
+    task.next = null
+    task.queued = false
+    q.length -= 1
+    return task
+  }
+  const removeFromDeque = (
+    q: TaskDeque<TRequest, TResponse>,
+    task: WorkerTask<TRequest, TResponse>,
+  ) => {
+    if (!task.queued) return
+    if (task.prev) task.prev.next = task.next
+    else q.head = task.next
+    if (task.next) task.next.prev = task.prev
+    else q.tail = task.prev
+    task.prev = null
+    task.next = null
+    task.queued = false
+    q.length -= 1
+  }
+
   const pending = new Map<number, WorkerTask<TRequest, TResponse>>()
+  const pendingByKey = new Map<string, Set<WorkerTask<TRequest, TResponse>>>()
   const slots: WorkerSlot[] = []
+  const slotById = new Map<number, WorkerSlot>()
   const canceledIds = new Set<number>()
   const canceledSlotTimers = new Map<number, ReturnType<typeof setTimeout>>()
   const latestGenerations = new Map<string, number>()
@@ -341,9 +416,14 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
   let backgroundTimer: ReturnType<typeof setTimeout> | null = null
 
   const queueDepth = () =>
-    lanes.reduce((sum, lane) => sum + queues[lane].length, 0)
-  const activeCount = () =>
-    slots.filter((slot) => slot.activeTaskId !== null).length
+    queues.latency.length + queues.throughput.length + queues.background.length
+  const activeCount = () => {
+    let count = 0
+    for (let i = 0; i < slots.length; i += 1) {
+      if (slots[i]!.activeTaskId !== null) count += 1
+    }
+    return count
+  }
 
   const emit = (
     type: FsusWorkerExecutorEventType,
@@ -351,7 +431,9 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
       Omit<FsusWorkerExecutorEvent, 'name' | 'pendingCount' | 'type'>
     > = {},
   ) => {
-    options.onEvent?.({
+    const onEvent = options.onEvent
+    if (!onEvent) return
+    onEvent({
       activeCount: activeCount(),
       name,
       pendingCount: pending.size,
@@ -392,6 +474,7 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
       canceledIds.delete(slot.activeTaskId)
     }
     slot.worker.terminate()
+    slotById.delete(slot.id)
     const index = slots.indexOf(slot)
     if (index >= 0) slots.splice(index, 1)
     emit(type, { error, workerId: slot.id })
@@ -421,9 +504,7 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
   }
 
   const removeQueuedTask = (task: WorkerTask<TRequest, TResponse>) => {
-    const queue = queues[task.lane]
-    const index = queue.indexOf(task)
-    if (index >= 0) queue.splice(index, 1)
+    removeFromDeque(queues[task.lane], task)
   }
 
   let pump = () => undefined
@@ -436,45 +517,57 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
     releaseSlot = true,
   ) => {
     if (!pending.delete(task.id)) return
+    let keyRemovedAll = false
+    if (task.key) {
+      const bucket = pendingByKey.get(task.key)
+      if (bucket) {
+        bucket.delete(task)
+        if (bucket.size === 0) {
+          pendingByKey.delete(task.key)
+          keyRemovedAll = true
+        }
+      } else {
+        keyRemovedAll = true
+      }
+    }
     removeQueuedTask(task)
     if (task.timeoutId) clearTimeout(task.timeoutId)
     task.timeoutId = null
     task.abortCleanup?.()
     task.abortCleanup = null
-    const slot = slots.find((candidate) => candidate.id === task.slotId)
+    const slot = task.slotId !== null ? slotById.get(task.slotId) : undefined
     if (releaseSlot && slot?.activeTaskId === task.id) slot.activeTaskId = null
 
-    const completedAt = now()
-    const durationMs = completedAt - task.queuedAt
-    const queueWaitDurationMs = (task.startedAt ?? completedAt) - task.queuedAt
     task.resolve(result)
-    emit(type, {
-      cloneBytes: task.cloneBytes,
-      computeDurationMs: timings?.computeDurationMs,
-      durationMs,
-      error: result.ok === false ? result.error : undefined,
-      generation: task.generation,
-      id: task.id,
-      key: task.key,
-      lane: task.lane,
-      queueWaitDurationMs,
-      retryCount: task.retryCount,
-      transferDurationMs:
-        timings?.computeDurationMs === undefined
-          ? undefined
-          : Math.max(
-              0,
-              completedAt -
-                (task.startedAt ?? task.queuedAt) -
-                timings.computeDurationMs,
-            ),
-      workerId: task.slotId ?? undefined,
-    })
+    if (options.onEvent) {
+      const completedAt = now()
+      const durationMs = completedAt - task.queuedAt
+      const queueWaitDurationMs = (task.startedAt ?? completedAt) - task.queuedAt
+      emit(type, {
+        cloneBytes: task.cloneBytes,
+        computeDurationMs: timings?.computeDurationMs,
+        durationMs,
+        error: result.ok === false ? result.error : undefined,
+        generation: task.generation,
+        id: task.id,
+        key: task.key,
+        lane: task.lane,
+        queueWaitDurationMs,
+        retryCount: task.retryCount,
+        transferDurationMs:
+          timings?.computeDurationMs === undefined
+            ? undefined
+            : Math.max(
+                0,
+                completedAt -
+                  (task.startedAt ?? task.queuedAt) -
+                  timings.computeDurationMs,
+              ),
+        workerId: task.slotId ?? undefined,
+      })
+    }
     task.release()
-    if (
-      task.key &&
-      ![...pending.values()].some((item) => item.key === task.key)
-    ) {
+    if (task.key && keyRemovedAll && !pendingByKey.has(task.key)) {
       latestGenerations.delete(task.key)
     }
     pump()
@@ -495,7 +588,7 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
     message: string,
   ) => {
     const error = createAbortErrorDetail(message)
-    const slot = slots.find((candidate) => candidate.id === task.slotId)
+    const slot = task.slotId !== null ? slotById.get(task.slotId) : undefined
     if (slot) {
       try {
         slot.worker.postMessage({
@@ -599,7 +692,7 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
       task.retryCount += 1
       task.slotId = null
       task.startedAt = null
-      queues[task.lane].unshift(task)
+      pushFront(queues[task.lane], task)
       emit('request-retry', {
         generation: task.generation,
         id: task.id,
@@ -626,6 +719,7 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
     slot.worker.onerror = (event) =>
       handleWorkerCrash(slot, event as ErrorEvent)
     slots.push(slot)
+    slotById.set(slot.id, slot)
     emit('worker-created', { workerId: slot.id })
     return slot
   }
@@ -653,28 +747,28 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
       } else {
         if (queues.latency.length > 0 && latencyServedBeforeBackground < 4) {
           latencyServedBeforeBackground += 1
-          return queues.latency.shift()
+          return popFront(queues.latency)
         }
         if (
           queues.throughput.length > 0 &&
           throughputServedBeforeBackground < 2
         ) {
           throughputServedBeforeBackground += 1
-          return queues.throughput.shift()
+          return popFront(queues.throughput)
         }
         latencyServedBeforeBackground = 0
         throughputServedBeforeBackground = 0
-        return queues.background.shift()
+        return popFront(queues.background)
       }
     }
     if (queues.latency.length > 0) {
       latencyServedBeforeBackground += 1
-      return queues.latency.shift()
+      return popFront(queues.latency)
     }
     if (queues.throughput.length > 0) {
       latencyServedBeforeBackground = 0
       throughputServedBeforeBackground = 0
-      return queues.throughput.shift()
+      return popFront(queues.throughput)
     }
     return undefined
   }
@@ -685,16 +779,18 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
   ) => {
     slot.activeTaskId = task.id
     task.slotId = slot.id
-    task.startedAt = now()
-    emit('request-start', {
-      cloneBytes: task.cloneBytes,
-      generation: task.generation,
-      id: task.id,
-      key: task.key,
-      lane: task.lane,
-      queueWaitDurationMs: task.startedAt - task.queuedAt,
-      workerId: slot.id,
-    })
+    task.startedAt = options.onEvent ? now() : null
+    if (options.onEvent) {
+      emit('request-start', {
+        cloneBytes: task.cloneBytes,
+        generation: task.generation,
+        id: task.id,
+        key: task.key,
+        lane: task.lane,
+        queueWaitDurationMs: task.startedAt! - task.queuedAt,
+        workerId: slot.id,
+      })
+    }
     const message: FsusWorkerRunMessage<TRequest> = {
       generation: task.generation,
       id: task.id,
@@ -704,7 +800,11 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
       type: 'run',
     }
     try {
-      slot.worker.postMessage(message, [...task.transfer])
+      if (task.transfer.length > 0) {
+        slot.worker.postMessage(message, [...task.transfer])
+      } else {
+        slot.worker.postMessage(message)
+      }
     } catch (error) {
       const detail = toFsusError(
         error,
@@ -751,14 +851,17 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
 
   const enqueue = (task: WorkerTask<TRequest, TResponse>) => {
     if (task.key) {
-      for (const previous of [...pending.values()]) {
-        if (
-          previous.key === task.key &&
-          previous.id !== task.id &&
-          previous.generation <= task.generation
-        ) {
+      const keyBucket = pendingByKey.get(task.key)
+      if (keyBucket && keyBucket.size > 1) {
+        const toCancel: WorkerTask<TRequest, TResponse>[] = []
+        for (const previous of keyBucket) {
+          if (previous.id !== task.id && previous.generation <= task.generation) {
+            toCancel.push(previous)
+          }
+        }
+        for (let i = 0; i < toCancel.length; i += 1) {
           cancelTask(
-            previous,
+            toCancel[i]!,
             'request-cancel',
             'fsus_worker_generation_superseded',
           )
@@ -774,8 +877,11 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
       const incomingPriority = lanes.indexOf(task.lane)
       let victim: WorkerTask<TRequest, TResponse> | undefined
       for (let index = lanes.length - 1; index > incomingPriority; index -= 1) {
-        victim = queues[lanes[index]]?.[0]
-        if (victim) break
+        const head = queues[lanes[index]!].head
+        if (head) {
+          victim = head
+          break
+        }
       }
       if (!victim) {
         dropTask(task, 'fsus_worker_queue_full')
@@ -783,7 +889,7 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
       }
       dropTask(victim, 'fsus_worker_queue_preempted')
     }
-    queues[task.lane].push(task)
+    pushBack(queues[task.lane], task)
     emit('request-queue', {
       cloneBytes: task.cloneBytes,
       generation: task.generation,
@@ -903,6 +1009,9 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
         id,
         key: runOptions.key,
         lane,
+        next: null,
+        prev: null,
+        queued: false,
         queuedAt: now(),
         release: () => {
           if (released) return
@@ -920,7 +1029,7 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
       }
       task.timeoutId = setTimeout(() => {
         const error = createFsusError('timeout', 'fsus_worker_request_timeout')
-        const slot = slots.find((candidate) => candidate.id === task.slotId)
+        const slot = task.slotId !== null ? slotById.get(task.slotId) : undefined
         if (slot) terminateSlot(slot, 'worker-error', error)
         settleTask(task, fsusErr(error), 'request-timeout')
       }, requestTimeoutMs)
@@ -932,6 +1041,14 @@ export const createFsusWorkerExecutor = <TRequest, TResponse>(
           runOptions.signal?.removeEventListener('abort', abort)
       }
       pending.set(id, task)
+      if (task.key) {
+        let bucket = pendingByKey.get(task.key)
+        if (!bucket) {
+          bucket = new Set()
+          pendingByKey.set(task.key, bucket)
+        }
+        bucket.add(task)
+      }
       enqueue(task)
     })
   }

@@ -47,7 +47,9 @@ export const boundMarkdownSearchRegex = (query: string, maxLength = MARKDOWN_SEA
 }
 
 const looksCatastrophic = (query: string) =>
-  /(\([^)]*[+*][^)]*\)[+*])|([+*]\{?\d*,?\d*\}?[+*])/.test(query)
+  /(\([^)]*(?:[+*]|\{\d*,\d*\})[^)]*\)(?:[+*]|\{\d*,\d*\}))|([+*]\{?\d*,?\d*\}?[+*])|(\([^)]*\|[^)]*\)(?:[+*]|\{\d*,\d*\}))/.test(
+    query,
+  )
 
 export type MarkdownSearchExecutionStatus =
   | 'complete'

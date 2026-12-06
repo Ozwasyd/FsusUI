@@ -44,6 +44,12 @@ public class FsusCodeEditor : TemplatedControl
   private FsusCodeEditorDocumentMap documentMap =
     FsusCodeEditorDocumentMap.Create(string.Empty);
   private IReadOnlyList<FsusCodeEditorHighlightSpan> highlightSpans = [];
+  private string? cachedHighlightSource;
+  private int cachedHighlightFrom = -1;
+  private int cachedHighlightTo = -1;
+  private IBrush? cachedAccentBrush;
+  private IBrush? cachedMutedBrush;
+  private bool cachedThemeBrushesValid;
   private IReadOnlyList<FsusCodeEditorMatch> matches = [];
   private string findQuery = string.Empty;
   private bool findMatchCase;
@@ -305,7 +311,10 @@ public class FsusCodeEditor : TemplatedControl
     {
       return false;
     }
-    Find(findQuery, findMatchCase);
+    if (string.IsNullOrEmpty(findQuery))
+    {
+      Find(findQuery, findMatchCase);
+    }
     return true;
   }
 
@@ -315,10 +324,15 @@ public class FsusCodeEditor : TemplatedControl
     {
       return 0;
     }
-    var found = BuildMatches(store.Value, query, matchCase);
+    var normalizedQuery = query ?? string.Empty;
+    var found = BuildMatches(store.Value, normalizedQuery, matchCase);
+    findQuery = normalizedQuery;
+    findMatchCase = matchCase;
     if (found.Count == 0)
     {
-      Find(query, matchCase);
+      matches = found;
+      CurrentMatchIndex = -1;
+      SyncAutomation();
       return 0;
     }
     var insert = replacement ?? string.Empty;
@@ -334,7 +348,6 @@ public class FsusCodeEditor : TemplatedControl
     {
       return 0;
     }
-    Find(query, matchCase);
     return found.Count;
   }
 
@@ -531,9 +544,30 @@ public class FsusCodeEditor : TemplatedControl
   protected override void OnApplyTemplate(TemplateAppliedEventArgs e)
   {
     base.OnApplyTemplate(e);
+    cachedThemeBrushesValid = false;
     contentPresenter = e.NameScope.Find<ContentPresenter>("PART_Content");
     BuildNativeSurface();
     DocumentStateChanged();
+  }
+
+  protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+  {
+    base.OnAttachedToVisualTree(e);
+    cachedThemeBrushesValid = false;
+    ActualThemeVariantChanged += OnActualThemeVariantChanged;
+  }
+
+  protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+  {
+    ActualThemeVariantChanged -= OnActualThemeVariantChanged;
+    cachedThemeBrushesValid = false;
+    base.OnDetachedFromVisualTree(e);
+  }
+
+  private void OnActualThemeVariantChanged(object? sender, EventArgs e)
+  {
+    cachedThemeBrushesValid = false;
+    UpdatePresentation();
   }
 
   protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -870,13 +904,27 @@ public class FsusCodeEditor : TemplatedControl
     var last = Math.Min(LineCount, approximateFirst + 199);
     var from = documentMap.GetLineStart(approximateFirst);
     var to = documentMap.GetLineEnd(last);
-    highlightSpans = FsusMarkdownSourceHighlighter.Highlight(displayedValue, from, to);
+    if (!ReferenceEquals(cachedHighlightSource, displayedValue) ||
+      cachedHighlightFrom != from ||
+      cachedHighlightTo != to)
+    {
+      highlightSpans = FsusMarkdownSourceHighlighter.Highlight(displayedValue, from, to);
+      cachedHighlightSource = displayedValue;
+      cachedHighlightFrom = from;
+      cachedHighlightTo = to;
+    }
     if (presentation is null)
     {
       return;
     }
-    this.TryFindResource("FsusThemeFocusBrush", out var accent);
-    this.TryFindResource("FsusThemeMutedTextBrush", out var muted);
+    if (!cachedThemeBrushesValid)
+    {
+      this.TryFindResource("FsusThemeFocusBrush", out var accent);
+      this.TryFindResource("FsusThemeMutedTextBrush", out var muted);
+      cachedAccentBrush = accent as IBrush;
+      cachedMutedBrush = muted as IBrush;
+      cachedThemeBrushesValid = true;
+    }
     presentation.Update(
       displayedValue,
       documentMap,
@@ -886,8 +934,8 @@ public class FsusCodeEditor : TemplatedControl
       WordWrap,
       TabWidth,
       ShowLineNumbers,
-      accent as IBrush,
-      muted as IBrush);
+      cachedAccentBrush,
+      cachedMutedBrush);
   }
 
   private void OnRealizedLinesChanged(

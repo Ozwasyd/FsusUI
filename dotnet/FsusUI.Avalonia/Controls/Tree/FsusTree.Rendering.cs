@@ -23,15 +23,41 @@ public partial class FsusTree
       return;
     }
     renderedRows.Clear();
+    rowNodeViews.Clear();
     RowChildren.Clear();
     var resolvedMinHeight = ResolveRowMinHeight();
     var resolvedPadding = ResolveRowPadding();
+    var hasCreateEdit = ActiveInlineEdit is { Kind: FsusTreeInlineEditKind.Create };
+    if (!hasCreateEdit && flattenedNodes.Count > 0)
+    {
+      var builtRows = new Control[flattenedNodes.Count];
+      for (var i = 0; i < flattenedNodes.Count; i += 1)
+      {
+        var view = flattenedNodes[i];
+        var context = CreateRowContext(view);
+        var row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
+        renderedRows[view.Node.Key] = row;
+        rowNodeViews[row] = view;
+        builtRows[i] = row;
+      }
+      if (!usingViewport)
+      {
+        rowsPanel.Children.AddRange(builtRows);
+      }
+      else
+      {
+        virtualRows.AddRange(builtRows);
+      }
+      return;
+    }
+
     foreach (var view in flattenedNodes)
     {
       var node = view.Node;
       var context = CreateRowContext(view);
       var row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
       renderedRows[node.Key] = row;
+      rowNodeViews[row] = view;
       RowChildren.Add(row);
 
       if (
@@ -60,8 +86,10 @@ public partial class FsusTree
     }
     foreach (var key in renderedRows.Keys.Where(key => !visibleKeys.Contains(key)).ToArray())
     {
-      RowChildren.Remove(renderedRows[key]);
+      var oldRow = renderedRows[key];
+      RowChildren.Remove(oldRow);
       renderedRows.Remove(key);
+      rowNodeViews.Remove(oldRow);
     }
 
     var resolvedMinHeight = ResolveRowMinHeight();
@@ -74,6 +102,7 @@ public partial class FsusTree
       {
         row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
         renderedRows.Add(context.Key, row);
+        rowNodeViews[row] = view;
         RowChildren.Insert(index, row);
       }
       else
@@ -83,12 +112,15 @@ public partial class FsusTree
           previous.Position != context.Position || previous.SetSize != context.SetSize)
         {
           RowChildren.Remove(row);
+          rowNodeViews.Remove(row);
           row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
           renderedRows[context.Key] = row;
+          rowNodeViews[row] = view;
           RowChildren.Insert(index, row);
         }
         else
         {
+          rowNodeViews[row] = view;
           if (!ReferenceEquals(RowChildren[index], row))
           {
             RowChildren.Remove(row);
@@ -124,15 +156,123 @@ public partial class FsusTree
     var label = BuildNodeContent(view, context);
     Border row = usingViewport ? new FsusTreeViewportRow(viewportItems!) : new Border();
     row.Child = label;
-    row.MinHeight = minHeight;
-    row.Padding = padding;
-    row.Margin = new Thickness(Math.Max(0, view.Level - 1) * global::FsusUI.Avalonia.FsusTokens.Space5Thickness.Left, 0, 0, 0);
-    row.Focusable = false;
-    row.IsEnabled = !view.Node.IsDisabled;
+    if (view.Level > 1)
+    {
+      row.Margin = new Thickness((view.Level - 1) * global::FsusUI.Avalonia.FsusTokens.Space5Thickness.Left, 0, 0, 0);
+    }
     FsusComponentClasses.SetBaseClasses(row, "fsus-tree-row");
-    ApplyRowState(row, context, minHeight, padding);
-    row.PointerPressed += (_, e) => HandleRowPointerPressed(view, row, e);
+    ApplyRowState(row, context, minHeight, padding, isNewRow: true);
     return row;
+  }
+
+  private void OnRowsHostPointerPressed(object? sender, PointerPressedEventArgs e)
+  {
+    if (e.Handled)
+    {
+      return;
+    }
+    for (Visual? current = e.Source as Visual; current is not null && !ReferenceEquals(current, sender); current = current.GetVisualParent())
+    {
+      if (current is Border border && rowNodeViews.TryGetValue(border, out var view))
+      {
+        HandleRowPointerPressed(view, border, e);
+        return;
+      }
+    }
+  }
+
+  private void RefreshNodeSelectionFocus(string key)
+  {
+    if (RowPresenter is not null)
+    {
+      RefreshNodePresentation(key);
+      return;
+    }
+    if (string.IsNullOrEmpty(key) ||
+      !flattenedIndexByKey.TryGetValue(key, out var idx) ||
+      idx < 0 ||
+      idx >= flattenedNodes.Count ||
+      !renderedRows.TryGetValue(key, out var row))
+    {
+      return;
+    }
+    var view = flattenedNodes[idx];
+    var node = view.Node;
+    var isSelected = selectedKeys.Contains(key);
+    var isFocused = FocusedKey == key;
+    row.Classes.Set("fsus-selected", isSelected);
+    row.Classes.Set("fsus-focused", isFocused);
+    var expandable = IsExpandable(node);
+    var expanded = expandable && expandedKeys.Contains(key);
+    var lazy = lazyLoadStates.TryGetValue(key, out var lazyState) ? lazyState : (FsusTreeLazyLoadState?)null;
+    AutomationProperties.SetItemStatus(row, FormatRowItemStatus(isSelected, expandable, expanded, lazy, view.Level));
+  }
+
+  private static readonly string[] IdleItemStatusCache = BuildIdleItemStatusCache();
+
+  private static string[] BuildIdleItemStatusCache()
+  {
+    // 2 (selected) * 3 (leaf/collapsed/expanded) * 16 (levels 1..16) = 96 entries
+    var table = new string[96];
+    for (var sel = 0; sel < 2; sel += 1)
+    {
+      var selStr = sel == 1 ? "selected" : "not selected";
+      for (var exp = 0; exp < 3; exp += 1)
+      {
+        var expStr = exp == 0 ? "leaf" : exp == 1 ? "collapsed" : "expanded";
+        for (var lvl = 1; lvl <= 16; lvl += 1)
+        {
+          table[((sel * 3) + exp) * 16 + (lvl - 1)] =
+            $"{selStr}, {expStr}, idle, level {lvl.ToString(CultureInfo.InvariantCulture)}";
+        }
+      }
+    }
+    return table;
+  }
+
+  private static string FormatRowItemStatus(
+    bool isSelected,
+    bool isExpandable,
+    bool isExpanded,
+    FsusTreeLazyLoadState? lazyLoadState,
+    int level)
+  {
+    if (lazyLoadState is null && level >= 1 && level <= 16)
+    {
+      var expIdx = !isExpandable ? 0 : isExpanded ? 2 : 1;
+      return IdleItemStatusCache[((isSelected ? 3 : 0) + expIdx) * 16 + (level - 1)];
+    }
+    var loadState = lazyLoadState switch
+    {
+      FsusTreeLazyLoadState.Started => "started",
+      FsusTreeLazyLoadState.Completed => "completed",
+      FsusTreeLazyLoadState.Canceled => "canceled",
+      FsusTreeLazyLoadState.Failed => "failed",
+      _ => "idle",
+    };
+    return $"{(isSelected ? "selected" : "not selected")}, " +
+      $"{(isExpandable ? isExpanded ? "expanded" : "collapsed" : "leaf")}, " +
+      $"{loadState}, level {level.ToString(CultureInfo.InvariantCulture)}";
+  }
+
+  private void UpdateNodeContentInPlace(Border row, FsusTreeNodeView view, FsusTreeRowContext context)
+  {
+    if (RowPresenter is null &&
+      !(ActiveInlineEdit is { Kind: FsusTreeInlineEditKind.Rename, Key: var editKey } && editKey == view.Node.Key) &&
+      row.Child is FsusTreeLabel existingLabel)
+    {
+      var statePrefix = context.IsExpandable
+        ? context.IsExpanded ? "▾" : "▸"
+        : " ";
+      var nextText = $"{statePrefix} {view.Node.Label}";
+      if (!string.Equals(existingLabel.Text, nextText, StringComparison.Ordinal))
+      {
+        existingLabel.Text = nextText;
+      }
+      return;
+    }
+
+    row.Child = BuildNodeContent(view, context);
   }
 
   private Control BuildNodeContent(FsusTreeNodeView view, FsusTreeRowContext context)
@@ -194,34 +334,45 @@ public partial class FsusTree
     Border row,
     FsusTreeRowContext context,
     double minHeight,
-    Thickness padding)
+    Thickness padding,
+    bool isNewRow = false)
   {
     row.MinHeight = minHeight;
     row.Padding = padding;
-    row.IsEnabled = !context.IsDisabled;
-    FsusComponentClasses.Ensure(row, "fsus-selected", context.IsSelected);
-    FsusComponentClasses.Ensure(row, "fsus-focused", context.IsFocused);
-    FsusComponentClasses.Ensure(row, "fsus-disabled", context.IsDisabled);
-    FsusComponentClasses.Ensure(row, "fsus-expandable", context.IsExpandable);
+    if (!isNewRow || context.IsDisabled)
+    {
+      row.IsEnabled = !context.IsDisabled;
+    }
+    if (!isNewRow || context.IsSelected)
+    {
+      FsusComponentClasses.Ensure(row, "fsus-selected", context.IsSelected);
+    }
+    if (!isNewRow || context.IsFocused)
+    {
+      FsusComponentClasses.Ensure(row, "fsus-focused", context.IsFocused);
+    }
+    if (!isNewRow || context.IsDisabled)
+    {
+      FsusComponentClasses.Ensure(row, "fsus-disabled", context.IsDisabled);
+    }
+    if (!isNewRow || context.IsExpandable)
+    {
+      FsusComponentClasses.Ensure(row, "fsus-expandable", context.IsExpandable);
+    }
     AutomationProperties.SetAutomationId(row, $"fsus-tree-node-{context.Key}");
     AutomationProperties.SetName(row, context.Node.Label);
     AutomationProperties.SetControlTypeOverride(row, AutomationControlType.TreeItem);
     AutomationProperties.SetPositionInSet(row, context.Position);
     AutomationProperties.SetSizeOfSet(row, context.SetSize);
     AutomationProperties.SetLiveSetting(row, AutomationLiveSetting.Polite);
-    var loadState = context.LazyLoadState switch
-    {
-      FsusTreeLazyLoadState.Started => "started",
-      FsusTreeLazyLoadState.Completed => "completed",
-      FsusTreeLazyLoadState.Canceled => "canceled",
-      FsusTreeLazyLoadState.Failed => "failed",
-      _ => "idle",
-    };
     AutomationProperties.SetItemStatus(
       row,
-      $"{(context.IsSelected ? "selected" : "not selected")}, " +
-      $"{(context.IsExpandable ? context.IsExpanded ? "expanded" : "collapsed" : "leaf")}, " +
-      $"{loadState}, level {context.Level.ToString(CultureInfo.InvariantCulture)}");
+      FormatRowItemStatus(
+        context.IsSelected,
+        context.IsExpandable,
+        context.IsExpanded,
+        context.LazyLoadState,
+        context.Level));
   }
 
   private double ResolveRowMinHeight() =>
@@ -533,7 +684,8 @@ public partial class FsusTree
   {
     try
     {
-      CollectNodes(Nodes, currentPresentationNodes);
+      nodesByKey.Clear();
+      CollectNodes(Nodes, currentPresentationNodes, nodesByKey);
       foreach (var node in presentationSubscriptions)
       {
         if (!currentPresentationNodes.Contains(node))
@@ -559,7 +711,8 @@ public partial class FsusTree
 
   private static void CollectNodes(
     Collection<FsusTreeNode> nodes,
-    HashSet<FsusTreeNode> destination)
+    HashSet<FsusTreeNode> destination,
+    Dictionary<string, FsusTreeNode> keyIndex)
   {
     for (var index = 0; index < nodes.Count; index++)
     {
@@ -569,7 +722,8 @@ public partial class FsusTree
         continue;
       }
 
-      CollectNodes(node.Children, destination);
+      keyIndex.TryAdd(node.Key, node);
+      CollectNodes(node.Children, destination, keyIndex);
     }
   }
 
@@ -670,7 +824,6 @@ public partial class FsusTree
     FsusComponentClasses.Ensure(this, "fsus-multiple", SelectionMode == FsusTreeSelectionMode.Multiple);
     FsusComponentClasses.Ensure(this, "fsus-empty", flattenedNodes.Count == 0);
     AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(AccessibleName, FocusedKey));
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Tree);
     AutomationProperties.SetItemStatus(
       this,
       $"{flattenedNodes.Count.ToString(CultureInfo.InvariantCulture)} nodes, {selectedKeys.Count.ToString(CultureInfo.InvariantCulture)} selected");

@@ -187,9 +187,14 @@ public class FsusPaginationBar : ContentControl
 
 public class FsusDescriptionsItem : ContentControl
 {
+  private string? lastSyncedLabel;
+  private object? lastSyncedValue;
+  private bool hasSynced;
+
   public FsusDescriptionsItem()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-descriptions-item");
+    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Text);
     SyncState();
   }
 
@@ -206,18 +211,39 @@ public class FsusDescriptionsItem : ContentControl
 
   internal void SyncState()
   {
+    if (hasSynced &&
+      ReferenceEquals(lastSyncedLabel, Label) &&
+      ReferenceEquals(lastSyncedValue, Value))
+    {
+      return;
+    }
+    hasSynced = true;
+    lastSyncedLabel = Label;
+    lastSyncedValue = Value;
     AutomationProperties.SetName(this, DisplayText);
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Text);
   }
 }
 
 public class FsusDescriptions : ContentControl
 {
+  private readonly UniformGrid gridPanel;
+  private readonly double rowColumnSpacing;
+  private readonly List<(FsusDescriptionsItem Item, FsusText LabelText, FsusText ValueText)> rowControls = [];
+
   public FsusDescriptions()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-descriptions");
-    Items.CollectionChanged += (_, _) => SyncState();
-    SyncState();
+    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Group);
+    rowColumnSpacing = FsusTokens.Space2Thickness.Left;
+    gridPanel = new UniformGrid
+    {
+      Columns = ResolvedColumnCount,
+      Rows = 0,
+    };
+    gridPanel.Classes.Add("fsus-descriptions-grid");
+    Content = gridPanel;
+    Items.CollectionChanged += OnItemsChanged;
+    SyncHeaderState();
   }
 
   public string? AccessibleName { get; set; }
@@ -228,65 +254,127 @@ public class FsusDescriptions : ContentControl
 
   public void RefreshLayout(double availableWidth)
   {
-    ResolvedColumnCount = availableWidth < 480d ? 1 : Math.Max(1, Column);
+    var nextColumns = availableWidth < 480d ? 1 : Math.Max(1, Column);
     if (IsMeasureValid)
     {
-      ResolvedColumnCount = Math.Min(ResolvedColumnCount, Math.Max(1, (int)Math.Floor(availableWidth / 160d)));
+      nextColumns = Math.Min(nextColumns, Math.Max(1, (int)Math.Floor(availableWidth / 160d)));
     }
-
-    foreach (var item in Items)
+    ResolvedColumnCount = nextColumns;
+    if (gridPanel.Columns != nextColumns)
     {
-      item.SyncState();
+      gridPanel.Columns = nextColumns;
     }
 
-    SyncState();
+    for (var i = 0; i < Items.Count; i += 1)
+    {
+      var item = Items[i];
+      item.SyncState();
+      if (i < rowControls.Count && ReferenceEquals(rowControls[i].Item, item))
+      {
+        var (_, labelText, valueText) = rowControls[i];
+        if (!string.Equals(labelText.Text, item.Label, StringComparison.Ordinal))
+        {
+          labelText.Text = item.Label;
+        }
+        var nextVal = item.Value?.ToString() ?? string.Empty;
+        if (!string.Equals(valueText.Text, nextVal, StringComparison.Ordinal))
+        {
+          valueText.Text = nextVal;
+        }
+      }
+    }
+
+    SyncHeaderState();
   }
 
-  private void SyncState()
+  private void OnItemsChanged(
+    object? sender,
+    System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+  {
+    if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add &&
+      e.NewItems is not null &&
+      e.NewStartingIndex == rowControls.Count)
+    {
+      for (var i = 0; i < e.NewItems.Count; i += 1)
+      {
+        if (e.NewItems[i] is FsusDescriptionsItem item)
+        {
+          var (row, labelText, valueText) = BuildRow(item);
+          rowControls.Add((item, labelText, valueText));
+          gridPanel.Children.Add(row);
+        }
+      }
+      SyncHeaderState();
+      return;
+    }
+
+    if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Remove &&
+      e.OldItems is not null &&
+      e.OldStartingIndex >= 0 &&
+      e.OldStartingIndex + e.OldItems.Count <= rowControls.Count)
+    {
+      rowControls.RemoveRange(e.OldStartingIndex, e.OldItems.Count);
+      gridPanel.Children.RemoveRange(e.OldStartingIndex, e.OldItems.Count);
+      SyncHeaderState();
+      return;
+    }
+
+    RebuildRows();
+    SyncHeaderState();
+  }
+
+  private void SyncHeaderState()
   {
     FsusComponentClasses.Ensure(this, "fsus-bordered", Border);
     AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(AccessibleName, Items.Count));
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Group);
     AutomationProperties.SetItemStatus(this, $"{Items.Count.ToString(CultureInfo.InvariantCulture)} descriptions");
-    BuildVisualTree();
   }
 
-  private void BuildVisualTree()
+  private void RebuildRows()
   {
-    var panel = new UniformGrid
+    rowControls.Clear();
+    gridPanel.Children.Clear();
+    gridPanel.Columns = ResolvedColumnCount;
+    if (Items.Count == 0)
     {
-      Columns = ResolvedColumnCount,
-      Rows = 0,
-    };
-    panel.Classes.Add("fsus-descriptions-grid");
-    foreach (var item in Items)
-    {
-      var row = new Grid { ColumnSpacing = FsusTokens.Space2Thickness.Left };
-      row.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
-      row.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
-
-      var label = new FsusText
-      {
-        Text = item.Label,
-        IsTruncated = true,
-        Variant = FsusTextVariant.Muted,
-      };
-      label.Classes.Add("fsus-description-label");
-      var value = new FsusText
-      {
-        Text = item.Value?.ToString() ?? string.Empty,
-        IsTruncated = true,
-        Variant = FsusTextVariant.Body,
-      };
-      value.Classes.Add("fsus-description-value");
-      Grid.SetColumn(label, 0);
-      Grid.SetColumn(value, 1);
-      row.Children.Add(label);
-      row.Children.Add(value);
-      panel.Children.Add(row);
+      return;
     }
+    var rows = new Control[Items.Count];
+    for (var i = 0; i < Items.Count; i += 1)
+    {
+      var item = Items[i];
+      var (row, labelText, valueText) = BuildRow(item);
+      rowControls.Add((item, labelText, valueText));
+      rows[i] = row;
+    }
+    gridPanel.Children.AddRange(rows);
+  }
 
-    Content = panel;
+  private (Grid Row, FsusText LabelText, FsusText ValueText) BuildRow(FsusDescriptionsItem item)
+  {
+    var row = new Grid { ColumnSpacing = rowColumnSpacing };
+    row.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+    row.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+
+    var label = new FsusText
+    {
+      Text = item.Label,
+      IsTruncated = true,
+      Variant = FsusTextVariant.Muted,
+    };
+    label.Classes.Add("fsus-description-label");
+    var value = new FsusText
+    {
+      Text = item.Value?.ToString() ?? string.Empty,
+      IsTruncated = true,
+      Variant = FsusTextVariant.Body,
+    };
+    value.Classes.Add("fsus-description-value");
+    Grid.SetColumn(label, 0);
+    Grid.SetColumn(value, 1);
+    row.Children.Add(label);
+    row.Children.Add(value);
+    return (row, label, value);
   }
 }
 
@@ -325,14 +413,28 @@ public class FsusTimelineItem : ContentControl
   public string Timestamp { get; set; } = string.Empty;
   public FsusTimelineStatus Status { get; set; } = FsusTimelineStatus.Default;
 
+  private static readonly string[] TimelineStatusClasses =
+  [
+    "fsus-default",
+    "fsus-info",
+    "fsus-success",
+    "fsus-warning",
+    "fsus-danger",
+  ];
+
   internal void SyncState()
   {
-    foreach (var className in new[] { "fsus-default", "fsus-info", "fsus-success", "fsus-warning", "fsus-danger" })
+    var activeClass = TimelineStatusClasses[(int)Status];
+    for (var i = 0; i < TimelineStatusClasses.Length; i += 1)
     {
-      FsusComponentClasses.Ensure(this, className, false);
+      var className = TimelineStatusClasses[i];
+      if (!ReferenceEquals(className, activeClass))
+      {
+        FsusComponentClasses.Ensure(this, className, false);
+      }
     }
+    FsusComponentClasses.Ensure(this, activeClass, true);
 
-    FsusComponentClasses.Ensure(this, $"fsus-{StatusName(Status)}", true);
     AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(Timestamp, Content));
     AutomationProperties.SetControlTypeOverride(this, AutomationControlType.ListItem);
     AutomationProperties.SetItemStatus(this, StatusName(Status));

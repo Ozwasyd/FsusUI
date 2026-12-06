@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { useFsusLocale } from '@fsusui/core'
 import FsusButton from '../button/FsusButton.vue'
 import { FsusCheckbox } from '../checkbox'
@@ -26,58 +26,93 @@ const emit = defineEmits<{ change: [value: Array<string | number>] }>()
 const { t } = useFsusLocale()
 const leftQuery = ref('')
 const rightQuery = ref('')
-const leftChecked = ref<Array<string | number>>([])
-const rightChecked = ref<Array<string | number>>([])
+const leftCheckedSet = shallowRef<Set<string | number>>(new Set())
+const rightCheckedSet = shallowRef<Set<string | number>>(new Set())
 
 const targetSet = computed(() => new Set(model.value))
-const leftCheckedSet = computed(() => new Set(leftChecked.value))
-const rightCheckedSet = computed(() => new Set(rightChecked.value))
+
+const indexedData = computed(() =>
+  filterable
+    ? data.map((item) => ({ item, lowerLabel: item.label.toLowerCase() }))
+    : null,
+)
 
 const partitioned = computed(() => {
   const src: FsusTransferItem[] = []
   const tgt: FsusTransferItem[] = []
+  const srcIndexed: Array<{ item: FsusTransferItem; lowerLabel: string }> = []
+  const tgtIndexed: Array<{ item: FsusTransferItem; lowerLabel: string }> = []
   const tSet = targetSet.value
-  for (let i = 0; i < data.length; i += 1) {
-    const item = data[i]!
-    if (tSet.has(item.key)) tgt.push(item)
-    else src.push(item)
+  const indexed = indexedData.value
+  if (indexed) {
+    for (let i = 0; i < indexed.length; i += 1) {
+      const entry = indexed[i]!
+      if (tSet.has(entry.item.key)) {
+        tgt.push(entry.item)
+        tgtIndexed.push(entry)
+      } else {
+        src.push(entry.item)
+        srcIndexed.push(entry)
+      }
+    }
+  } else {
+    for (let i = 0; i < data.length; i += 1) {
+      const item = data[i]!
+      if (tSet.has(item.key)) tgt.push(item)
+      else src.push(item)
+    }
   }
-  return { src, tgt }
+  return { src, tgt, srcIndexed, tgtIndexed }
 })
 
 const sourceItems = computed(() => {
   const q = leftQuery.value.toLowerCase()
   const base = partitioned.value.src
   if (!q) return base
-  return base.filter((item) => item.label.toLowerCase().includes(q))
+  const indexed = partitioned.value.srcIndexed
+  const out: FsusTransferItem[] = []
+  for (let i = 0; i < indexed.length; i += 1) {
+    const entry = indexed[i]!
+    if (entry.lowerLabel.includes(q)) out.push(entry.item)
+  }
+  return out
 })
 const targetItems = computed(() => {
   const q = rightQuery.value.toLowerCase()
   const base = partitioned.value.tgt
   if (!q) return base
-  return base.filter((item) => item.label.toLowerCase().includes(q))
+  const indexed = partitioned.value.tgtIndexed
+  const out: FsusTransferItem[] = []
+  for (let i = 0; i < indexed.length; i += 1) {
+    const entry = indexed[i]!
+    if (entry.lowerLabel.includes(q)) out.push(entry.item)
+  }
+  return out
 })
 
 const toggleKey = (side: 'left' | 'right', key: string | number) => {
-  const bucket = side === 'left' ? leftChecked : rightChecked
-  bucket.value = bucket.value.includes(key)
-    ? bucket.value.filter((k) => k !== key)
-    : [...bucket.value, key]
+  const bucket = side === 'left' ? leftCheckedSet : rightCheckedSet
+  const next = new Set(bucket.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  bucket.value = next
 }
 
 const moveRight = () => {
-  if (leftChecked.value.length === 0) return
-  const next = Array.from(new Set([...model.value, ...leftChecked.value]))
-  leftChecked.value = []
+  if (leftCheckedSet.value.size === 0) return
+  const nextSet = new Set(model.value)
+  for (const key of leftCheckedSet.value) nextSet.add(key)
+  const next = Array.from(nextSet)
+  leftCheckedSet.value = new Set()
   model.value = next
   emit('change', next)
 }
 
 const moveLeft = () => {
-  if (rightChecked.value.length === 0) return
-  const removeSet = new Set(rightChecked.value)
+  if (rightCheckedSet.value.size === 0) return
+  const removeSet = rightCheckedSet.value
   const next = model.value.filter((k) => !removeSet.has(k))
-  rightChecked.value = []
+  rightCheckedSet.value = new Set()
   model.value = next
   emit('change', next)
 }
@@ -88,7 +123,7 @@ const moveLeft = () => {
     <section class="fsus-transfer__panel">
       <header class="fsus-transfer__header">
         <span>{{ titles?.[0] ?? t('transfer.sourceTitle') }}</span>
-        <span class="fsus-transfer__count">{{ leftChecked.length }}/{{ sourceItems.length }}</span>
+        <span class="fsus-transfer__count">{{ leftCheckedSet.size }}/{{ sourceItems.length }}</span>
       </header>
       <div v-if="filterable" class="fsus-transfer__filter">
         <input
@@ -115,14 +150,14 @@ const moveLeft = () => {
       <FsusButton
         size="sm"
         icon="arrow-right"
-        :disabled="leftChecked.length === 0"
+        :disabled="leftCheckedSet.size === 0"
         ariaLabel="Move to target"
         @click="moveRight"
       />
       <FsusButton
         size="sm"
         icon="arrow-left"
-        :disabled="rightChecked.length === 0"
+        :disabled="rightCheckedSet.size === 0"
         ariaLabel="Move to source"
         @click="moveLeft"
       />
@@ -131,7 +166,7 @@ const moveLeft = () => {
     <section class="fsus-transfer__panel">
       <header class="fsus-transfer__header">
         <span>{{ titles?.[1] ?? t('transfer.targetTitle') }}</span>
-        <span class="fsus-transfer__count">{{ rightChecked.length }}/{{ targetItems.length }}</span>
+        <span class="fsus-transfer__count">{{ rightCheckedSet.size }}/{{ targetItems.length }}</span>
       </header>
       <div v-if="filterable" class="fsus-transfer__filter">
         <input

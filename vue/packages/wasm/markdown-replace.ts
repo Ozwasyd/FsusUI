@@ -244,25 +244,6 @@ const resolveInsertPrepared = (
   return null
 }
 
-const remapRanges = (
-  ranges: readonly { readonly start: number; readonly end: number }[],
-  from: number,
-  to: number,
-  insertLength: number,
-) => {
-  const delta = insertLength - (to - from)
-  const remaining: { start: number; end: number }[] = []
-  for (let i = 0; i < ranges.length; i += 1) {
-    const range = ranges[i]!
-    if (range.end <= from) {
-      remaining.push({ start: range.start, end: range.end })
-    } else if (range.start >= to) {
-      remaining.push({ start: range.start + delta, end: range.end + delta })
-    }
-  }
-  return remaining
-}
-
 const freezePlan = (plan: MarkdownReplacePlan): MarkdownReplacePlan =>
   Object.freeze({
     changes: Object.freeze(plan.changes),
@@ -320,23 +301,31 @@ export const planMarkdownReplaceCurrentInSet = (
   const planned = planMarkdownReplaceCurrent(document, current, replacement)
   if (!isMarkdownReplacePlan(planned)) return planned
   const change = planned.changes[0]!
-  const survivorRanges: { readonly start: number; readonly end: number }[] = []
-  for (let i = 0; i < matches.length; i += 1) {
-    if (i !== currentIndex) survivorRanges.push(matches[i]!.range)
-  }
-  const remaining = remapRanges(
-    survivorRanges,
-    change.from,
-    change.to,
-    change.insert.length,
-  )
-  const targetOffset = change.from + change.insert.length
+  const from = change.from
+  const to = change.to
+  const delta = change.insert.length - (to - from)
+  const targetOffset = from + change.insert.length
+
+  const remaining: { readonly start: number; readonly end: number }[] = []
   let nextIndex = -1
-  for (let i = 0; i < remaining.length; i += 1) {
-    if (remaining[i]!.start >= targetOffset) {
-      nextIndex = i
-      break
+  for (let i = 0; i < matches.length; i += 1) {
+    if (i === currentIndex) continue
+    const range = matches[i]!.range
+    let mappedStart: number
+    let mappedEnd: number
+    if (range.end <= from) {
+      mappedStart = range.start
+      mappedEnd = range.end
+    } else if (range.start >= to) {
+      mappedStart = range.start + delta
+      mappedEnd = range.end + delta
+    } else {
+      continue
     }
+    if (nextIndex === -1 && mappedStart >= targetOffset) {
+      nextIndex = remaining.length
+    }
+    remaining.push(Object.freeze({ start: mappedStart, end: mappedEnd }))
   }
   return freezePlan({
     ...planned,

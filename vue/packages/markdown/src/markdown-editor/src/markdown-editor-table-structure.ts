@@ -30,32 +30,48 @@ const createStableTableProjection = (
     documentIdentity,
   )
 
-const createTableAuthorities = (
-  source: string,
-  documentIdentity: MarkdownDocumentIdentity,
-) =>
-  createStableTableProjection(source, documentIdentity).nodes.filter(
-    (node) =>
-      node.kind === 'table' &&
-      node.status === 'valid' &&
-      node.table !== undefined,
-  )
-
 const resolveTableAuthority = (
   source: string,
   documentIdentity: MarkdownDocumentIdentity,
   tableId: string,
-) =>
-  createTableAuthorities(source, documentIdentity).find(
-    (node) => node.id === tableId,
-  ) ?? null
+  projection?: MarkdownStableProjection,
+) => {
+  const proj = projection ?? createStableTableProjection(source, documentIdentity)
+  const resolved = proj.resolve(tableId)
+  if (
+    resolved.status === 'current' &&
+    resolved.node &&
+    resolved.node.kind === 'table' &&
+    resolved.node.status === 'valid' &&
+    resolved.node.table !== undefined
+  ) {
+    return resolved.node
+  }
+  return null
+}
+
+export const resolveMarkdownTableDimensions = (
+  source: string,
+  documentIdentity: MarkdownDocumentIdentity,
+  tableId: string,
+  projection?: MarkdownStableProjection,
+): { readonly rowCount: number; readonly columnCount: number } | null => {
+  const node = resolveTableAuthority(source, documentIdentity, tableId, projection)
+  if (!node?.table) return null
+  const rows = editableTableRows(node)
+  return {
+    rowCount: rows.length,
+    columnCount: rows[0]?.rawCellRanges.length ?? 0,
+  }
+}
 
 export const resolveMarkdownTableEntry = (
   source: string,
   documentIdentity: MarkdownDocumentIdentity,
   tableId: string,
+  projection?: MarkdownStableProjection,
 ) => {
-  const node = resolveTableAuthority(source, documentIdentity, tableId)
+  const node = resolveTableAuthority(source, documentIdentity, tableId, projection)
   return node
     ? Object.freeze({
         id: node.id,
@@ -69,7 +85,8 @@ export const resolveMarkdownTableIdentityStatus = (
   source: string,
   documentIdentity: MarkdownDocumentIdentity,
   tableId: string,
-) => createStableTableProjection(source, documentIdentity).resolve(tableId).status
+  projection?: MarkdownStableProjection,
+) => (projection ?? createStableTableProjection(source, documentIdentity)).resolve(tableId).status
 
 export interface MarkdownTableCellIdentity {
   readonly tableId: string
@@ -157,9 +174,21 @@ export const resolveMarkdownTableCellAtOffset = (
   const nodes = projection
     ? projection.nodes
     : createStableTableProjection(source, documentIdentity).nodes
+  // Binary search upper bound for nodes with rawRange.start < offset
+  let lo = 0
+  let hi = nodes.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (nodes[mid]!.rawRange.start < offset) lo = mid + 1
+    else hi = mid
+  }
   let table: MarkdownStableSyntaxNode | undefined
-  for (let i = 0; i < nodes.length; i += 1) {
+  for (let i = lo - 1; i >= 0; i -= 1) {
     const node = nodes[i]!
+    if (node.rawRange.end <= offset) {
+      if (node.parentRawRange === null) break
+      continue
+    }
     if (
       node.kind === 'table' &&
       node.status === 'valid' &&
@@ -174,11 +203,17 @@ export const resolveMarkdownTableCellAtOffset = (
   if (!table) return null
   const rows = editableTableRows(table)
   let row = -1
-  for (let i = 0; i < rows.length; i += 1) {
-    const candidate = rows[i]!
+  let rLo = 0
+  let rHi = rows.length
+  while (rLo < rHi) {
+    const mid = (rLo + rHi) >>> 1
+    if (rows[mid]!.rawRange.start <= offset) rLo = mid + 1
+    else rHi = mid
+  }
+  if (rLo > 0) {
+    const candidate = rows[rLo - 1]!
     if (offset >= candidate.rawRange.start && offset <= candidate.rawRange.end) {
-      row = i
-      break
+      row = rLo - 1
     }
   }
   if (row < 0) return null
@@ -210,8 +245,9 @@ export const resolveMarkdownTableCellCoordinates = (
   row: number,
   column: number,
   cellId?: string,
+  projection?: MarkdownStableProjection,
 ): MarkdownTableCellIdentity | null => {
-  const table = resolveTableAuthority(source, documentIdentity, tableId)
+  const table = resolveTableAuthority(source, documentIdentity, tableId, projection)
   if (!table) return null
   return cellIdentity(source, table, row, column, cellId)
 }

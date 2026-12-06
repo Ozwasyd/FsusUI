@@ -63,12 +63,20 @@ public class FsusCheckbox : CheckBox
 
   private bool? enabledBeforeLoading;
   private bool suppressGroupCallback;
+  internal bool? CachedIsChecked = false;
+  internal object? CachedItemValue;
+  internal bool CachedIsEnabled = true;
+  internal bool CachedIsLoading;
 
   internal FsusCheckboxGroup? OwnerGroup { get; set; }
 
   public FsusCheckbox()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-checkbox");
+    AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
+    AutomationProperties.SetControlTypeOverride(
+      this,
+      AutomationControlType.CheckBox);
     SyncClasses();
     SyncAutomation();
   }
@@ -176,6 +184,19 @@ public class FsusCheckbox : CheckBox
   {
     base.OnPropertyChanged(change);
 
+    if (change.Property == ItemValueProperty)
+    {
+      CachedItemValue = change.NewValue;
+    }
+    else if (change.Property == IsEnabledProperty)
+    {
+      CachedIsEnabled = change.NewValue is bool b && b;
+    }
+    else if (change.Property == IsLoadingProperty)
+    {
+      CachedIsLoading = change.NewValue is bool b && b;
+    }
+
     if (
       change.Property == SizeProperty ||
       change.Property == IsLoadingProperty ||
@@ -184,6 +205,10 @@ public class FsusCheckbox : CheckBox
       change.Property == IsThreeStateProperty ||
       change.Property == IsKeyboardFocusWithinProperty)
     {
+      if (change.Property == IsCheckedProperty)
+      {
+        CachedIsChecked = ToNullableBool(change.NewValue);
+      }
       SyncClasses();
     }
 
@@ -197,11 +222,14 @@ public class FsusCheckbox : CheckBox
     if (change.Property == IsCheckedProperty)
     {
       SyncAutomation();
-      var oldValue = ToNullableBool(change.OldValue);
-      var newValue = ToNullableBool(change.NewValue);
-      ValueChanged?.Invoke(
-        this,
-        new FsusCheckboxValueChangedEventArgs(oldValue, newValue, ItemValue));
+      if (ValueChanged is not null)
+      {
+        var oldValue = ToNullableBool(change.OldValue);
+        var newValue = CachedIsChecked;
+        ValueChanged.Invoke(
+          this,
+          new FsusCheckboxValueChangedEventArgs(oldValue, newValue, CachedItemValue));
+      }
 
       if (!suppressGroupCallback)
       {
@@ -232,11 +260,7 @@ public class FsusCheckbox : CheckBox
       AutomationProperties.SetName(this, AccessibleName!);
     }
 
-    AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
-    AutomationProperties.SetControlTypeOverride(
-      this,
-      AutomationControlType.CheckBox);
-    AutomationProperties.SetItemStatus(this, ResolveCheckedStatus(IsChecked));
+    AutomationProperties.SetItemStatus(this, ResolveCheckedStatus(CachedIsChecked));
   }
 
   private static string ResolveCheckedStatus(bool? value) =>
@@ -264,13 +288,18 @@ public class FsusCheckboxGroup : StackPanel
       FsusComponentSize.Md);
 
   private bool isSyncingChildren;
+  private bool skipNextSelectedValuesSync;
+  private bool sizeOfSetSyncQueued;
+  private bool sizeOfSetDirty;
   private readonly Dictionary<FsusCheckbox, bool> enabledBeforeGroupDisabled = [];
+  private readonly List<FsusCheckbox> cachedCheckboxes = [];
+  private readonly HashSet<object?> selectedValueSet = [];
 
   public FsusCheckboxGroup()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-checkbox-group");
     Spacing = 6;
-    Children.CollectionChanged += (_, _) => RefreshGroupState();
+    Children.CollectionChanged += OnChildrenCollectionChanged;
     SyncClasses();
   }
 
@@ -299,19 +328,133 @@ public class FsusCheckboxGroup : StackPanel
     SyncChildrenFromValues();
   }
 
+  private void OnChildrenCollectionChanged(
+    object? sender,
+    System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+  {
+    if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add &&
+      e.NewItems is not null &&
+      e.NewStartingIndex == Children.Count - e.NewItems.Count)
+    {
+      var prevCount = cachedCheckboxes.Count;
+      var addedCount = 0;
+      for (var i = 0; i < e.NewItems.Count; i += 1)
+      {
+        if (e.NewItems[i] is FsusCheckbox added)
+        {
+          cachedCheckboxes.Add(added);
+          addedCount += 1;
+        }
+      }
+      if (addedCount == 0)
+      {
+        return;
+      }
+
+      isSyncingChildren = true;
+      var totalCount = cachedCheckboxes.Count;
+      // Update previous last item's fsus-group-last class + sync newly added items in O(1);
+      // coalesce prior items' SizeOfSet update so N sequential Adds stay O(N) instead of O(N^2).
+      if (prevCount > 0)
+      {
+        FsusComponentClasses.Ensure(cachedCheckboxes[prevCount - 1], "fsus-group-last", false);
+        sizeOfSetDirty = true;
+        if (!sizeOfSetSyncQueued)
+        {
+          sizeOfSetSyncQueued = true;
+          global::Avalonia.Threading.Dispatcher.UIThread.Post(
+            FlushPendingSizeOfSet,
+            global::Avalonia.Threading.DispatcherPriority.Loaded);
+        }
+      }
+      for (var i = prevCount; i < totalCount; i += 1)
+      {
+        var checkbox = cachedCheckboxes[i];
+        checkbox.OwnerGroup = this;
+        if (checkbox.Size != Size)
+        {
+          checkbox.Size = Size;
+        }
+        var shouldBeChecked = selectedValueSet.Contains(checkbox.ItemValue);
+        if (checkbox.IsChecked != shouldBeChecked)
+        {
+          checkbox.SetCheckedFromGroup(shouldBeChecked);
+        }
+        FsusSelectionGroupState.SyncChild(this, checkbox, i, totalCount, enabledBeforeGroupDisabled);
+      }
+      isSyncingChildren = false;
+      return;
+    }
+
+    RebuildCheckboxCache();
+    RefreshGroupState();
+  }
+
+  private void FlushPendingSizeOfSet()
+  {
+    sizeOfSetSyncQueued = false;
+    if (!sizeOfSetDirty)
+    {
+      return;
+    }
+    sizeOfSetDirty = false;
+    var totalCount = cachedCheckboxes.Count;
+    for (var i = 0; i < totalCount; i += 1)
+    {
+      AutomationProperties.SetSizeOfSet(cachedCheckboxes[i], totalCount);
+    }
+  }
+
+  private void RebuildCheckboxCache()
+  {
+    cachedCheckboxes.Clear();
+    for (var i = 0; i < Children.Count; i += 1)
+    {
+      if (Children[i] is FsusCheckbox cb)
+      {
+        cachedCheckboxes.Add(cb);
+      }
+    }
+  }
+
   internal void UpdateSelectionFromChild(FsusCheckbox checkbox)
   {
-    if (isSyncingChildren || !checkbox.IsEnabled || checkbox.IsLoading)
+    if (isSyncingChildren || !checkbox.CachedIsEnabled || checkbox.CachedIsLoading)
     {
       SyncChildrenFromValues();
       return;
     }
 
-    SelectedValues = NormalizeSelectedValues(
-      Children
-        .OfType<FsusCheckbox>()
-        .Where(child => child.IsChecked == true)
-        .Select(child => child.ItemValue));
+    var count = 0;
+    for (var i = 0; i < cachedCheckboxes.Count; i += 1)
+    {
+      if (cachedCheckboxes[i].CachedIsChecked == true)
+      {
+        count += 1;
+      }
+    }
+    var normalized = count == 0 ? Array.Empty<object?>() : new object?[count];
+    selectedValueSet.Clear();
+    var pos = 0;
+    for (var i = 0; i < cachedCheckboxes.Count; i += 1)
+    {
+      var child = cachedCheckboxes[i];
+      if (child.CachedIsChecked == true)
+      {
+        var val = child.CachedItemValue;
+        normalized[pos++] = val;
+        selectedValueSet.Add(val);
+      }
+    }
+    skipNextSelectedValuesSync = true;
+    try
+    {
+      SetValue(SelectedValuesProperty, (IReadOnlyList<object?>)normalized);
+    }
+    finally
+    {
+      skipNextSelectedValuesSync = false;
+    }
   }
 
   protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -323,8 +466,16 @@ public class FsusCheckboxGroup : StackPanel
       change.OldValue is IReadOnlyList<object?> oldValue &&
       change.NewValue is IReadOnlyList<object?> newValue)
     {
-      SyncChildrenFromValues();
-      if (!oldValue.SequenceEqual(newValue))
+      if (!skipNextSelectedValuesSync)
+      {
+        selectedValueSet.Clear();
+        for (var i = 0; i < newValue.Count; i += 1)
+        {
+          selectedValueSet.Add(newValue[i]);
+        }
+        SyncChildrenFromValues();
+      }
+      if (!ListsEqual(oldValue, newValue))
       {
         SelectionChanged?.Invoke(
           this,
@@ -340,29 +491,54 @@ public class FsusCheckboxGroup : StackPanel
     }
   }
 
+  private static bool ListsEqual(IReadOnlyList<object?> a, IReadOnlyList<object?> b)
+  {
+    if (a.Count != b.Count) return false;
+    for (var i = 0; i < a.Count; i += 1)
+    {
+      if (!Equals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
   private IReadOnlyList<object?> NormalizeSelectedValues(
     IEnumerable<object?> values)
   {
-    var requested = values.ToArray();
-    return Children
-      .OfType<FsusCheckbox>()
-      .Where(child => requested.Any(value => Equals(value, child.ItemValue)))
-      .Select(child => child.ItemValue)
-      .ToArray();
+    var requested = new HashSet<object?>(values);
+    if (requested.Count == 0 || cachedCheckboxes.Count == 0)
+    {
+      return Array.Empty<object?>();
+    }
+    var result = new List<object?>(Math.Min(requested.Count, cachedCheckboxes.Count));
+    for (var i = 0; i < cachedCheckboxes.Count; i += 1)
+    {
+      var val = cachedCheckboxes[i].ItemValue;
+      if (requested.Contains(val))
+      {
+        result.Add(val);
+      }
+    }
+    return result.ToArray();
   }
 
   private void SyncChildrenFromValues()
   {
     isSyncingChildren = true;
-    var checkboxes = Children.OfType<FsusCheckbox>().ToArray();
-    for (var index = 0; index < checkboxes.Length; index++)
+    var count = cachedCheckboxes.Count;
+    for (var index = 0; index < count; index++)
     {
-      var checkbox = checkboxes[index];
+      var checkbox = cachedCheckboxes[index];
       checkbox.OwnerGroup = this;
-      checkbox.Size = Size;
-      checkbox.SetCheckedFromGroup(
-        SelectedValues.Any(value => Equals(value, checkbox.ItemValue)));
-      FsusSelectionGroupState.SyncChild(this, checkbox, index, checkboxes.Length, enabledBeforeGroupDisabled);
+      if (checkbox.Size != Size)
+      {
+        checkbox.Size = Size;
+      }
+      var shouldBeChecked = selectedValueSet.Contains(checkbox.ItemValue);
+      if (checkbox.IsChecked != shouldBeChecked)
+      {
+        checkbox.SetCheckedFromGroup(shouldBeChecked);
+      }
+      FsusSelectionGroupState.SyncChild(this, checkbox, index, count, enabledBeforeGroupDisabled);
     }
     isSyncingChildren = false;
   }
@@ -392,12 +568,20 @@ public class FsusRadio : RadioButton
 
   private bool? enabledBeforeLoading;
   private bool suppressGroupCallback;
+  internal bool? CachedIsChecked = false;
+  internal object? CachedItemValue;
+  internal bool CachedIsEnabled = true;
+  internal bool CachedIsLoading;
 
   internal FsusRadioGroup? OwnerGroup { get; set; }
 
   public FsusRadio()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-radio");
+    AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
+    AutomationProperties.SetControlTypeOverride(
+      this,
+      AutomationControlType.RadioButton);
     SyncClasses();
     SyncAutomation();
   }
@@ -501,6 +685,21 @@ public class FsusRadio : RadioButton
   {
     base.OnPropertyChanged(change);
 
+    if (change.Property == ItemValueProperty)
+    {
+      var oldVal = CachedItemValue;
+      CachedItemValue = change.NewValue;
+      OwnerGroup?.OnChildItemValueChanged(this, oldVal, change.NewValue);
+    }
+    else if (change.Property == IsEnabledProperty)
+    {
+      CachedIsEnabled = change.NewValue is bool b && b;
+    }
+    else if (change.Property == IsLoadingProperty)
+    {
+      CachedIsLoading = change.NewValue is bool b && b;
+    }
+
     if (
       change.Property == SizeProperty ||
       change.Property == IsLoadingProperty ||
@@ -508,6 +707,10 @@ public class FsusRadio : RadioButton
       change.Property == IsCheckedProperty ||
       change.Property == IsKeyboardFocusWithinProperty)
     {
+      if (change.Property == IsCheckedProperty)
+      {
+        CachedIsChecked = change.NewValue is bool b ? b : null;
+      }
       SyncClasses();
     }
 
@@ -523,7 +726,7 @@ public class FsusRadio : RadioButton
       SyncAutomation();
       if (
         !suppressGroupCallback &&
-        IsChecked == true &&
+        CachedIsChecked == true &&
         OwnerGroup is not null)
       {
         OwnerGroup.SelectChild(this);
@@ -552,13 +755,9 @@ public class FsusRadio : RadioButton
       AutomationProperties.SetName(this, AccessibleName!);
     }
 
-    AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
-    AutomationProperties.SetControlTypeOverride(
-      this,
-      AutomationControlType.RadioButton);
     AutomationProperties.SetItemStatus(
       this,
-      IsChecked == true ? "checked" : "unchecked");
+      CachedIsChecked == true ? "checked" : "unchecked");
   }
 }
 
@@ -573,13 +772,22 @@ public class FsusRadioGroup : StackPanel
       FsusComponentSize.Md);
 
   private bool isSyncingChildren;
+  private bool sizeOfSetSyncQueued;
+  private bool sizeOfSetDirty;
+  private readonly string groupName;
   private readonly Dictionary<FsusRadio, bool> enabledBeforeGroupDisabled = [];
+  private readonly List<FsusRadio> cachedRadios = [];
+  private readonly Dictionary<object, FsusRadio> radioByValue = [];
+  private FsusRadio? nullValueRadio;
+  private FsusRadio? lastSelectedRadio;
+  private bool hasDuplicateValues;
 
   public FsusRadioGroup()
   {
+    groupName = $"fsus-radio-group-{GetHashCode()}";
     FsusComponentClasses.SetBaseClasses(this, "fsus-radio-group");
     Spacing = 6;
-    Children.CollectionChanged += (_, _) => RefreshGroupState();
+    Children.CollectionChanged += OnChildrenCollectionChanged;
     SyncClasses();
   }
 
@@ -603,37 +811,197 @@ public class FsusRadioGroup : StackPanel
     SyncChildrenFromValue();
   }
 
+  private void OnChildrenCollectionChanged(
+    object? sender,
+    System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+  {
+    if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add &&
+      e.NewItems is not null &&
+      e.NewStartingIndex == Children.Count - e.NewItems.Count)
+    {
+      var prevCount = cachedRadios.Count;
+      var addedCount = 0;
+      for (var i = 0; i < e.NewItems.Count; i += 1)
+      {
+        if (e.NewItems[i] is FsusRadio added)
+        {
+          cachedRadios.Add(added);
+          RegisterRadioValue(added);
+          addedCount += 1;
+        }
+      }
+      if (addedCount == 0)
+      {
+        return;
+      }
+
+      isSyncingChildren = true;
+      var totalCount = cachedRadios.Count;
+      var selected = SelectedValue;
+      var size = Size;
+      if (prevCount > 0)
+      {
+        cachedRadios[prevCount - 1].Classes.Set("fsus-group-last", false);
+        sizeOfSetDirty = true;
+        if (!sizeOfSetSyncQueued)
+        {
+          sizeOfSetSyncQueued = true;
+          global::Avalonia.Threading.Dispatcher.UIThread.Post(
+            FlushPendingSizeOfSet,
+            global::Avalonia.Threading.DispatcherPriority.Loaded);
+        }
+      }
+      for (var i = prevCount; i < totalCount; i += 1)
+      {
+        var radio = cachedRadios[i];
+        radio.OwnerGroup = this;
+        if (radio.Size != size)
+        {
+          radio.Size = size;
+        }
+        if (!string.Equals(radio.GroupName, groupName, StringComparison.Ordinal))
+        {
+          radio.GroupName = groupName;
+        }
+        var shouldBeChecked = Equals(selected, radio.CachedItemValue);
+        if (radio.CachedIsChecked != shouldBeChecked)
+        {
+          radio.SetCheckedFromGroup(shouldBeChecked);
+        }
+        if (shouldBeChecked)
+        {
+          lastSelectedRadio = radio;
+        }
+        FsusSelectionGroupState.SyncChild(this, radio, i, totalCount, enabledBeforeGroupDisabled);
+      }
+      isSyncingChildren = false;
+      return;
+    }
+
+    RebuildRadioCache();
+    RefreshGroupState();
+  }
+
+  private void RegisterRadioValue(FsusRadio radio)
+  {
+    var val = radio.CachedItemValue;
+    if (val is null)
+    {
+      if (nullValueRadio is not null && !ReferenceEquals(nullValueRadio, radio))
+      {
+        hasDuplicateValues = true;
+      }
+      nullValueRadio ??= radio;
+    }
+    else if (!radioByValue.TryAdd(val, radio))
+    {
+      hasDuplicateValues = true;
+    }
+  }
+
+  internal void OnChildItemValueChanged(FsusRadio radio, object? oldVal, object? newVal)
+  {
+    if (oldVal is null)
+    {
+      if (ReferenceEquals(nullValueRadio, radio))
+      {
+        nullValueRadio = null;
+      }
+    }
+    else if (radioByValue.TryGetValue(oldVal, out var existing) && ReferenceEquals(existing, radio))
+    {
+      radioByValue.Remove(oldVal);
+    }
+    RegisterRadioValue(radio);
+  }
+
+  private void FlushPendingSizeOfSet()
+  {
+    sizeOfSetSyncQueued = false;
+    if (!sizeOfSetDirty)
+    {
+      return;
+    }
+    sizeOfSetDirty = false;
+    var totalCount = cachedRadios.Count;
+    for (var i = 0; i < totalCount; i += 1)
+    {
+      AutomationProperties.SetSizeOfSet(cachedRadios[i], totalCount);
+    }
+  }
+
+  private void RebuildRadioCache()
+  {
+    cachedRadios.Clear();
+    radioByValue.Clear();
+    nullValueRadio = null;
+    hasDuplicateValues = false;
+    lastSelectedRadio = null;
+    for (var i = 0; i < Children.Count; i += 1)
+    {
+      if (Children[i] is FsusRadio r)
+      {
+        cachedRadios.Add(r);
+        RegisterRadioValue(r);
+      }
+    }
+  }
+
   public void SelectChild(FsusRadio radio)
   {
-    if (isSyncingChildren || !radio.IsEnabled || radio.IsLoading)
+    if (isSyncingChildren || !radio.CachedIsEnabled || radio.CachedIsLoading)
     {
       SyncChildrenFromValue();
       return;
     }
 
-    SelectedValue = radio.ItemValue;
+    SelectedValue = radio.CachedItemValue;
   }
 
   public void SelectAdjacent(FsusRadio radio, int offset)
   {
-    var radios = EnabledRadios().ToArray();
-    var index = Array.IndexOf(radios, radio);
-    if (index < 0 || radios.Length == 0)
+    var enabled = new List<FsusRadio>(cachedRadios.Count);
+    for (var i = 0; i < cachedRadios.Count; i += 1)
+    {
+      var r = cachedRadios[i];
+      if (r.CachedIsEnabled && !r.CachedIsLoading)
+      {
+        enabled.Add(r);
+      }
+    }
+    var index = enabled.IndexOf(radio);
+    if (index < 0 || enabled.Count == 0)
     {
       return;
     }
 
-    radios[(index + offset + radios.Length) % radios.Length].SelectValue();
+    enabled[(index + offset + enabled.Count) % enabled.Count].SelectValue();
   }
 
   public void SelectFirst()
   {
-    EnabledRadios().FirstOrDefault()?.SelectValue();
+    for (var i = 0; i < cachedRadios.Count; i += 1)
+    {
+      var r = cachedRadios[i];
+      if (r.CachedIsEnabled && !r.CachedIsLoading)
+      {
+        r.SelectValue();
+        return;
+      }
+    }
   }
 
   public void SelectLast()
   {
-    EnabledRadios().LastOrDefault()?.SelectValue();
+    for (var i = cachedRadios.Count - 1; i >= 0; i -= 1)
+    {
+      var r = cachedRadios[i];
+      if (r.CachedIsEnabled && !r.CachedIsLoading)
+      {
+        r.SelectValue();
+        return;
+      }
+    }
   }
 
   protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -642,7 +1010,7 @@ public class FsusRadioGroup : StackPanel
 
     if (change.Property == SelectedValueProperty)
     {
-      SyncChildrenFromValue();
+      SyncSelectedRadioDelta(change.NewValue);
       if (!Equals(change.OldValue, change.NewValue))
       {
         SelectionChanged?.Invoke(
@@ -661,21 +1029,63 @@ public class FsusRadioGroup : StackPanel
     }
   }
 
-  private IEnumerable<FsusRadio> EnabledRadios() =>
-    Children.OfType<FsusRadio>().Where(radio => radio.IsEnabled && !radio.IsLoading);
+  private void SyncSelectedRadioDelta(object? newValue)
+  {
+    if (hasDuplicateValues)
+    {
+      SyncChildrenFromValue();
+      return;
+    }
+
+    FsusRadio? nextSelected = newValue is null
+      ? nullValueRadio
+      : (radioByValue.TryGetValue(newValue, out var found) ? found : null);
+
+    isSyncingChildren = true;
+    if (lastSelectedRadio is not null && !ReferenceEquals(lastSelectedRadio, nextSelected))
+    {
+      if (lastSelectedRadio.CachedIsChecked == true)
+      {
+        lastSelectedRadio.SetCheckedFromGroup(false);
+      }
+    }
+    if (nextSelected is not null && nextSelected.CachedIsChecked != true)
+    {
+      nextSelected.SetCheckedFromGroup(true);
+    }
+    lastSelectedRadio = nextSelected;
+    isSyncingChildren = false;
+  }
 
   private void SyncChildrenFromValue()
   {
     isSyncingChildren = true;
-    var radios = Children.OfType<FsusRadio>().ToArray();
-    for (var index = 0; index < radios.Length; index++)
+    var count = cachedRadios.Count;
+    var selected = SelectedValue;
+    var size = Size;
+    lastSelectedRadio = null;
+    for (var index = 0; index < count; index++)
     {
-      var radio = radios[index];
+      var radio = cachedRadios[index];
       radio.OwnerGroup = this;
-      radio.Size = Size;
-      radio.GroupName = $"fsus-radio-group-{GetHashCode()}";
-      radio.SetCheckedFromGroup(Equals(SelectedValue, radio.ItemValue));
-      FsusSelectionGroupState.SyncChild(this, radio, index, radios.Length, enabledBeforeGroupDisabled);
+      if (radio.Size != size)
+      {
+        radio.Size = size;
+      }
+      if (!string.Equals(radio.GroupName, groupName, StringComparison.Ordinal))
+      {
+        radio.GroupName = groupName;
+      }
+      var shouldBeChecked = Equals(selected, radio.CachedItemValue);
+      if (radio.CachedIsChecked != shouldBeChecked)
+      {
+        radio.SetCheckedFromGroup(shouldBeChecked);
+      }
+      if (shouldBeChecked)
+      {
+        lastSelectedRadio = radio;
+      }
+      FsusSelectionGroupState.SyncChild(this, radio, index, count, enabledBeforeGroupDisabled);
     }
     isSyncingChildren = false;
   }

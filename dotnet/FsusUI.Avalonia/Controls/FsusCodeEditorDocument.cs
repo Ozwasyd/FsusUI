@@ -203,6 +203,7 @@ internal static class FsusMarkdownSourceHighlighter
     int end,
     List<FsusCodeEditorHighlightSpan> spans)
   {
+    var lineSpanStart = spans.Count;
     var cursor = start;
     var markerEnd = cursor;
     while (markerEnd < end && source[markerEnd] == '#')
@@ -219,9 +220,8 @@ internal static class FsusMarkdownSourceHighlighter
       }
     }
     else if (end - start >= 2 &&
-      (source.AsSpan(start, 2).SequenceEqual("- ") ||
-       source.AsSpan(start, 2).SequenceEqual("* ") ||
-       source.AsSpan(start, 2).SequenceEqual("> ")))
+      source[start + 1] == ' ' &&
+      source[start] is '-' or '*' or '>')
     {
       spans.Add(new(start, 1, FsusCodeEditorHighlightKind.Marker));
     }
@@ -229,7 +229,29 @@ internal static class FsusMarkdownSourceHighlighter
     HighlightDelimited(source, start, end, "**", FsusCodeEditorHighlightKind.Emphasis, spans);
     HighlightDelimited(source, start, end, "`", FsusCodeEditorHighlightKind.InlineCode, spans);
     HighlightLinks(source, start, end, spans);
+
+    var addedCount = spans.Count - lineSpanStart;
+    if (addedCount > 1)
+    {
+      // Keep spans sorted by Start per line so presentation never needs to copy & sort.
+      var sorted = true;
+      for (var i = lineSpanStart + 1; i < spans.Count; i += 1)
+      {
+        if (spans[i].Start < spans[i - 1].Start)
+        {
+          sorted = false;
+          break;
+        }
+      }
+      if (!sorted)
+      {
+        spans.Sort(lineSpanStart, addedCount, StartComparer);
+      }
+    }
   }
+
+  private static readonly IComparer<FsusCodeEditorHighlightSpan> StartComparer =
+    Comparer<FsusCodeEditorHighlightSpan>.Create(static (a, b) => a.Start.CompareTo(b.Start));
 
   private static void HighlightDelimited(
     string source,
@@ -278,7 +300,11 @@ internal static class FsusMarkdownSourceHighlighter
         return;
       }
       var labelClose = source.IndexOf(']', labelOpen + 1, end - labelOpen - 1);
-      if (labelClose < 0 || labelClose + 1 >= end || source[labelClose + 1] != '(')
+      if (labelClose < 0)
+      {
+        return;
+      }
+      if (labelClose + 1 >= end || source[labelClose + 1] != '(')
       {
         cursor = labelOpen + 1;
         continue;

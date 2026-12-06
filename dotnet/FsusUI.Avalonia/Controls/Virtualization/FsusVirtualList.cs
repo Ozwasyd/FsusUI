@@ -74,6 +74,7 @@ public class FsusVirtualList : ContentControl
   private readonly Dictionary<int, FsusVirtualListItemContainer> realizedContainers = [];
   private readonly List<KeyValuePair<int, FsusVirtualListItemContainer>> staleContainersScratch = [];
   private readonly List<int> missingIndicesScratch = [];
+  private readonly HashSet<int> retainedIndicesScratch = [];
   private readonly Dictionary<int, string> retainedItemKeys = [];
   private readonly Queue<FsusVirtualListItemContainer> containerPool = [];
   private readonly FsusVariableSizeIndex variableSizeIndex = new();
@@ -110,7 +111,7 @@ public class FsusVirtualList : ContentControl
       {
         ViewportSize = scrollViewer.Viewport.Height;
       }
-      RefreshWindow(updateScrollViewer: false);
+      RefreshWindow(updateScrollViewer: false, reconcileIdentities: false);
     };
     Content = scrollViewer;
     SyncState();
@@ -268,11 +269,13 @@ public class FsusVirtualList : ContentControl
     }
 
     realizedItems.Clear();
+    var runningOffset = startIndex < endIndex ? ResolveOffset(startIndex) : 0d;
     for (var index = startIndex; index < endIndex; index++)
     {
       var item = ResolveItem(index);
       var size = GetResolvedSize(index);
-      var offset = ResolveOffset(index);
+      var offset = runningOffset;
+      runningOffset += size;
       var container = realizedContainers[index];
       container.Bind(item, ItemTemplate, size);
       ContainerPrepared?.Invoke(container, index);
@@ -288,7 +291,38 @@ public class FsusVirtualList : ContentControl
 
     itemHost.Height = ResolveTotalSize();
     itemHost.MinWidth = Math.Max(1d, Bounds.Width);
-    RememberItemKeys();
+    if (!reconcileIdentities &&
+      ItemKeyProvider is not null &&
+      previousItemCount == ItemCount &&
+      ReferenceEquals(previousItemKeyProvider, ItemKeyProvider) &&
+      ReferenceEquals(previousItemProvider, ItemProvider) &&
+      ReferenceEquals(previousSourceProvider, SourceProvider))
+    {
+      for (var i = 0; i < staleContainersScratch.Count; i += 1)
+      {
+        var staleKey = staleContainersScratch[i].Key;
+        if (staleKey != FocusedIndex &&
+          !realizedContainers.ContainsKey(staleKey) &&
+          !measurementCache.ContainsKey(staleKey) &&
+          !loadedItemsByIndex.ContainsKey(staleKey))
+        {
+          retainedItemKeys.Remove(staleKey);
+        }
+      }
+      for (var i = 0; i < realizedItems.Count; i += 1)
+      {
+        var realized = realizedItems[i];
+        retainedItemKeys[realized.Index] = realized.Key;
+      }
+      if (FocusedIndex >= 0 && FocusedIndex < ItemCount && !retainedItemKeys.ContainsKey(FocusedIndex))
+      {
+        retainedItemKeys[FocusedIndex] = ResolveKey(FocusedIndex);
+      }
+    }
+    else
+    {
+      RememberItemKeys();
+    }
     // Restoring focus can request scrolling against the previous layout.
     // Apply the preserved anchor after that request.
     if (restoreFocusIndex is int focusedIndex && realizedContainers.TryGetValue(focusedIndex, out var focusedContainer))
@@ -315,12 +349,22 @@ public class FsusVirtualList : ContentControl
       return;
     }
 
-    var retainedIndices = realizedContainers.Keys
-      .Concat(measurementCache.Keys)
-      .Concat(loadedItemsByIndex.Keys)
-      .Append(FocusedIndex)
-      .Distinct();
-    foreach (var index in retainedIndices)
+    retainedIndicesScratch.Clear();
+    foreach (var index in realizedContainers.Keys)
+    {
+      retainedIndicesScratch.Add(index);
+    }
+    foreach (var index in measurementCache.Keys)
+    {
+      retainedIndicesScratch.Add(index);
+    }
+    foreach (var index in loadedItemsByIndex.Keys)
+    {
+      retainedIndicesScratch.Add(index);
+    }
+    retainedIndicesScratch.Add(FocusedIndex);
+
+    foreach (var index in retainedIndicesScratch)
     {
       if (index >= 0 && index < ItemCount)
       {
@@ -332,15 +376,35 @@ public class FsusVirtualList : ContentControl
   private bool ReconcileItemIdentities(out int? restoreFocusIndex)
   {
     restoreFocusIndex = null;
-    var focused = realizedContainers.Values.FirstOrDefault(container => container.IsKeyboardFocusWithin);
+    FsusVirtualListItemContainer? focused = null;
+    foreach (var container in realizedContainers.Values)
+    {
+      if (container.IsKeyboardFocusWithin)
+      {
+        focused = container;
+        break;
+      }
+    }
     var providerReplaced = !ReferenceEquals(previousItemKeyProvider, ItemKeyProvider) ||
       !ReferenceEquals(previousItemProvider, ItemProvider) ||
       !ReferenceEquals(previousSourceProvider, SourceProvider);
     // Provider rebuilds preserve the viewport independently of keyboard focus.
     // Unfocused growth through unchanged providers still requires insertion notification.
     if (ItemKeyProvider is null || ItemCount <= 0 ||
-      (ItemCount > previousItemCount && focused is null && !providerReplaced) ||
-      !retainedItemKeys.Any(pair => pair.Key >= ItemCount || ResolveKey(pair.Key) != pair.Value))
+      (ItemCount > previousItemCount && focused is null && !providerReplaced))
+    {
+      return false;
+    }
+    var hasMismatch = false;
+    foreach (var pair in retainedItemKeys)
+    {
+      if (pair.Key >= ItemCount || !string.Equals(ResolveKey(pair.Key), pair.Value, StringComparison.Ordinal))
+      {
+        hasMismatch = true;
+        break;
+      }
+    }
+    if (!hasMismatch)
     {
       return false;
     }

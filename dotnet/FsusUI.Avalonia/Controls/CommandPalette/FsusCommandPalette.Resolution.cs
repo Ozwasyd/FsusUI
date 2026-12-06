@@ -56,6 +56,8 @@ public partial class FsusCommandPalette
       OverlaySize.Height - 140);
     resultsList.Overscan = 2;
     resultsList.AccessibleName = ResultsAccessibleName;
+    resultsList.ItemKeyProvider = GetResolvedEntryKey;
+    resultsList.ItemProvider = BuildResultRow;
     resultsList.ContainerPrepared = SyncResultContainer;
 
     statusText.Classes.Add("fsus-command-palette-status");
@@ -77,7 +79,14 @@ public partial class FsusCommandPalette
     AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
   }
 
+  private readonly HashSet<FsusPlatformCommand> subscribedCommandSet = [];
   private TaskCompletionSource? searchSettledSource;
+  private string? lastStatusText;
+  private string? lastItemStatus;
+  private string? lastAccessibleName;
+
+  private string GetResolvedEntryKey(int index) =>
+    resolvedEntries[index].Result.CommandId;
 
   private void SignalSearchSettled()
   {
@@ -147,6 +156,7 @@ public partial class FsusCommandPalette
     var nodes = navigationPath.Count == 0
       ? CommandTree ?? []
       : navigationPath[^1].Items;
+    var hasQuery = !string.IsNullOrWhiteSpace(query);
 
     foreach (var node in nodes)
     {
@@ -158,12 +168,25 @@ public partial class FsusCommandPalette
         continue;
       }
 
+      if (hasQuery && node.Command is { } cmd && !string.IsNullOrWhiteSpace(cmd.Id))
+      {
+        var desc = cmd.Description ?? node.AccessibleDescription;
+        if (
+          !cmd.Id.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+          !cmd.Label.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+          desc?.Contains(query, StringComparison.OrdinalIgnoreCase) != true &&
+          cmd.Category?.Contains(query, StringComparison.OrdinalIgnoreCase) != true)
+        {
+          continue;
+        }
+      }
+
       var entry = ResolveNode(node);
       if (entry.Command is null && !entry.Result.HasChildren)
       {
         continue;
       }
-      if (Matches(entry.Result, query))
+      if (!hasQuery || Matches(entry.Result, query))
       {
         yield return entry;
       }
@@ -182,10 +205,18 @@ public partial class FsusCommandPalette
         : node.Id;
     }
 
-    var hasChildren = node.Items.Any((child) =>
-      !child.IsSeparator &&
-      !child.IsRecentGroup &&
-      child.Command?.IsEffectivelyVisible != false);
+    var hasChildren = false;
+    var childItems = node.Items;
+    for (var i = 0; i < childItems.Count; i += 1)
+    {
+      var child = childItems[i];
+      if (!child.IsSeparator && !child.IsRecentGroup && child.Command?.IsEffectivelyVisible != false)
+      {
+        hasChildren = true;
+        break;
+      }
+    }
+
     var enabled = command?.IsEffectivelyEnabled ?? hasChildren;
     return new ResolvedEntry(
       node,
@@ -236,21 +267,52 @@ public partial class FsusCommandPalette
   {
     var selectedId = SelectedCommandId;
     resolvedEntries.Clear();
-    resolvedEntries.AddRange(entries);
+    if (resolvedEntries.Capacity < entries.Count)
+    {
+      resolvedEntries.Capacity = entries.Count;
+    }
+    for (var i = 0; i < entries.Count; i += 1)
+    {
+      resolvedEntries.Add(entries[i]);
+    }
 
-    var preservedIndex = string.IsNullOrWhiteSpace(selectedId)
-      ? -1
-      : resolvedEntries.FindIndex((entry) =>
-        entry.Result.IsEnabled && entry.Result.CommandId == selectedId);
-    SelectedIndex = preservedIndex >= 0
-      ? preservedIndex
-      : InitialSelection == FsusCommandPaletteInitialSelection.FirstEnabled
-        ? resolvedEntries.FindIndex((entry) => entry.Result.IsEnabled)
-        : -1;
+    var preservedIndex = -1;
+    if (!string.IsNullOrWhiteSpace(selectedId))
+    {
+      for (var i = 0; i < resolvedEntries.Count; i += 1)
+      {
+        var result = resolvedEntries[i].Result;
+        if (result.IsEnabled && result.CommandId == selectedId)
+        {
+          preservedIndex = i;
+          break;
+        }
+      }
+    }
+
+    if (preservedIndex >= 0)
+    {
+      SelectedIndex = preservedIndex;
+    }
+    else if (InitialSelection == FsusCommandPaletteInitialSelection.FirstEnabled)
+    {
+      var firstEnabled = -1;
+      for (var i = 0; i < resolvedEntries.Count; i += 1)
+      {
+        if (resolvedEntries[i].Result.IsEnabled)
+        {
+          firstEnabled = i;
+          break;
+        }
+      }
+      SelectedIndex = firstEnabled;
+    }
+    else
+    {
+      SelectedIndex = -1;
+    }
 
     resultsList.ItemCount = resolvedEntries.Count;
-    resultsList.ItemKeyProvider = (index) => resolvedEntries[index].Result.CommandId;
-    resultsList.ItemProvider = BuildResultRow;
     resultsList.EmptyText = EmptyText;
     resultsList.RefreshWindow();
     AttachCommandSubscriptions();
@@ -292,11 +354,8 @@ public partial class FsusCommandPalette
     };
     label.Classes.Add("fsus-command-palette-result-label");
     copy.Children.Add(label);
-    var metadata = string.Join(
-      " · ",
-      new[] { result.Category, result.Description }
-        .Where((value) => !string.IsNullOrWhiteSpace(value)));
-    if (!string.IsNullOrWhiteSpace(metadata))
+    var metadata = FormatResultMetadata(result.Category, result.Description);
+    if (metadata.Length > 0)
     {
       var meta = new TextBlock
       {
@@ -340,17 +399,33 @@ public partial class FsusCommandPalette
       return;
     }
 
-    var index = SelectedIndex;
+    var previousIndex = SelectedIndex;
+    var index = previousIndex;
     for (var attempt = 0; attempt < resolvedEntries.Count; attempt++)
     {
       index = (index + direction + resolvedEntries.Count) % resolvedEntries.Count;
       if (resolvedEntries[index].Result.IsEnabled)
       {
         SelectedIndex = index;
-        SyncSelection();
+        SyncSelectionDelta(previousIndex, index);
         return;
       }
     }
+  }
+
+  private void SyncSelectionDelta(int previousIndex, int currentIndex)
+  {
+    ScrollSelectedIntoView();
+    foreach (var container in resultsList.RealizedContainers)
+    {
+      var idx = container.Index;
+      if (idx == previousIndex || idx == currentIndex)
+      {
+        SyncResultContainer(container, idx);
+      }
+    }
+
+    SyncState();
   }
 
   private void SyncSelection()
@@ -362,6 +437,35 @@ public partial class FsusCommandPalette
     }
 
     SyncState();
+  }
+
+  private static string FormatResultMetadata(string? category, string? description)
+  {
+    var hasCat = !string.IsNullOrWhiteSpace(category);
+    var hasDesc = !string.IsNullOrWhiteSpace(description);
+    if (hasCat && hasDesc)
+    {
+      return $"{category} · {description}";
+    }
+    return hasCat ? category! : hasDesc ? description! : string.Empty;
+  }
+
+  private static string FormatResultHelpText(string? category, string? description, string? shortcut)
+  {
+    var hasCat = !string.IsNullOrWhiteSpace(category);
+    var hasDesc = !string.IsNullOrWhiteSpace(description);
+    var hasShort = !string.IsNullOrWhiteSpace(shortcut);
+    return (hasCat, hasDesc, hasShort) switch
+    {
+      (false, false, false) => string.Empty,
+      (true, false, false) => category!,
+      (false, true, false) => description!,
+      (false, false, true) => shortcut!,
+      (true, true, false) => $"{category}, {description}",
+      (true, false, true) => $"{category}, {shortcut}",
+      (false, true, true) => $"{description}, {shortcut}",
+      (true, true, true) => $"{category}, {description}, {shortcut}",
+    };
   }
 
   private void SyncResultContainer(
@@ -382,10 +486,7 @@ public partial class FsusCommandPalette
     AutomationProperties.SetName(container, result.Label);
     AutomationProperties.SetHelpText(
       container,
-      string.Join(
-        ", ",
-        new[] { result.Category, result.Description, result.DisplayShortcut }
-          .Where((value) => !string.IsNullOrWhiteSpace(value))));
+      FormatResultHelpText(result.Category, result.Description, result.DisplayShortcut));
     AutomationProperties.SetItemStatus(
       container,
       selected
@@ -418,24 +519,25 @@ public partial class FsusCommandPalette
   private void AttachCommandSubscriptions()
   {
     DetachCommandSubscriptions();
-    foreach (var command in resolvedEntries
-      .Select((entry) => entry.Command)
-      .Where((command) => command is not null)
-      .Cast<FsusPlatformCommand>()
-      .Distinct())
+    for (var i = 0; i < resolvedEntries.Count; i += 1)
     {
-      command.StateChanged += OnCommandStateChanged;
-      subscribedCommands.Add(command);
+      var command = resolvedEntries[i].Command;
+      if (command is not null && subscribedCommandSet.Add(command))
+      {
+        command.StateChanged += OnCommandStateChanged;
+        subscribedCommands.Add(command);
+      }
     }
   }
 
   private void DetachCommandSubscriptions()
   {
-    foreach (var command in subscribedCommands)
+    for (var i = 0; i < subscribedCommands.Count; i += 1)
     {
-      command.StateChanged -= OnCommandStateChanged;
+      subscribedCommands[i].StateChanged -= OnCommandStateChanged;
     }
     subscribedCommands.Clear();
+    subscribedCommandSet.Clear();
   }
 
   private void OnCommandStateChanged(object? sender, EventArgs e)
@@ -514,11 +616,16 @@ public partial class FsusCommandPalette
     FsusComponentClasses.Ensure(this, "fsus-empty", resolvedEntries.Count == 0);
     FsusComponentClasses.Ensure(this, "fsus-nested", navigationPath.Count > 0);
 
-    navigationRow.IsVisible = navigationPath.Count > 0;
-    backButton.IsVisible = navigationPath.Count > 0;
-    pathText.Text = string.Join(" / ", CurrentPath);
+    var isNested = navigationPath.Count > 0;
+    navigationRow.IsVisible = isNested;
+    backButton.IsVisible = isNested;
+    var nextPathText = isNested ? string.Join(" / ", CurrentPath) : string.Empty;
+    if (!string.Equals(pathText.Text, nextPathText, StringComparison.Ordinal))
+    {
+      pathText.Text = nextPathText;
+    }
 
-    statusText.Text = State switch
+    var nextStatusText = State switch
     {
       FsusCommandPaletteState.Searching => SearchingText,
       FsusCommandPaletteState.Executing => BusyText,
@@ -528,6 +635,11 @@ public partial class FsusCommandPalette
       _ when resolvedEntries.Count == 0 => EmptyText,
       _ => $"{resolvedEntries.Count.ToString(CultureInfo.InvariantCulture)} commands",
     };
+    if (!string.Equals(lastStatusText, nextStatusText, StringComparison.Ordinal))
+    {
+      lastStatusText = nextStatusText;
+      statusText.Text = nextStatusText;
+    }
     var stateLower = State switch
     {
       FsusCommandPaletteState.Ready => "ready",
@@ -536,12 +648,20 @@ public partial class FsusCommandPalette
       FsusCommandPaletteState.Failed => "failed",
       _ => "closed",
     };
-    AutomationProperties.SetName(this, AccessibleName ?? "Command palette");
-    AutomationProperties.SetItemStatus(
-      this,
-      State == FsusCommandPaletteState.Closed
-        ? "closed"
-        : $"{stateLower}, {statusText.Text}");
+    var nextName = AccessibleName ?? "Command palette";
+    if (!string.Equals(lastAccessibleName, nextName, StringComparison.Ordinal))
+    {
+      lastAccessibleName = nextName;
+      AutomationProperties.SetName(this, nextName);
+    }
+    var nextItemStatus = State == FsusCommandPaletteState.Closed
+      ? "closed"
+      : $"{stateLower}, {nextStatusText}";
+    if (!string.Equals(lastItemStatus, nextItemStatus, StringComparison.Ordinal))
+    {
+      lastItemStatus = nextItemStatus;
+      AutomationProperties.SetItemStatus(this, nextItemStatus);
+    }
   }
 
   private static string ResolveHeader(FsusNativeMenuItemModel node) =>

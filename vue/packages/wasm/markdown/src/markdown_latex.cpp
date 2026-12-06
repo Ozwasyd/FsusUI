@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace fsusblog::wasm::markdown::latex {
 namespace {
@@ -203,29 +204,71 @@ private:
   std::size_t index_{ 0 };
 };
 
+enum class ast_kind : std::uint8_t {
+  mi_escaped = 0,
+  mi_raw = 1,
+  mn_escaped = 2,
+  mo_escaped = 3,
+  mo_raw = 4,
+  mspace_raw = 5,
+  row = 6,
+  group = 7,
+  paren = 8,
+  frac = 9,
+  sqrt = 10,
+  msub = 11,
+  msup = 12,
+  msubsup = 13
+};
+
+struct ast_node final {
+  ast_kind kind{ ast_kind::row };
+  std::uint32_t a{ 0 };
+  std::uint32_t b{ 0 };
+  std::uint32_t c{ 0 };
+  std::uint32_t next{ 0 };
+  std::string_view text;
+};
+
 class parser final {
 public:
-  explicit parser(std::string_view source, std::string& out) noexcept
+  explicit parser(std::string_view source, std::string& out)
     : tokenizer_(source),
       current_(tokenizer_.next()),
-      out_(out) {}
+      out_(out) {
+    nodes_.reserve(source.size() / 2 + 16);
+    // Index 0 is sentinel null node.
+    nodes_.push_back({});
+  }
 
   [[nodiscard]] bool parse_expression() {
-    const std::size_t start_len = out_.size();
-    const bool has_content = parse_row(token_kind::end);
-    if (!ok_ || !has_content || current_.kind != token_kind::end) {
+    const std::uint32_t root = parse_row(token_kind::end);
+    if (!ok_ || root == 0 || current_.kind != token_kind::end) {
       ok_ = false;
-      out_.resize(start_len);
       return false;
     }
+    serialize_iterative(root);
     return true;
   }
 
 private:
-  // Appends row into out_; returns true if >= 1 part was emitted.
-  bool parse_row(token_kind stop_kind = token_kind::end) {
-    const std::size_t row_start = out_.size();
-    std::size_t part_count = 0;
+  [[nodiscard]] std::uint32_t alloc_node(
+    ast_kind kind,
+    std::uint32_t a = 0,
+    std::uint32_t b = 0,
+    std::uint32_t c = 0,
+    std::string_view text = {}
+  ) {
+    const std::uint32_t id = static_cast<std::uint32_t>(nodes_.size());
+    nodes_.push_back({ kind, a, b, c, 0, text });
+    return id;
+  }
+
+  // Returns 0 if 0 parts emitted, single child id if 1 part, or row node id if >= 2 parts.
+  std::uint32_t parse_row(token_kind stop_kind = token_kind::end) {
+    std::uint32_t first = 0;
+    std::uint32_t last = 0;
+    std::uint32_t part_count = 0;
 
     while (ok_) {
       if (current_.kind == token_kind::end) {
@@ -235,56 +278,51 @@ private:
         break;
       }
 
-      if (part_count == 1) {
-        // Insert <mrow> before the first emitted part only when >= 2 parts exist
-        out_.insert(row_start, "<mrow>");
-      }
-
+      std::uint32_t child = 0;
       if (current_.kind == token_kind::op) {
         if (current_.text == "*") {
-          out_.append("<mo>&#x2217;</mo>");
+          child = alloc_node(ast_kind::mo_raw, 0, 0, 0, "&#x2217;");
         } else {
-          out_.append("<mo>");
-          append_escaped_html(out_, current_.text);
-          out_.append("</mo>");
+          child = alloc_node(ast_kind::mo_escaped, 0, 0, 0, current_.text);
         }
         advance();
-        ++part_count;
-        continue;
+      } else {
+        child = parse_atom();
+        if (!ok_ || child == 0) {
+          break;
+        }
       }
 
-      const std::size_t atom_start = out_.size();
-      if (!parse_atom() || !ok_ || out_.size() == atom_start) {
-        break;
+      if (first == 0) {
+        first = child;
+      } else {
+        nodes_[last].next = child;
       }
+      last = child;
       ++part_count;
     }
 
     if (!ok_ || part_count == 0) {
-      out_.resize(row_start);
-      return false;
+      return 0;
     }
-
-    if (part_count > 1) {
-      out_.append("</mrow>");
+    if (part_count == 1) {
+      return first;
     }
-    return true;
+    return alloc_node(ast_kind::row, first, part_count, 0);
   }
 
-  bool parse_primary() {
+  std::uint32_t parse_primary() {
     switch (current_.kind) {
-      case token_kind::identifier:
-        out_.append("<mi>");
-        append_escaped_html(out_, current_.text);
-        out_.append("</mi>");
+      case token_kind::identifier: {
+        const std::string_view text = current_.text;
         advance();
-        return true;
-      case token_kind::number:
-        out_.append("<mn>");
-        append_escaped_html(out_, current_.text);
-        out_.append("</mn>");
+        return alloc_node(ast_kind::mi_escaped, 0, 0, 0, text);
+      }
+      case token_kind::number: {
+        const std::string_view text = current_.text;
         advance();
-        return true;
+        return alloc_node(ast_kind::mn_escaped, 0, 0, 0, text);
+      }
       case token_kind::lbrace:
         advance();
         return parse_group();
@@ -295,159 +333,250 @@ private:
         return parse_command();
       default:
         ok_ = false;
-        return false;
+        return 0;
     }
   }
 
-  bool parse_atom() {
-    const std::size_t base_start = out_.size();
-    if (!parse_primary() || !ok_ || out_.size() == base_start) {
-      return false;
+  std::uint32_t parse_atom() {
+    const std::uint32_t base = parse_primary();
+    if (!ok_ || base == 0) {
+      return 0;
     }
 
     if (current_.kind != token_kind::underscore && current_.kind != token_kind::caret) {
-      return true;
+      return base;
     }
 
-    // Handle sub/superscripts
-    std::string sub_buf;
-    std::string sup_buf;
-    bool has_sub = false;
-    bool has_sup = false;
+    std::uint32_t sub = 0;
+    std::uint32_t sup = 0;
 
     while (current_.kind == token_kind::underscore || current_.kind == token_kind::caret) {
       const token_kind script_kind = current_.kind;
       advance();
-      const std::size_t val_start = out_.size();
-      const bool parsed = (current_.kind == token_kind::lbrace)
+      const std::uint32_t val = (current_.kind == token_kind::lbrace)
         ? (advance(), parse_group())
         : parse_primary();
-      if (!ok_ || !parsed || out_.size() == val_start) {
+      if (!ok_ || val == 0) {
         ok_ = false;
-        return false;
+        return 0;
       }
       if (script_kind == token_kind::underscore) {
-        sub_buf.assign(out_.data() + val_start, out_.size() - val_start);
-        has_sub = true;
+        sub = val;
       } else {
-        sup_buf.assign(out_.data() + val_start, out_.size() - val_start);
-        has_sup = true;
+        sup = val;
       }
-      out_.resize(val_start);
     }
 
-    if (has_sub && has_sup) {
-      out_.insert(base_start, "<msubsup>");
-      out_.append(sub_buf);
-      out_.append(sup_buf);
-      out_.append("</msubsup>");
-    } else if (has_sub) {
-      out_.insert(base_start, "<msub>");
-      out_.append(sub_buf);
-      out_.append("</msub>");
-    } else if (has_sup) {
-      out_.insert(base_start, "<msup>");
-      out_.append(sup_buf);
-      out_.append("</msup>");
+    if (sub != 0 && sup != 0) {
+      return alloc_node(ast_kind::msubsup, base, sub, sup);
     }
-    return true;
+    if (sub != 0) {
+      return alloc_node(ast_kind::msub, base, sub, 0);
+    }
+    if (sup != 0) {
+      return alloc_node(ast_kind::msup, base, sup, 0);
+    }
+    return base;
   }
 
-  bool parse_group() {
-    out_.append("<mrow>");
-    parse_row(token_kind::rbrace);
+  std::uint32_t parse_group() {
+    const std::uint32_t inner = parse_row(token_kind::rbrace);
     if (!ok_ || current_.kind != token_kind::rbrace) {
       ok_ = false;
-      return false;
+      return 0;
     }
     advance();
-    out_.append("</mrow>");
-    return true;
+    return alloc_node(ast_kind::group, inner);
   }
 
-  bool parse_parenthesized() {
-    out_.append("<mrow><mo>(</mo>");
-    parse_row(token_kind::rparen);
+  std::uint32_t parse_parenthesized() {
+    const std::uint32_t inner = parse_row(token_kind::rparen);
     if (!ok_ || current_.kind != token_kind::rparen) {
       ok_ = false;
-      return false;
+      return 0;
     }
     advance();
-    out_.append("<mo>)</mo></mrow>");
-    return true;
+    return alloc_node(ast_kind::paren, inner);
   }
 
-  bool parse_command() {
+  std::uint32_t parse_command() {
     const std::string_view name = current_.text;
     advance();
 
     if (name == "frac") {
       if (current_.kind != token_kind::lbrace) {
         ok_ = false;
-        return false;
+        return 0;
       }
       advance();
-      out_.append("<mfrac>");
-      if (!parse_group() || !ok_ || current_.kind != token_kind::lbrace) {
+      const std::uint32_t num = parse_group();
+      if (num == 0 || !ok_ || current_.kind != token_kind::lbrace) {
         ok_ = false;
-        return false;
+        return 0;
       }
       advance();
-      if (!parse_group() || !ok_) {
-        return false;
+      const std::uint32_t den = parse_group();
+      if (den == 0 || !ok_) {
+        return 0;
       }
-      out_.append("</mfrac>");
-      return true;
+      return alloc_node(ast_kind::frac, num, den);
     }
 
     if (name == "sqrt") {
       if (current_.kind != token_kind::lbrace) {
         ok_ = false;
-        return false;
+        return 0;
       }
       advance();
-      out_.append("<msqrt>");
-      if (!parse_group() || !ok_) {
-        return false;
+      const std::uint32_t inner = parse_group();
+      if (inner == 0 || !ok_) {
+        return 0;
       }
-      out_.append("</msqrt>");
-      return true;
+      return alloc_node(ast_kind::sqrt, inner);
     }
 
     if (name.size() == 1) {
       switch (name[0]) {
-        case ',': out_.append("<mspace width=\"0.167em\"></mspace>"); return true;
-        case ':': out_.append("<mspace width=\"0.222em\"></mspace>"); return true;
-        case ';': out_.append("<mspace width=\"0.278em\"></mspace>"); return true;
-        case '!': out_.append("<mspace width=\"-0.167em\"></mspace>"); return true;
-        case ' ': out_.append("<mspace width=\"0.25em\"></mspace>"); return true;
+        case ',': return alloc_node(ast_kind::mspace_raw, 0, 0, 0, "<mspace width=\"0.167em\"></mspace>");
+        case ':': return alloc_node(ast_kind::mspace_raw, 0, 0, 0, "<mspace width=\"0.222em\"></mspace>");
+        case ';': return alloc_node(ast_kind::mspace_raw, 0, 0, 0, "<mspace width=\"0.278em\"></mspace>");
+        case '!': return alloc_node(ast_kind::mspace_raw, 0, 0, 0, "<mspace width=\"-0.167em\"></mspace>");
+        case ' ': return alloc_node(ast_kind::mspace_raw, 0, 0, 0, "<mspace width=\"0.25em\"></mspace>");
         default: break;
       }
     }
 
     if (const std::string_view op = lookup_symbol(kCommandOperators, name); !op.empty()) {
-      out_.append("<mo>");
-      out_.append(op);
-      out_.append("</mo>");
-      return true;
+      return alloc_node(ast_kind::mo_raw, 0, 0, 0, op);
     }
 
     if (const std::string_view greek = lookup_symbol(kGreekSymbols, name); !greek.empty()) {
-      out_.append("<mi>");
-      out_.append(greek);
-      out_.append("</mi>");
-      return true;
+      return alloc_node(ast_kind::mi_raw, 0, 0, 0, greek);
     }
 
     if (is_function_name(name)) {
-      out_.append("<mi>");
-      out_.append(name);
-      out_.append("</mi>");
-      return true;
+      return alloc_node(ast_kind::mi_raw, 0, 0, 0, name);
     }
 
     ok_ = false;
-    return false;
+    return 0;
+  }
+
+  struct frame final {
+    std::uint32_t id;
+    std::uint8_t close_tag; // 0 = visit node, else emit close tag
+  };
+
+  void serialize_iterative(std::uint32_t root) {
+    std::vector<frame> stack;
+    stack.reserve(64);
+    stack.push_back({ root, 0 });
+
+    while (!stack.empty()) {
+      const frame f = stack.back();
+      stack.pop_back();
+
+      if (f.close_tag != 0) {
+        switch (f.close_tag) {
+          case 1: out_.append("</mrow>"); break;
+          case 2: out_.append("<mo>)</mo></mrow>"); break;
+          case 3: out_.append("</mfrac>"); break;
+          case 4: out_.append("</msqrt>"); break;
+          case 5: out_.append("</msub>"); break;
+          case 6: out_.append("</msup>"); break;
+          case 7: out_.append("</msubsup>"); break;
+          default: break;
+        }
+        continue;
+      }
+
+      const ast_node& node = nodes_[f.id];
+      switch (node.kind) {
+        case ast_kind::mi_escaped:
+          out_.append("<mi>");
+          append_escaped_html(out_, node.text);
+          out_.append("</mi>");
+          break;
+        case ast_kind::mi_raw:
+          out_.append("<mi>");
+          out_.append(node.text);
+          out_.append("</mi>");
+          break;
+        case ast_kind::mn_escaped:
+          out_.append("<mn>");
+          append_escaped_html(out_, node.text);
+          out_.append("</mn>");
+          break;
+        case ast_kind::mo_escaped:
+          out_.append("<mo>");
+          append_escaped_html(out_, node.text);
+          out_.append("</mo>");
+          break;
+        case ast_kind::mo_raw:
+          out_.append("<mo>");
+          out_.append(node.text);
+          out_.append("</mo>");
+          break;
+        case ast_kind::mspace_raw:
+          out_.append(node.text);
+          break;
+        case ast_kind::row: {
+          out_.append("<mrow>");
+          stack.push_back({ 0, 1 });
+          // Push children in reverse order using stack slice reversal (O(k), zero extra alloc)
+          const std::size_t base_pos = stack.size();
+          for (std::uint32_t cur = node.a; cur != 0; cur = nodes_[cur].next) {
+            stack.push_back({ cur, 0 });
+          }
+          std::reverse(stack.begin() + static_cast<std::ptrdiff_t>(base_pos), stack.end());
+          break;
+        }
+        case ast_kind::group:
+          out_.append("<mrow>");
+          stack.push_back({ 0, 1 });
+          if (node.a != 0) {
+            stack.push_back({ node.a, 0 });
+          }
+          break;
+        case ast_kind::paren:
+          out_.append("<mrow><mo>(</mo>");
+          stack.push_back({ 0, 2 });
+          if (node.a != 0) {
+            stack.push_back({ node.a, 0 });
+          }
+          break;
+        case ast_kind::frac:
+          out_.append("<mfrac>");
+          stack.push_back({ 0, 3 });
+          stack.push_back({ node.b, 0 });
+          stack.push_back({ node.a, 0 });
+          break;
+        case ast_kind::sqrt:
+          out_.append("<msqrt>");
+          stack.push_back({ 0, 4 });
+          stack.push_back({ node.a, 0 });
+          break;
+        case ast_kind::msub:
+          out_.append("<msub>");
+          stack.push_back({ 0, 5 });
+          stack.push_back({ node.b, 0 });
+          stack.push_back({ node.a, 0 });
+          break;
+        case ast_kind::msup:
+          out_.append("<msup>");
+          stack.push_back({ 0, 6 });
+          stack.push_back({ node.b, 0 });
+          stack.push_back({ node.a, 0 });
+          break;
+        case ast_kind::msubsup:
+          out_.append("<msubsup>");
+          stack.push_back({ 0, 7 });
+          stack.push_back({ node.c, 0 });
+          stack.push_back({ node.b, 0 });
+          stack.push_back({ node.a, 0 });
+          break;
+      }
+    }
   }
 
   [[gnu::always_inline]] void advance() noexcept {
@@ -457,6 +586,7 @@ private:
   tokenizer tokenizer_;
   token current_;
   std::string& out_;
+  std::vector<ast_node> nodes_;
   bool ok_{ true };
 };
 

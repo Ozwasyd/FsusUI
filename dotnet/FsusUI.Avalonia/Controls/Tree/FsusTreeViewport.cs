@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
+using Avalonia.Collections;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
@@ -16,9 +17,9 @@ namespace FsusUI.Avalonia.Controls;
 // Logical row controls stay addressable even when they do not enter the viewport.
 internal sealed class FsusTreeViewportItems : ItemsControl
 {
-  internal ObservableCollection<Control> Rows { get; }
+  internal AvaloniaList<Control> Rows { get; }
   protected override Type StyleKeyOverride => typeof(ItemsControl);
-  internal FsusTreeViewportItems(ObservableCollection<Control> rows, FsusTree tree)
+  internal FsusTreeViewportItems(AvaloniaList<Control> rows, FsusTree tree)
   {
     Rows = rows;
     // The legacy StackPanel paints into the tree padding. Only the outer tree

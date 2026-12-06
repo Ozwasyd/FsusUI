@@ -217,28 +217,41 @@ export const createFsusRafRefreshSampler = ({
 }
 
 export const createFsusRenderStageHistory = (limit = 32, alpha = 0.25) => {
-  const samples = new Map<FsusRenderPipelineStage, number[]>()
-  const ewma = new Map<FsusRenderPipelineStage, number>()
+  const cap = Math.max(1, Math.floor(limit))
+  const samples = new Map<
+    FsusRenderPipelineStage,
+    { buf: Float64Array; count: number; head: number; ewma: number }
+  >()
+  const scratch = new Float64Array(cap)
   const record = (stage: FsusRenderPipelineStage, durationMs: number) => {
     if (!Number.isFinite(durationMs) || durationMs < 0) return
-    const values = samples.get(stage) ?? []
-    values.push(durationMs)
-    if (values.length > limit) values.shift()
-    samples.set(stage, values)
-    ewma.set(
-      stage,
-      ewma.has(stage)
-        ? ewma.get(stage)! * (1 - alpha) + durationMs * alpha
-        : durationMs,
-    )
+    let entry = samples.get(stage)
+    if (!entry) {
+      entry = { buf: new Float64Array(cap), count: 0, head: 0, ewma: durationMs }
+      samples.set(stage, entry)
+    } else {
+      entry.ewma = entry.ewma * (1 - alpha) + durationMs * alpha
+    }
+    entry.buf[entry.head] = durationMs
+    entry.head = (entry.head + 1) % cap
+    if (entry.count < cap) entry.count += 1
   }
   const snapshot = (stage: FsusRenderPipelineStage): FsusRenderStageStats => {
-    const values = [...(samples.get(stage) ?? [])].sort((a, b) => a - b)
+    const entry = samples.get(stage)
+    if (!entry || entry.count === 0) {
+      return { ewmaMs: 0, p50Ms: 0, p95Ms: 0, sampleCount: 0 }
+    }
+    const len = entry.count
+    const view = scratch.subarray(0, len)
+    for (let i = 0; i < len; i += 1) {
+      view[i] = entry.buf[i]!
+    }
+    view.sort()
     return {
-      ewmaMs: roundBudgetNumber(ewma.get(stage) ?? 0),
-      p50Ms: roundBudgetNumber(percentile(values, 0.5)),
-      p95Ms: roundBudgetNumber(percentile(values, 0.95)),
-      sampleCount: values.length,
+      ewmaMs: roundBudgetNumber(entry.ewma),
+      p50Ms: roundBudgetNumber(view[Math.min(len - 1, Math.floor(len * 0.5))] ?? 0),
+      p95Ms: roundBudgetNumber(view[Math.min(len - 1, Math.floor(len * 0.95))] ?? 0),
+      sampleCount: len,
     }
   }
   return { record, snapshot }

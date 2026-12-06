@@ -69,8 +69,40 @@ public class FsusForm : StackPanel
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-form");
     Spacing = 12;
-    Children.CollectionChanged += (_, _) => RefreshFormState();
+    Children.CollectionChanged += OnChildrenCollectionChanged;
     SyncClasses();
+  }
+
+  private void OnChildrenCollectionChanged(
+    object? sender,
+    System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+  {
+    if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add &&
+      e.NewItems is not null &&
+      e.NewStartingIndex == Children.Count - e.NewItems.Count)
+    {
+      var added = new List<FsusFormItem>(e.NewItems.Count);
+      for (var i = 0; i < e.NewItems.Count; i += 1)
+      {
+        if (e.NewItems[i] is Control ctrl)
+        {
+          CollectFieldsInto(ctrl, added);
+        }
+      }
+      for (var i = 0; i < added.Count; i += 1)
+      {
+        var field = added[i];
+        if (!string.IsNullOrWhiteSpace(field.FieldName))
+        {
+          fields.Add(field);
+          field.OwnerForm = this;
+          field.ApplyFormState(LabelPosition, Size, !IsEnabled);
+        }
+      }
+      return;
+    }
+
+    RefreshFormState();
   }
 
   public event EventHandler<FsusFormFieldValidatedEventArgs>? FieldValidated;
@@ -167,22 +199,39 @@ public class FsusForm : StackPanel
   public void RefreshFormState()
   {
     SyncClasses();
-    var nextFields = Children
-      .OfType<Control>()
-      .SelectMany(CollectFields)
-      .Where(field => !string.IsNullOrWhiteSpace(field.FieldName))
-      .ToArray();
-
-    foreach (var field in fields.Except(nextFields))
+    var nextFields = new List<FsusFormItem>(Children.Count);
+    for (var i = 0; i < Children.Count; i += 1)
     {
-      field.OwnerForm = null;
+      CollectFieldsInto(Children[i], nextFields);
+    }
+
+    var nextSet = new HashSet<FsusFormItem>(nextFields.Count);
+    for (var i = nextFields.Count - 1; i >= 0; i -= 1)
+    {
+      if (string.IsNullOrWhiteSpace(nextFields[i].FieldName))
+      {
+        nextFields.RemoveAt(i);
+      }
+      else
+      {
+        nextSet.Add(nextFields[i]);
+      }
+    }
+
+    for (var i = 0; i < fields.Count; i += 1)
+    {
+      if (!nextSet.Contains(fields[i]))
+      {
+        fields[i].OwnerForm = null;
+      }
     }
 
     fields.Clear();
     fields.AddRange(nextFields);
 
-    foreach (var field in fields)
+    for (var i = 0; i < fields.Count; i += 1)
     {
+      var field = fields[i];
       field.OwnerForm = this;
       field.ApplyFormState(LabelPosition, Size, !IsEnabled);
     }
@@ -219,26 +268,31 @@ public class FsusForm : StackPanel
       return fields.ToArray();
     }
 
-    var requested = fieldNames.ToArray();
-    return fields.Where(field => requested.Contains(field.FieldName)).ToArray();
+    var requested = new HashSet<string>(fieldNames, StringComparer.Ordinal);
+    var matched = new List<FsusFormItem>(Math.Min(requested.Count, fields.Count));
+    for (var i = 0; i < fields.Count; i += 1)
+    {
+      if (requested.Contains(fields[i].FieldName))
+      {
+        matched.Add(fields[i]);
+      }
+    }
+    return matched;
   }
 
-  private static IEnumerable<FsusFormItem> CollectFields(Control control)
+  private static void CollectFieldsInto(Control control, List<FsusFormItem> destination)
   {
     if (control is FsusFormItem formItem)
     {
-      yield return formItem;
-      yield break;
+      destination.Add(formItem);
+      return;
     }
 
     if (control is Panel panel)
     {
-      foreach (var child in panel.Children.OfType<Control>())
+      for (var i = 0; i < panel.Children.Count; i += 1)
       {
-        foreach (var field in CollectFields(child))
-        {
-          yield return field;
-        }
+        CollectFieldsInto(panel.Children[i], destination);
       }
     }
 
@@ -250,10 +304,7 @@ public class FsusForm : StackPanel
     };
     if (singleChild is not null)
     {
-      foreach (var field in CollectFields(singleChild))
-      {
-        yield return field;
-      }
+      CollectFieldsInto(singleChild, destination);
     }
   }
 

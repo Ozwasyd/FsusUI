@@ -4,11 +4,11 @@
   "source": {
     "toolVersion": "FsusUI.Avalonia.ApiTool@1.8.0",
     "assemblyVersion": "0.0.0.0",
-    "inputTreeHash": "347e826f05a446bdd8b19015c939a1a3db70eb1ee5a3c36e825b1dc94e2a3ae6",
+    "inputTreeHash": "e95be9ff481810f37d5092507c08301b33bd3e832c8446476b0b012ce6a4cd38",
     "compilerOptionsHash": "7e5271d568360ccb03852002c427b2d740466121049706513eb89a731476ad09",
     "dependencyVersionHash": "b0acaf728062500d48b252b58655a9fad423f83f197e79ddcdfff680a80ab71e",
     "contractSchemaVersion": "2.0.0",
-    "outputHash": "ba7ca8a5a3bb8239c2efcc6606b3d72f3ff009c61a24f0b7fce8e702e887d6f0"
+    "outputHash": "1e179423934349b70299256fdaaf12a82748affa0f6dd7902b1133be78bb23de"
   },
   "semanticTypes": [
     {
@@ -2614,11 +2614,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "$\u0022{(IsOpen ? \u0022open\u0022 : \u0022closed\u0022)} {SelectedValues.Count.ToString(CultureInfo.InvariantCulture)} selected\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusSelect.IsOpen",
-              "FsusUI.Avalonia.Controls.FsusSelect.SelectedValues"
-            ],
+            "valueExpression": "itemStatus",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusAutocomplete.SyncState"
           }
         ]
@@ -7029,7 +7026,7 @@
             "valueKnown": true,
             "value": "Control",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusCheckbox.SyncAutomation"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusCheckbox..ctor"
           },
           {
             "semantic": "name",
@@ -7053,7 +7050,7 @@
             "valueKnown": true,
             "value": "CheckBox",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusCheckbox.SyncAutomation"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusCheckbox..ctor"
           },
           {
             "semantic": "state",
@@ -7062,7 +7059,7 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "ResolveCheckedStatus(IsChecked)",
+            "valueExpression": "ResolveCheckedStatus(CachedIsChecked)",
             "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusCheckbox.SyncAutomation"
           }
@@ -9613,10 +9610,8 @@
             "action": "set",
             "nameKnown": true,
             "name": "fsus-active",
-            "conditionExpression": "IsActive",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusCollapseItem.IsActive"
-            ],
+            "conditionExpression": "cachedIsActive",
+            "publicDependencies": [],
             "sourceMember": "SyncClasses",
             "provider": "Ensure"
           },
@@ -9672,10 +9667,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "IsActive ? \u0022Expanded\u0022 : \u0022Collapsed\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusCollapseItem.IsActive"
-            ],
+            "valueExpression": "helpText",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusCollapseItem.SyncAutomation"
           },
           {
@@ -9685,10 +9678,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "string.IsNullOrEmpty(Title) ? fallback : Title",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusCollapseItem.Title"
-            ],
+            "valueExpression": "name",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusCollapseItem.SyncAutomation"
           }
         ]
@@ -10628,7 +10619,7 @@
             "targetKind": "owned-element-expression",
             "targetExpression": "container",
             "valueKnown": false,
-            "valueExpression": "string.Join(\u0022, \u0022, new[] { result.Category, result.Description, result.DisplayShortcut }.Where((value) =\u003E !string.IsNullOrWhiteSpace(value)))",
+            "valueExpression": "FormatResultHelpText(result.Category, result.Description, result.DisplayShortcut)",
             "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusCommandPalette.SyncResultContainer"
           },
@@ -10663,10 +10654,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "AccessibleName ?? \u0022Command palette\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusCommandPalette.AccessibleName"
-            ],
+            "valueExpression": "nextName",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusCommandPalette.SyncState"
           },
           {
@@ -10698,11 +10687,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "State == FsusCommandPaletteState.Closed ? \u0022closed\u0022 : $\u0022{stateLower}, {statusText.Text}\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusCommandPalette.State",
-              "FsusUI.Avalonia.Controls.FsusCommandPaletteState.Closed"
-            ],
+            "valueExpression": "nextItemStatus",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusCommandPalette.SyncState"
           }
         ]
@@ -12289,7 +12275,7 @@
             "valueKnown": true,
             "value": "MenuItem",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusContextMenuItem.SyncState"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusContextMenuItem..ctor"
           },
           {
             "semantic": "state",
@@ -15284,7 +15270,7 @@
             "publicDependencies": [
               "FsusUI.Avalonia.Controls.FsusDescriptions.Border"
             ],
-            "sourceMember": "SyncState",
+            "sourceMember": "SyncHeaderState",
             "provider": "Ensure"
           },
           {
@@ -15333,7 +15319,7 @@
               "FsusUI.Avalonia.Controls.FsusDescriptions.AccessibleName",
               "FsusUI.Avalonia.Controls.FsusDescriptions.Items"
             ],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusDescriptions.SyncState"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusDescriptions.SyncHeaderState"
           },
           {
             "semantic": "role",
@@ -15344,7 +15330,7 @@
             "valueKnown": true,
             "value": "Group",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusDescriptions.SyncState"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusDescriptions..ctor"
           },
           {
             "semantic": "state",
@@ -15357,7 +15343,7 @@
             "publicDependencies": [
               "FsusUI.Avalonia.Controls.FsusDescriptions.Items"
             ],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusDescriptions.SyncState"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusDescriptions.SyncHeaderState"
           }
         ]
       },
@@ -15496,7 +15482,7 @@
             "valueKnown": true,
             "value": "Text",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusDescriptionsItem.SyncState"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusDescriptionsItem..ctor"
           }
         ]
       },
@@ -16355,10 +16341,8 @@
             "action": "set",
             "nameKnown": true,
             "name": "fsus-closable",
-            "conditionExpression": "IsClosable",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusDocumentTab.IsClosable"
-            ],
+            "conditionExpression": "isClosable",
+            "publicDependencies": [],
             "sourceMember": "SyncDocumentState",
             "provider": "Ensure"
           },
@@ -16376,10 +16360,8 @@
             "action": "set",
             "nameKnown": true,
             "name": "fsus-dirty",
-            "conditionExpression": "IsDirty",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusDocumentTab.IsDirty"
-            ],
+            "conditionExpression": "isDirty",
+            "publicDependencies": [],
             "sourceMember": "SyncDocumentState",
             "provider": "Ensure"
           },
@@ -16437,10 +16419,8 @@
             "targetKind": "owned-element-expression",
             "targetExpression": "closeButton",
             "valueKnown": false,
-            "valueExpression": "IsDirty ? \u0022Close document with unsaved changes\u0022 : \u0022Close document\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusDocumentTab.IsDirty"
-            ],
+            "valueExpression": "isDirty ? \u0022Close document with unsaved changes\u0022 : \u0022Close document\u0022",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusDocumentTab.SyncDocumentState"
           },
           {
@@ -16450,10 +16430,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "IsDirty ? \u0022This document has unsaved changes.\u0022 : string.Empty",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusDocumentTab.IsDirty"
-            ],
+            "valueExpression": "isDirty ? \u0022This document has unsaved changes.\u0022 : string.Empty",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusDocumentTab.SyncDocumentState"
           },
           {
@@ -16500,7 +16478,7 @@
             "valueKnown": true,
             "value": "TabItem",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusDocumentTab.SyncDocumentState"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusDocumentTab..ctor"
           },
           {
             "semantic": "state",
@@ -16509,11 +16487,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "string.Join(\u0022, \u0022, IsSelected ? \u0022selected\u0022 : \u0022available\u0022, IsDirty ? \u0022unsaved changes\u0022 : \u0022saved\u0022, IsClosable ? \u0022closable\u0022 : \u0022not closable\u0022)",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusDocumentTab.IsClosable",
-              "FsusUI.Avalonia.Controls.FsusDocumentTab.IsDirty"
-            ],
+            "valueExpression": "ItemStatusTable[(isSelected ? 4 : 0) | (isDirty ? 2 : 0) | (isClosable ? 1 : 0)]",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusDocumentTab.SyncDocumentState"
           },
           {
@@ -17019,9 +16994,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "string.IsNullOrEmpty(SelectedKey) ? $\u0022{Documents.Count.ToString(CultureInfo.InvariantCulture)} documents\u0022 : $\u0022active {SelectedKey}, {Documents.Count.ToString(CultureInfo.InvariantCulture)} documents\u0022",
+            "valueExpression": "string.IsNullOrEmpty(SelectedKey) ? $\u0022{count.ToString(CultureInfo.InvariantCulture)} documents\u0022 : $\u0022active {SelectedKey}, {count.ToString(CultureInfo.InvariantCulture)} documents\u0022",
             "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusDocumentTabs.Documents",
               "FsusUI.Avalonia.Controls.FsusTabs.SelectedKey"
             ],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusDocumentTabs.SyncDocumentAutomation"
@@ -17043,11 +17017,9 @@
             "authority": "roslyn-automation-provider-interface",
             "targetKind": "automation-peer-owner",
             "targetExpression": "OnCreateAutomationPeer:this",
-            "valueKnown": false,
-            "valueExpression": "owner.Documents.Any((document) =\u003E document.IsEnabled)",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusDocumentTabs.Documents"
-            ],
+            "valueKnown": true,
+            "value": true,
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusDocumentTabs\u002BFsusDocumentTabsAutomationPeer.IsSelectionRequired"
           }
         ]
@@ -22666,7 +22638,7 @@
             "valueKnown": true,
             "value": "Control",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusInput.SyncAutomation"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusInput..ctor"
           },
           {
             "semantic": "name",
@@ -22701,7 +22673,7 @@
             "valueKnown": true,
             "value": "Edit",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusInput.SyncAutomation"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusInput..ctor"
           },
           {
             "semantic": "state",
@@ -22710,7 +22682,7 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "$\u0022invalid={IsInvalid.ToString(CultureInfo.InvariantCulture).ToLowerInvariant()}\u0022",
+            "valueExpression": "IsInvalid ? \u0022invalid=true\u0022 : \u0022invalid=false\u0022",
             "publicDependencies": [
               "FsusUI.Avalonia.Controls.FsusInput.IsInvalid"
             ],
@@ -25963,10 +25935,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "IsReadOnly ? \u0022Read-only multi-line Markdown text.\u0022 : \u0022Editable multi-line Markdown text.\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusMarkdownEditor.IsReadOnly"
-            ],
+            "valueExpression": "isReadOnly ? \u0022Read-only multi-line Markdown text.\u0022 : \u0022Editable multi-line Markdown text.\u0022",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusMarkdownEditor.SyncAutomationState"
           },
           {
@@ -32347,7 +32317,7 @@
             "publicDependencies": [
               "FsusUI.Avalonia.Controls.FsusMenu.IsCollapsed"
             ],
-            "sourceMember": "SyncState",
+            "sourceMember": "SyncMenuSelfState",
             "provider": "Ensure"
           },
           {
@@ -32377,7 +32347,7 @@
             "publicDependencies": [
               "FsusUI.Avalonia.Controls.FsusMenu.HasOpenPopupSurface"
             ],
-            "sourceMember": "SyncState",
+            "sourceMember": "SyncMenuSelfState",
             "provider": "Ensure"
           }
         ],
@@ -32403,11 +32373,9 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "AccessibleName ?? string.Empty",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusMenu.AccessibleName"
-            ],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusMenu.SyncState"
+            "valueExpression": "name",
+            "publicDependencies": [],
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusMenu.SyncMenuSelfState"
           },
           {
             "semantic": "role",
@@ -32418,7 +32386,7 @@
             "valueKnown": true,
             "value": "Menu",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusMenu.SyncState"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusMenu..ctor"
           },
           {
             "semantic": "state",
@@ -32427,11 +32395,9 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "string.IsNullOrWhiteSpace(SelectedKey) ? string.Empty : \u0022selected\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusMenu.SelectedKey"
-            ],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusMenu.SyncState"
+            "valueExpression": "status",
+            "publicDependencies": [],
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusMenu.SyncMenuSelfState"
           }
         ]
       },
@@ -32744,10 +32710,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "FsusComponentClasses.ResolveName(null, Header)",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusMenuNode.Header"
-            ],
+            "valueExpression": "name",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusMenuNode.SyncState"
           },
           {
@@ -32757,10 +32721,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "IsSelected ? \u0022selected\u0022 : IsEnabled ? \u0022available\u0022 : \u0022disabled\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusMenuNode.IsSelected"
-            ],
+            "valueExpression": "status",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusMenuNode.SyncState"
           }
         ]
@@ -36712,10 +36674,8 @@
             "action": "set",
             "nameKnown": true,
             "name": "fsus-disabled",
-            "conditionExpression": "IsDisabled",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusOption.IsDisabled"
-            ],
+            "conditionExpression": "disabled",
+            "publicDependencies": [],
             "sourceMember": "SyncState",
             "provider": "Ensure"
           },
@@ -36787,7 +36747,7 @@
             "valueKnown": true,
             "value": "ListItem",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusOption.SyncState"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusOption..ctor"
           },
           {
             "semantic": "state",
@@ -36796,10 +36756,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "$\u0022{(selected ? \u0022selected\u0022 : \u0022available\u0022)}{(IsDisabled ? \u0022 disabled\u0022 : string.Empty)}\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusOption.IsDisabled"
-            ],
+            "valueExpression": "selected ? (disabled ? \u0022selected disabled\u0022 : \u0022selected\u0022) : (disabled ? \u0022available disabled\u0022 : \u0022available\u0022)",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusOption.SyncState"
           },
           {
@@ -36809,10 +36767,9 @@
             "targetKind": "automation-peer-owner",
             "targetExpression": "OnCreateAutomationPeer:this",
             "valueKnown": false,
-            "valueExpression": "owner.ParentSelect?.SelectedValues.Any(value =\u003E FsusSelect.ValuesEqual(value, owner.Value)) == true",
+            "valueExpression": "owner.ParentSelect?.IsValueSelected(owner.Value) == true",
             "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusOption.Value",
-              "FsusUI.Avalonia.Controls.FsusSelect.SelectedValues"
+              "FsusUI.Avalonia.Controls.FsusOption.Value"
             ],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusOption\u002BFsusOptionAutomationPeer.IsSelected"
           }
@@ -41010,7 +40967,7 @@
             "valueKnown": true,
             "value": "Control",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusRadio.SyncAutomation"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusRadio..ctor"
           },
           {
             "semantic": "name",
@@ -41034,7 +40991,7 @@
             "valueKnown": true,
             "value": "RadioButton",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusRadio.SyncAutomation"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusRadio..ctor"
           },
           {
             "semantic": "state",
@@ -41043,7 +41000,7 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "IsChecked == true ? \u0022checked\u0022 : \u0022unchecked\u0022",
+            "valueExpression": "CachedIsChecked == true ? \u0022checked\u0022 : \u0022unchecked\u0022",
             "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusRadio.SyncAutomation"
           }
@@ -43772,7 +43729,7 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "ResolveAutomationName()",
+            "valueExpression": "name",
             "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusSelect.SyncState"
           },
@@ -43796,7 +43753,7 @@
             "valueKnown": true,
             "value": "ComboBox",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusSelect.SyncState"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusSelect..ctor"
           },
           {
             "semantic": "state",
@@ -43805,11 +43762,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "$\u0022{(IsOpen ? \u0022open\u0022 : \u0022closed\u0022)} {(IsMultiple ? \u0022multiple\u0022 : \u0022single\u0022)} {selectedValues.Count.ToString(CultureInfo.InvariantCulture)} selected\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusSelect.IsMultiple",
-              "FsusUI.Avalonia.Controls.FsusSelect.IsOpen"
-            ],
+            "valueExpression": "itemStatus",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusSelect.SyncState"
           },
           {
@@ -48479,11 +48433,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "IsSelected ? \u0022selected\u0022 : IsOpen ? \u0022expanded\u0022 : \u0022collapsed\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusMenuNode.IsSelected",
-              "FsusUI.Avalonia.Controls.FsusSubMenu.IsOpen"
-            ],
+            "valueExpression": "status",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusSubMenu.SyncState"
           }
         ]
@@ -48969,7 +48920,7 @@
             "valueKnown": true,
             "value": "Tab",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusTabPane.SyncState"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusTabPane..ctor"
           },
           {
             "semantic": "state",
@@ -51347,7 +51298,7 @@
             "valueKnown": true,
             "value": "Tab",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusTabs.SyncAutomation"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusTabs..ctor"
           },
           {
             "semantic": "state",
@@ -54471,10 +54422,9 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "!string.IsNullOrEmpty(DisplayText) ? DisplayText : FsusComponentClasses.ResolveName(AccessibleName, DisplayText)",
+            "valueExpression": "!string.IsNullOrEmpty(display) ? display : FsusComponentClasses.ResolveName(AccessibleName, display)",
             "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusTimeSelect.AccessibleName",
-              "FsusUI.Avalonia.Controls.FsusTimeSelect.DisplayText"
+              "FsusUI.Avalonia.Controls.FsusTimeSelect.AccessibleName"
             ],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusTimeSelect.SyncState"
           },
@@ -54487,7 +54437,7 @@
             "valueKnown": true,
             "value": "ComboBox",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusTimeSelect.SyncState"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusTimeSelect..ctor"
           },
           {
             "semantic": "state",
@@ -54496,10 +54446,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "string.IsNullOrEmpty(DisplayText) ? \u0022empty\u0022 : $\u0022selected {DisplayText}\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusTimeSelect.DisplayText"
-            ],
+            "valueExpression": "string.IsNullOrEmpty(display) ? \u0022empty\u0022 : $\u0022selected {display}\u0022",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusTimeSelect.SyncState"
           }
         ]
@@ -54869,7 +54817,7 @@
             "kind": "class",
             "action": "set",
             "nameKnown": false,
-            "nameExpression": "$\u0022fsus-{StatusName(Status)}\u0022",
+            "nameExpression": "activeClass",
             "conditionExpression": "true",
             "publicDependencies": [],
             "sourceMember": "SyncState",
@@ -56044,7 +55992,7 @@
             "valueKnown": true,
             "value": "Tree",
             "publicDependencies": [],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.SyncState"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusTree..ctor"
           },
           {
             "semantic": "state",
@@ -56080,11 +56028,12 @@
             "targetKind": "owned-element-expression",
             "targetExpression": "row",
             "valueKnown": false,
-            "valueExpression": "$\u0022{(context.IsSelected ? \u0022selected\u0022 : \u0022not selected\u0022)}, \u0022 \u002B $\u0022{(context.IsExpandable ? context.IsExpanded ? \u0022expanded\u0022 : \u0022collapsed\u0022 : \u0022leaf\u0022)}, \u0022 \u002B $\u0022{loadState}, level {context.Level.ToString(CultureInfo.InvariantCulture)}\u0022",
+            "valueExpression": "FormatRowItemStatus(context.IsSelected, context.IsExpandable, context.IsExpanded, context.LazyLoadState, context.Level)",
             "publicDependencies": [
               "FsusUI.Avalonia.Controls.FsusTreeRowContext.IsExpandable",
               "FsusUI.Avalonia.Controls.FsusTreeRowContext.IsExpanded",
               "FsusUI.Avalonia.Controls.FsusTreeRowContext.IsSelected",
+              "FsusUI.Avalonia.Controls.FsusTreeRowContext.LazyLoadState",
               "FsusUI.Avalonia.Controls.FsusTreeRowContext.Level"
             ],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.ApplyRowState"
@@ -58912,11 +58861,8 @@
             "action": "set",
             "nameKnown": true,
             "name": "fsus-empty",
-            "conditionExpression": "Items.Count == 0",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusUpload.Items",
-              "System.Collections.ObjectModel.Collection\u00601.Count"
-            ],
+            "conditionExpression": "count == 0",
+            "publicDependencies": [],
             "sourceMember": "SyncState",
             "provider": "Ensure"
           },
@@ -58988,10 +58934,9 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "FsusComponentClasses.ResolveName(AccessibleName, Items.Count)",
+            "valueExpression": "FsusComponentClasses.ResolveName(AccessibleName, count)",
             "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusUpload.AccessibleName",
-              "FsusUI.Avalonia.Controls.FsusUpload.Items"
+              "FsusUI.Avalonia.Controls.FsusUpload.AccessibleName"
             ],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusUpload.SyncState"
           },
@@ -59013,11 +58958,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "$\u0022{Items.Count.ToString(CultureInfo.InvariantCulture)} files, {Items.Count((item) =\u003E item.Status == FsusUploadItemStatus.Error).ToString(CultureInfo.InvariantCulture)} errors\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusUpload.Items",
-              "FsusUI.Avalonia.Controls.FsusUploadItemStatus.Error"
-            ],
+            "valueExpression": "$\u0022{count.ToString(CultureInfo.InvariantCulture)} files, {errors.ToString(CultureInfo.InvariantCulture)} errors\u0022",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusUpload.SyncState"
           }
         ]
@@ -68286,7 +68228,7 @@
         "kind": "csharp-token-member-reference",
         "authority": "roslyn-symbol-reference",
         "sourceFile": "dotnet/FsusUI.Avalonia/Controls/FsusDataDisplayControls.cs",
-        "sourceMember": "FsusUI.Avalonia.Controls.FsusDescriptions.BuildVisualTree",
+        "sourceMember": "FsusUI.Avalonia.Controls.FsusDescriptions..ctor",
         "dependency": "Space2Thickness",
         "canonicalName": "space.2",
         "resolved": true,
@@ -68366,7 +68308,7 @@
         "kind": "csharp-token-member-reference",
         "authority": "roslyn-symbol-reference",
         "sourceFile": "dotnet/FsusUI.Avalonia/Controls/FsusProductPrimitiveControls.cs",
-        "sourceMember": "FsusUI.Avalonia.Controls.FsusKpiGroup.BuildVisualTree",
+        "sourceMember": "FsusUI.Avalonia.Controls.FsusKpiGroup..ctor",
         "dependency": "Space1Thickness",
         "canonicalName": "space.1",
         "resolved": true,

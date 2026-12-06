@@ -2,7 +2,6 @@ import {
   computed,
   defineComponent,
   h,
-  reactive,
   ref,
   shallowRef,
   type PropType,
@@ -88,14 +87,25 @@ export const FsusTree = defineComponent({
   setup(props, { emit, slots }) {
     const { t } = useFsusLocale()
 
-    // Lazy-loaded children cache & loading states
-    const loadedChildren = reactive<Record<string, FsusTreeNode[]>>({})
+    // Lazy-loaded children cache & loading states (shallowRef<Map> avoids O(N) reactive Proxy deps!)
+    const loadedChildren = shallowRef<Map<string | number, FsusTreeNode[]>>(new Map())
     const loadedIds = shallowRef<Set<string | number>>(new Set())
     const loadingIds = shallowRef<Set<string | number>>(new Set())
+    const lowerLabelCache = new WeakMap<FsusTreeNode, string>()
+    let lastToggleCheckCache: {
+      keysRef: (string | number)[]
+      dataRef: FsusTreeNode[]
+      loadedRef: Map<string | number, FsusTreeNode[]>
+      checked: Set<string | number>
+      indeterminate: Set<string | number>
+    } | null = null
 
     const getNodeChildren = (node: FsusTreeNode): FsusTreeNode[] => {
-      const key = String(node.id)
-      if (loadedChildren[key] !== undefined) return loadedChildren[key]!
+      const map = loadedChildren.value
+      if (map.size > 0) {
+        const loaded = map.get(node.id)
+        if (loaded !== undefined) return loaded
+      }
       return node.children ?? []
     }
 
@@ -146,6 +156,19 @@ export const FsusTree = defineComponent({
 
     // Compute tri-state checked & indeterminate sets when !checkStrictly
     const checkStates = computed(() => {
+      if (
+        props.checkable &&
+        !props.checkStrictly &&
+        lastToggleCheckCache !== null &&
+        lastToggleCheckCache.keysRef === props.checkedKeys &&
+        lastToggleCheckCache.dataRef === props.data &&
+        lastToggleCheckCache.loadedRef === loadedChildren.value
+      ) {
+        return {
+          checked: lastToggleCheckCache.checked,
+          indeterminate: lastToggleCheckCache.indeterminate,
+        }
+      }
       const checked = new Set<string | number>(checkedSet.value)
       const indeterminate = new Set<string | number>()
       if (!props.checkable || props.checkStrictly) {
@@ -197,7 +220,12 @@ export const FsusTree = defineComponent({
           let any = false
           for (let i = 0; i < nodes.length; i += 1) {
             const node = nodes[i]!
-            const selfMatch = node.label.toLowerCase().includes(q)
+            let lower = lowerLabelCache.get(node)
+            if (lower === undefined) {
+              lower = node.label.toLowerCase()
+              lowerLabelCache.set(node, lower)
+            }
+            const selfMatch = lower.includes(q)
             const kids = getNodeChildren(node)
             const childMatch = kids.length > 0 ? markMatches(kids) : false
             if (selfMatch || childMatch) {
@@ -285,7 +313,9 @@ export const FsusTree = defineComponent({
         loadingIds.value = loadingNext
         try {
           const children = await props.load(row.node)
-          loadedChildren[String(id)] = Array.isArray(children) ? children : []
+          const nextLoadedMap = new Map(loadedChildren.value)
+          nextLoadedMap.set(id, Array.isArray(children) ? children : [])
+          loadedChildren.value = nextLoadedMap
           const doneLoaded = new Set(loadedIds.value)
           doneLoaded.add(id)
           loadedIds.value = doneLoaded
@@ -321,41 +351,98 @@ export const FsusTree = defineComponent({
       }
 
       const shouldCheck = !checkStates.value.checked.has(node.id)
-      const applyDown = (n: FsusTreeNode) => {
-        if (!n.disabled) {
-          if (shouldCheck) next.add(n.id)
-          else next.delete(n.id)
-        }
-        getNodeChildren(n).forEach(applyDown)
-      }
-      applyDown(node)
+      const halfChecked = new Set(checkStates.value.indeterminate)
 
-      // Recompute upward parent check states
-      const halfChecked = new Set<string | number>()
-      const syncUp = (n: FsusTreeNode): 'checked' | 'indeterminate' | 'unchecked' => {
-        const activeKids = getNodeChildren(n).filter((k) => !k.disabled)
-        if (activeKids.length === 0) return next.has(n.id) ? 'checked' : 'unchecked'
-        let c = 0
-        let hState = false
-        for (const k of activeKids) {
-          const st = syncUp(k)
-          if (st === 'checked') c++
-          else if (st === 'indeterminate') hState = true
+      const applyDisabledDescendants = (n: FsusTreeNode) => {
+        const kids = getNodeChildren(n)
+        for (let i = 0; i < kids.length; i += 1) {
+          const k = kids[i]!
+          if (!k.disabled) {
+            if (shouldCheck) next.add(k.id)
+            else next.delete(k.id)
+          }
+          applyDisabledDescendants(k)
         }
-        if (c === activeKids.length) {
+      }
+
+      // Single O(|subtree|) bottom-up update for toggled subtree only
+      const applySubtree = (n: FsusTreeNode): 'checked' | 'indeterminate' | 'unchecked' => {
+        const kids = getNodeChildren(n)
+        let activeCount = 0
+        let checkedCount = 0
+        let hasIndeterminate = false
+        for (let i = 0; i < kids.length; i += 1) {
+          const k = kids[i]!
+          if (k.disabled) {
+            applyDisabledDescendants(k)
+            continue
+          }
+          activeCount += 1
+          const st = applySubtree(k)
+          if (st === 'checked') checkedCount += 1
+          else if (st === 'indeterminate') hasIndeterminate = true
+        }
+        if (activeCount === 0) {
+          if (!n.disabled) {
+            if (shouldCheck) next.add(n.id)
+            else next.delete(n.id)
+          }
+          halfChecked.delete(n.id)
+          return next.has(n.id) ? 'checked' : 'unchecked'
+        }
+        if (checkedCount === activeCount) {
           next.add(n.id)
+          halfChecked.delete(n.id)
           return 'checked'
         }
         next.delete(n.id)
-        if (c > 0 || hState) {
+        if (checkedCount > 0 || hasIndeterminate) {
           halfChecked.add(n.id)
           return 'indeterminate'
         }
+        halfChecked.delete(n.id)
         return 'unchecked'
       }
-      for (const root of props.data) syncUp(root)
+      applySubtree(node)
+
+      // O(depth) upward propagation along ancestors only (instead of full-tree rescan)
+      const { nodeMap, parentMap } = treeIndex.value
+      let parentId = parentMap.get(node.id) ?? null
+      while (parentId !== null) {
+        const parent = nodeMap.get(parentId)
+        if (!parent) break
+        const kids = getNodeChildren(parent)
+        let activeCount = 0
+        let checkedCount = 0
+        let hasIndeterminate = false
+        for (let i = 0; i < kids.length; i += 1) {
+          const k = kids[i]!
+          if (k.disabled) continue
+          activeCount += 1
+          if (next.has(k.id)) checkedCount += 1
+          else if (halfChecked.has(k.id)) hasIndeterminate = true
+        }
+        if (activeCount > 0) {
+          if (checkedCount === activeCount) {
+            next.add(parent.id)
+            halfChecked.delete(parent.id)
+          } else {
+            next.delete(parent.id)
+            if (checkedCount > 0 || hasIndeterminate) halfChecked.add(parent.id)
+            else halfChecked.delete(parent.id)
+          }
+        }
+        parentId = parentMap.get(parentId) ?? null
+      }
 
       const arr = Array.from(next)
+      lastToggleCheckCache = {
+        keysRef: arr,
+        dataRef: props.data,
+        loadedRef: loadedChildren.value,
+        checked: next,
+        indeterminate: halfChecked,
+      }
       emit('update:checkedKeys', arr)
       emit('check', node, { checkedKeys: arr, halfCheckedKeys: Array.from(halfChecked) })
     }
@@ -455,9 +542,27 @@ export const FsusTree = defineComponent({
       if (!draggingNode) return
       if (props.allowDrop && !props.allowDrop(draggingNode, row.node, pos)) return
 
-      const removed = removeNodeFromList(props.data, dragId)
+      const { parentMap, siblingsMap } = treeIndex.value
+      let removed: FsusTreeNode | null = null
+      const dragList = siblingsMap.get(parentMap.get(dragId) ?? null)
+      if (dragList) {
+        const idx = dragList.findIndex((n) => n.id === dragId)
+        if (idx >= 0) removed = dragList.splice(idx, 1)[0] ?? null
+      }
+      if (!removed) removed = removeNodeFromList(props.data, dragId)
       if (removed) {
-        insertNodeInList(props.data, row.node.id, removed, pos)
+        if (pos === 'inside') {
+          if (!row.node.children) row.node.children = []
+          row.node.children.push(removed)
+        } else {
+          const targetList = siblingsMap.get(parentMap.get(row.node.id) ?? null)
+          const targetIdx = targetList ? targetList.findIndex((n) => n.id === row.node.id) : -1
+          if (targetList && targetIdx >= 0) {
+            targetList.splice(pos === 'before' ? targetIdx : targetIdx + 1, 0, removed)
+          } else {
+            insertNodeInList(props.data, row.node.id, removed, pos)
+          }
+        }
         if (pos === 'inside') {
           const nextExp = new Set(expandedSet.value)
           nextExp.add(row.node.id)
@@ -680,18 +785,21 @@ export const FsusTreeSelect = defineComponent({
         : undefined,
     )
     const open = ref(false)
-    const findLabel = (nodes: FsusTreeNode[], id: string | number | null): string => {
-      if (id === null) return ''
-      for (const n of nodes) {
-        if (n.id === id) return n.label
-        if (n.children) {
-          const nested = findLabel(n.children, id)
-          if (nested) return nested
+    const nodeLabelMap = computed(() => {
+      const map = new Map<string | number, string>()
+      const walk = (nodes: FsusTreeNode[]) => {
+        for (let i = 0; i < nodes.length; i += 1) {
+          const n = nodes[i]!
+          if (!map.has(n.id)) map.set(n.id, n.label)
+          if (n.children && n.children.length > 0) walk(n.children)
         }
       }
-      return ''
-    }
-    const label = computed(() => findLabel(props.data, props.modelValue))
+      walk(props.data)
+      return map
+    })
+    const label = computed(() =>
+      props.modelValue === null ? '' : (nodeLabelMap.value.get(props.modelValue) ?? ''),
+    )
     return () =>
       h(
         FsusPopover,

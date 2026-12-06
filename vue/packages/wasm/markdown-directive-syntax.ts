@@ -155,32 +155,38 @@ export const mergeMarkdownDirectiveSyntax = (
     }
   }
 
-  // Sort extra directives by start for O(log D) overlap rejection instead of O(P * D)
+  // Merge extra intervals into disjoint sorted spans for strict O(log D) overlap check
+  // even when directives span wide ranges.
   const extraSorted =
     extra.length > 1
       ? [...extra].sort((left, right) => left.start - right.start)
       : extra
-  const extraPrefixMaxEnd = new Uint32Array(extraSorted.length)
-  let maxEnd = 0
+  const mergedStarts: number[] = []
+  const mergedEnds: number[] = []
   for (let i = 0; i < extraSorted.length; i += 1) {
+    const s = extraSorted[i]!.start
     const e = extraSorted[i]!.end
-    if (e > maxEnd) maxEnd = e
-    extraPrefixMaxEnd[i] = maxEnd
+    const lastIdx = mergedStarts.length - 1
+    if (lastIdx < 0 || s > mergedEnds[lastIdx]!) {
+      mergedStarts.push(s)
+      mergedEnds.push(e)
+    } else if (e > mergedEnds[lastIdx]!) {
+      mergedEnds[lastIdx] = e
+    }
   }
 
   const hasOverlappingExtra = (start: number, end: number) => {
+    // Disjoint sorted intervals [mergedStarts[k], mergedEnds[k]):
+    // overlaps [start, end) iff there exists k with mergedStarts[k] < end && mergedEnds[k] > start.
+    // Find first k with mergedEnds[k] > start; then check mergedStarts[k] < end!
     let lo = 0
-    let hi = extraSorted.length
+    let hi = mergedEnds.length
     while (lo < hi) {
       const mid = (lo + hi) >>> 1
-      if (extraSorted[mid]!.start < end) lo = mid + 1
+      if (mergedEnds[mid]! <= start) lo = mid + 1
       else hi = mid
     }
-    for (let i = lo - 1; i >= 0; i -= 1) {
-      if (extraPrefixMaxEnd[i]! <= start) break
-      if (extraSorted[i]!.end > start) return true
-    }
-    return false
+    return lo < mergedStarts.length && mergedStarts[lo]! < end
   }
 
   const kept: MarkdownParserSyntaxNode[] = []

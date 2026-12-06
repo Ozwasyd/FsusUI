@@ -150,8 +150,13 @@ const nextClose = (
  * an unclosed `$$` or `:::name` keeps line-based scanning because the block
  * itself is already reported malformed by the projection parser.
  */
+const LATEX_CLOSE_RE = /^\s{0,3}\$\$\s*$/
+const CONTAINER_CLOSE_RE = /^\s{0,3}:::\s*$/
+
 const markAtomicRegionLines = (lines: readonly AnchorLine[]) => {
   const inside = new Array<boolean>(lines.length).fill(false)
+  let noMoreLatexClose = false
+  let noMoreContainerClose = false
   let index = 0
   while (index < lines.length) {
     const text = lines[index]!.text
@@ -166,13 +171,8 @@ const markAtomicRegionLines = (lines: readonly AnchorLine[]) => {
       index = last + 1
       continue
     }
-    const closer = LATEX_DELIMITER.test(text)
-      ? /^\s{0,3}\$\$\s*$/
-      : CONTAINER_OPEN.test(text)
-        ? /^\s{0,3}:::\s*$/
-        : undefined
-    if (closer) {
-      const close = nextClose(lines, index + 1, (line) => closer.test(line))
+    if (!noMoreLatexClose && LATEX_DELIMITER.test(text)) {
+      const close = nextClose(lines, index + 1, (line) => LATEX_CLOSE_RE.test(line))
       if (close !== -1) {
         for (let cursor = index; cursor <= close; cursor += 1) {
           inside[cursor] = true
@@ -180,6 +180,17 @@ const markAtomicRegionLines = (lines: readonly AnchorLine[]) => {
         index = close + 1
         continue
       }
+      noMoreLatexClose = true
+    } else if (!noMoreContainerClose && CONTAINER_OPEN.test(text)) {
+      const close = nextClose(lines, index + 1, (line) => CONTAINER_CLOSE_RE.test(line))
+      if (close !== -1) {
+        for (let cursor = index; cursor <= close; cursor += 1) {
+          inside[cursor] = true
+        }
+        index = close + 1
+        continue
+      }
+      noMoreContainerClose = true
     }
     index += 1
   }
@@ -230,10 +241,44 @@ export const parseMarkdownAnchorMarker = (
 
 const EMPTY_ANCHOR_NODES: readonly MarkdownAnchorNode[] = Object.freeze([])
 
+const isAnchorIdByte = (c: number) =>
+  (c >= 97 && c <= 122) ||
+  (c >= 65 && c <= 90) ||
+  (c >= 48 && c <= 57) ||
+  c === 45
+
+// O(N) fast pre-check: returns true iff at least one '^' in source could match
+// /(?:^| )\^([a-zA-Z0-9-]{1,64})$/ on some line. Skips splitLines + wasm2js
+// anchor-owner re-parse completely on documents containing only footnotes/math!
+const hasPossibleBlockAnchorCandidate = (source: string): boolean => {
+  const len = source.length
+  let pos = source.indexOf('^')
+  while (pos !== -1) {
+    const prev = pos > 0 ? source.charCodeAt(pos - 1) : 0x0a
+    if (prev === 0x0a || prev === 0x0d || prev === 0x20 || (pos === 1 && prev === 0xfeff)) {
+      let end = pos + 1
+      const maxEnd = Math.min(len, pos + 65)
+      while (end < maxEnd && isAnchorIdByte(source.charCodeAt(end))) {
+        end += 1
+      }
+      if (
+        end > pos + 1 &&
+        (end === len ||
+          source.charCodeAt(end) === 0x0a ||
+          source.charCodeAt(end) === 0x0d)
+      ) {
+        return true
+      }
+    }
+    pos = source.indexOf('^', pos + 1)
+  }
+  return false
+}
+
 export const collectMarkdownAnchorNodes = (
   source: string,
 ): readonly MarkdownAnchorNode[] => {
-  if (!source.includes('^')) return EMPTY_ANCHOR_NODES
+  if (!hasPossibleBlockAnchorCandidate(source)) return EMPTY_ANCHOR_NODES
   const lines = splitLines(source)
   const insideAtomic = markAtomicRegionLines(lines)
   const byteOffsets = new Uint32Array(lines.length + 1)
@@ -278,14 +323,13 @@ export const collectMarkdownAnchorNodes = (
     return !owner || owner.start > start || owner.end <= byteOffsets[index + 1]!
   }
   const nodes: MarkdownAnchorNode[] = []
-  const hasPrecedingBlock = (index: number) => {
-    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-      if (lines[cursor]!.text.trim() !== '') return true
-    }
-    return false
-  }
+  let seenNonEmptyLine = false
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!
+    const hadPrecedingBlock = seenNonEmptyLine
+    if (!seenNonEmptyLine && line.text.trim() !== '') {
+      seenNonEmptyLine = true
+    }
     if (insideAtomic[index]) continue
     if (line.text.startsWith('^') && line.text !== '^') {
       const parsed = parseMarkdownAnchorMarker(line.text, line.start)
@@ -296,7 +340,7 @@ export const collectMarkdownAnchorNodes = (
       }
       const previous = index === 0 ? undefined : lines[index - 1]
       if (!previous || previous.text.trim() === '') {
-        const gap = previous !== undefined && hasPrecedingBlock(index)
+        const gap = previous !== undefined && hadPrecedingBlock
         nodes.push(
           fail(
             line.start,

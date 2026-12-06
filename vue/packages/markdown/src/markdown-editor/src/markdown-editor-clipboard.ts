@@ -170,44 +170,90 @@ const BLOCK_BREAK = new Set([
 const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'template'])
 
 export const htmlToSafePlainText = (html: string) => {
-  let output = ''
+  const len = html.length
+  if (len === 0) return ''
+  const parts: string[] = []
   let index = 0
   let skipDepth = 0
-  while (index < html.length) {
-    const current = html[index]!
-    if (current === '<') {
+  let lastEndsWithNewline = false
+  let nextLt = html.indexOf('<', 0)
+  let nextAmp = html.indexOf('&', 0)
+
+  const pushChunk = (chunk: string) => {
+    if (chunk.length === 0) return
+    parts.push(chunk)
+    lastEndsWithNewline = chunk.charCodeAt(chunk.length - 1) === 10
+  }
+
+  while (index < len) {
+    if (nextLt !== -1 && nextLt < index) nextLt = html.indexOf('<', index)
+    if (skipDepth > 0) {
+      if (nextLt === -1) break
+      index = nextLt
+    } else {
+      if (nextAmp !== -1 && nextAmp < index) nextAmp = html.indexOf('&', index)
+      const nextSpecial =
+        nextLt === -1
+          ? nextAmp
+          : nextAmp === -1
+            ? nextLt
+            : nextLt < nextAmp
+              ? nextLt
+              : nextAmp
+      if (nextSpecial === -1) {
+        pushChunk(html.slice(index))
+        break
+      }
+      if (nextSpecial > index) {
+        pushChunk(html.slice(index, nextSpecial))
+        index = nextSpecial
+      }
+    }
+
+    const code = html.charCodeAt(index)
+    if (code === 60 /* '<' */) {
       const close = html.indexOf('>', index + 1)
       if (close === -1) break
-      const raw = html.slice(index + 1, close).trim()
-      const isClose = raw.startsWith('/')
-      const name = raw
-        .replace(/^\//, '')
-        .split(/[\s/]/, 1)[0]!
-        .toLowerCase()
+      // Extract tag name directly without intermediate .trim().replace().split() allocations
+      let s = index + 1
+      while (s < close && html.charCodeAt(s) <= 32) s += 1
+      let isClose = false
+      if (s < close && html.charCodeAt(s) === 47 /* '/' */) {
+        isClose = true
+        s += 1
+      }
+      let e = s
+      while (e < close) {
+        const ch = html.charCodeAt(e)
+        if (ch <= 32 || ch === 47) break
+        e += 1
+      }
+      const name = html.slice(s, e).toLowerCase()
       if (SKIP_TAGS.has(name)) {
         skipDepth = isClose ? Math.max(0, skipDepth - 1) : skipDepth + 1
       } else if (skipDepth === 0 && BLOCK_BREAK.has(name)) {
-        if (!output.endsWith('\n')) output += '\n'
+        if (!lastEndsWithNewline) {
+          parts.push('\n')
+          lastEndsWithNewline = true
+        }
       }
       index = close + 1
       continue
     }
-    if (skipDepth > 0) {
-      index += 1
+
+    // '&' entity
+    const semi = html.indexOf(';', index + 1)
+    if (semi !== -1 && semi - index < 12) {
+      pushChunk(decodeEntity(html.slice(index + 1, semi)))
+      index = semi + 1
       continue
     }
-    if (current === '&') {
-      const semi = html.indexOf(';', index + 1)
-      if (semi !== -1 && semi - index < 12) {
-        output += decodeEntity(html.slice(index + 1, semi))
-        index = semi + 1
-        continue
-      }
-    }
-    output += current
+    pushChunk('&')
     index += 1
   }
-  return output.replace(/\u00a0/g, ' ')
+
+  const joined = parts.length === 1 ? parts[0]! : parts.join('')
+  return joined.includes('\u00a0') ? joined.replace(/\u00a0/g, ' ') : joined
 }
 
 /**
@@ -216,6 +262,7 @@ export const htmlToSafePlainText = (html: string) => {
  * so literal `^id` text inside fenced/atomic blocks survives untouched.
  */
 const stripMarkdownAnchorMarkers = (source: string) => {
+  if (!source.includes('^')) return source
   const markers = collectMarkdownAnchorNodes(source)
     .filter((node): node is MarkdownAnchorValidNode => node.ok)
     .map((node) => {
@@ -241,20 +288,29 @@ const stripMarkdownAnchorMarkers = (source: string) => {
 }
 
 export const visibleTextFromMarkdownSource = (source: string) => {
-  let text = stripMarkdownAnchorMarkers(source).replace(INTERNAL_TOKEN, '')
-  text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-  text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-  text = text.replace(/```[^\n]*\n?([\s\S]*?)```/g, '$1')
-  text = text.replace(/`([^`]+)`/g, '$1')
-  text = text.replace(/^#{1,6}[ \t]+/gm, '')
-  text = text.replace(/^>[ \t]?/gm, '')
-  text = text.replace(/^([ \t]*)(?:[-+*]|\d+\.)[ \t]+\[[ xX]\][ \t]+/gm, '$1')
+  let text = stripMarkdownAnchorMarkers(source)
+  if (text.includes('\u0000') || INTERNAL_TOKEN.test(text)) {
+    text = text.replace(INTERNAL_TOKEN, '')
+  }
+  if (text.includes('![')) text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+  if (text.includes('](')) text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+  if (text.includes('```')) text = text.replace(/```[^\n]*\n?([\s\S]*?)```/g, '$1')
+  if (text.includes('`')) text = text.replace(/`([^`]+)`/g, '$1')
+  if (text.includes('#')) text = text.replace(/^#{1,6}[ \t]+/gm, '')
+  if (text.includes('>')) text = text.replace(/^>[ \t]?/gm, '')
+  if (text.includes('[')) {
+    text = text.replace(/^([ \t]*)(?:[-+*]|\d+\.)[ \t]+\[[ xX]\][ \t]+/gm, '$1')
+  }
   text = text.replace(/^([ \t]*)(?:[-+*]|\d+\.)[ \t]+/gm, '$1')
-  text = text.replace(/\*\*([^*]+)\*\*/g, '$1')
-  text = text.replace(/__([^_]+)__/g, '$1')
-  text = text.replace(/\*([^*\n]+)\*/g, '$1')
-  text = text.replace(/_([^_\n]+)_/g, '$1')
-  text = text.replace(/~~([^~]+)~~/g, '$1')
+  if (text.includes('*')) {
+    text = text.replace(/\*\*([^*]+)\*\*/g, '$1')
+    text = text.replace(/\*([^*\n]+)\*/g, '$1')
+  }
+  if (text.includes('_')) {
+    text = text.replace(/__([^_]+)__/g, '$1')
+    text = text.replace(/_([^_\n]+)_/g, '$1')
+  }
+  if (text.includes('~~')) text = text.replace(/~~([^~]+)~~/g, '$1')
   return text
 }
 

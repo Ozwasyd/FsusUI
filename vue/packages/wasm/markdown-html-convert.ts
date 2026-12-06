@@ -83,8 +83,10 @@ const ENTITIES: Readonly<Record<string, string>> = Object.freeze({
   nbsp: ' ',
 })
 
-const decodeEntities = (value: string) =>
-  value.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (whole, body: string) => {
+const ENTITY_RE = /&(#x?[0-9a-f]+|[a-z]+);/gi
+const decodeEntities = (value: string) => {
+  if (!value.includes('&')) return value
+  return value.replace(ENTITY_RE, (whole, body: string) => {
     if (body[0] === '#') {
       const hex = body[1] === 'x' || body[1] === 'X'
       const code = Number.parseInt(
@@ -96,6 +98,7 @@ const decodeEntities = (value: string) =>
     }
     return ENTITIES[body.toLowerCase()] ?? whole
   })
+}
 
 const loss = (
   kind: MarkdownHtmlLossKind,
@@ -107,7 +110,10 @@ const loss = (
 const isSafeUrl = (value: string) =>
   classifyMarkdownUrl(value).startsWith('valid-')
 
-const escapeMd = (value: string) => value.replace(/([\\`*_[\]#])/g, '\\$1')
+const ESCAPE_MD_TEST_RE = /[\\`*_[\]#]/
+const ESCAPE_MD_RE = /([\\`*_[\]#])/g
+const escapeMd = (value: string) =>
+  ESCAPE_MD_TEST_RE.test(value) ? value.replace(ESCAPE_MD_RE, '\\$1') : value
 
 type Context = {
   losses: MarkdownHtmlLoss[]
@@ -124,7 +130,12 @@ type Context = {
   pre: boolean
 }
 
-const timedOut = (ctx: Context) => ctx.now() - ctx.started > ctx.budget.maxMs
+const timedOut = (ctx: Context) => {
+  if (ctx.budget.maxMs <= 0 || (ctx.nodes & 63) === 0) {
+    return ctx.now() - ctx.started > ctx.budget.maxMs
+  }
+  return false
+}
 
 const convertChildren = (
   nodes: readonly MarkdownHtmlImportNode[],
@@ -132,34 +143,48 @@ const convertChildren = (
   sep = '',
 ): string => {
   const parts: string[] = []
-  for (const node of nodes) {
-    const piece = convertNode(node, ctx)
+  for (let i = 0; i < nodes.length; i += 1) {
+    const piece = convertNode(nodes[i]!, ctx)
     if (piece) parts.push(piece)
   }
   return parts.join(sep)
 }
 
+const inlineRaw = (
+  nodes: readonly MarkdownHtmlImportNode[],
+  ctx: Context,
+): string => {
+  if (nodes.length === 0) return ''
+  let out = ''
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!
+    if (node.type === 'element') {
+      if (node.tag === 'p') {
+        out += inlineRaw(node.children, ctx)
+        continue
+      }
+      if (node.tag === 'div' || node.tag === 'span') {
+        ctx.losses.push(loss('flattened', `wrapper:${node.tag}`))
+        out += inlineRaw(node.children, ctx)
+        continue
+      }
+    }
+    out += convertNode(node, ctx)
+  }
+  return out
+}
+
 const inline = (
   nodes: readonly MarkdownHtmlImportNode[],
   ctx: Context,
-): string =>
-  nodes
-    .map((node) => {
-      if (node.type === 'element' && node.tag === 'p') {
-        return inline(node.children, ctx)
-      }
-      if (
-        node.type === 'element' &&
-        (node.tag === 'div' || node.tag === 'span')
-      ) {
-        ctx.losses.push(loss('flattened', `wrapper:${node.tag}`))
-        return inline(node.children, ctx)
-      }
-      return convertNode(node, ctx)
-    })
-    .join('')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/[ \t]{2,}/g, ' ')
+): string => {
+  const raw = inlineRaw(nodes, ctx)
+  if (!raw) return ''
+  let res = raw
+  if (res.includes('\n')) res = res.replace(/[ \t]+\n/g, '\n')
+  if (res.includes('  ') || res.includes('\t')) res = res.replace(/[ \t]{2,}/g, ' ')
+  return res
+}
 
 const prefixLines = (text: string, prefix: string) =>
   text
@@ -167,14 +192,33 @@ const prefixLines = (text: string, prefix: string) =>
     .map((line) => (line.length ? `${prefix}${line}` : prefix.trimEnd()))
     .join('\n')
 
-const containsBlockContent = (nodes: readonly MarkdownHtmlImportNode[]) =>
-  nodes.some(
-    (node) =>
-      node.type === 'element' &&
-      /^(?:p|div|h[1-6]|blockquote|pre|ul|ol|table|figure|figcaption)$/.test(
-        node.tag,
-      ),
-  )
+const BLOCK_CONTENT_TAGS = new Set([
+  'p',
+  'div',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'blockquote',
+  'pre',
+  'ul',
+  'ol',
+  'table',
+  'figure',
+  'figcaption',
+])
+
+const containsBlockContent = (nodes: readonly MarkdownHtmlImportNode[]) => {
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!
+    if (node.type === 'element' && BLOCK_CONTENT_TAGS.has(node.tag)) {
+      return true
+    }
+  }
+  return false
+}
 
 const formattedInline = (
   marker: string,
@@ -312,7 +356,10 @@ const convertNode = (node: MarkdownHtmlImportNode, ctx: Context): string => {
         ctx.losses.push(loss('flattened', 'empty-table'))
         return ''
       }
-      const width = Math.max(...rows.map((row) => row.length))
+      let width = 0
+      for (let i = 0; i < rows.length; i += 1) {
+        if (rows[i]!.length > width) width = rows[i]!.length
+      }
       const padded = rows.map((row) => {
         const next = [...row]
         while (next.length < width) next.push('')

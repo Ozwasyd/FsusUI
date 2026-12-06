@@ -236,15 +236,65 @@ export interface LegacyMarkdownEmbedPresentation {
   readonly error?: true
 }
 
+const EMBED_STRIP_TAGS = ['script', 'iframe', 'embed', 'object'] as const
+
+const isTagBoundaryChar = (code: number): boolean =>
+  !(
+    (code >= 97 && code <= 122) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 48 && code <= 57) ||
+    code === 95
+  )
+
+// Linear-time O(N) tag block stripper with failed-close watermarks (replaces 4 backtracking regexes)
+const stripHtmlTagBlocksLinear = (input: string, tagName: string): string => {
+  const lower = input.toLowerCase()
+  const openNeedle = `<${tagName}`
+  const closeNeedle = `</${tagName}>`
+  const openLen = openNeedle.length
+  const closeLen = closeNeedle.length
+  let pos = lower.indexOf(openNeedle)
+  if (pos === -1) return input
+
+  let out = ''
+  let copyFrom = 0
+  let nextClose = 0
+
+  while (pos !== -1) {
+    const afterOpen = pos + openLen
+    if (afterOpen < input.length && !isTagBoundaryChar(input.charCodeAt(afterOpen))) {
+      pos = lower.indexOf(openNeedle, pos + 1)
+      continue
+    }
+    if (nextClose !== -1 && nextClose < afterOpen) {
+      nextClose = lower.indexOf(closeNeedle, afterOpen)
+    }
+    if (nextClose === -1) {
+      // No closing tag remains anywhere in the string; stop in O(1)
+      break
+    }
+    if (pos > copyFrom) out += input.slice(copyFrom, pos)
+    copyFrom = nextClose + closeLen
+    pos = lower.indexOf(openNeedle, copyFrom)
+  }
+
+  if (copyFrom === 0) return input
+  if (copyFrom < input.length) out += input.slice(copyFrom)
+  return out
+}
+
 export const sanitizeEmbedExcerpt = (excerpt?: string): string => {
   if (!excerpt) return ''
-  return excerpt
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-    .replace(/<embed\b[^<]*(?:(?!<\/embed>)<[^<]*)*<\/embed>/gi, '')
-    .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
-    .replace(/javascript:[^\s"'>]+/gi, '')
-    .trim()
+  let result = excerpt
+  if (result.includes('<')) {
+    for (let i = 0; i < EMBED_STRIP_TAGS.length; i += 1) {
+      result = stripHtmlTagBlocksLinear(result, EMBED_STRIP_TAGS[i]!)
+    }
+  }
+  if (result.includes(':')) {
+    result = result.replace(/javascript:[^\s"'>]+/gi, '')
+  }
+  return result.trim()
 }
 
 export const presentMarkdownEmbed = (

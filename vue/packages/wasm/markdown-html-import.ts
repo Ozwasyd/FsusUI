@@ -188,7 +188,6 @@ const ATTR_RE =
   /([a-z_:][\w:.-]*)(?:\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+)))?/gi
 const CLOSE_TAG_STICKY_RE = /<\/([a-z][\w:-]*)\s*>/iy
 const OPEN_TAG_STICKY_RE = /<([a-z][\w:-]*)\b([^>]*?)(\/?)>/iy
-const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g
 const HTML_ESCAPE_RE = /[&<>"']/g
 const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = {
   '&': '&amp;',
@@ -237,10 +236,14 @@ const stripControl = (value: string, findings: MarkdownHtmlImportFinding[]) => {
   }
   if (firstBad === -1) return value
   let cleaned = value.slice(0, firstBad)
+  let segStart = firstBad + 1
   for (let i = firstBad + 1; i < len; i += 1) {
-    const code = value.charCodeAt(i)
-    if (!isControlChar(code)) cleaned += value[i]
+    if (isControlChar(value.charCodeAt(i))) {
+      if (i > segStart) cleaned += value.slice(segStart, i)
+      segStart = i + 1
+    }
   }
+  if (len > segStart) cleaned += value.slice(segStart)
   findings.push(finding('removed', 'control-character'))
   return cleaned
 }
@@ -332,8 +335,14 @@ const parseAttrs = (
   return hasAny ? Object.freeze(attrs) : EMPTY_FROZEN_ATTRS
 }
 
+const SKIP_UNTIL_RE_CACHE = new Map<string, RegExp>()
+
 const skipUntil = (html: string, from: number, endTag: string) => {
-  const close = new RegExp(`</${endTag}\\s*>`, 'gi')
+  let close = SKIP_UNTIL_RE_CACHE.get(endTag)
+  if (!close) {
+    close = new RegExp(`</${endTag}\\s*>`, 'gi')
+    SKIP_UNTIL_RE_CACHE.set(endTag, close)
+  }
   close.lastIndex = from
   const match = close.exec(html)
   return match ? match.index + match[0].length : html.length
@@ -431,13 +440,54 @@ export const importMarkdownClipboardSnapshot = (
 
   const root: OpenElement = { tag: '#root', attrs: EMPTY_FROZEN_ATTRS, children: [] }
   const stack: OpenElement[] = [root]
-  let index = 0
-  const source = html.includes('<!--') ? html.replace(HTML_COMMENT_RE, '') : html
-  const sourceLen = source.length
   const customClock = options.now !== undefined
   const now = options.now ?? Date.now
   const attrStats = { attributes: 0 }
+
+  // Strip closed HTML comments in strict O(N) time while honoring budget.maxMs
+  let source = html
+  const firstComment = html.indexOf('<!--')
+  if (firstComment !== -1) {
+    let commentClose = html.indexOf('-->', firstComment + 4)
+    if (commentClose !== -1) {
+      let stripped = html.slice(0, firstComment)
+      let cursor = commentClose + 3
+      let commentIter = 0
+      while (cursor < html.length) {
+        if (customClock || (commentIter & 63) === 0) {
+          if (now() - started > budget.maxMs) {
+            return fail('budget-time')
+          }
+        }
+        commentIter += 1
+        const nextOpen = html.indexOf('<!--', cursor)
+        if (nextOpen === -1) {
+          stripped += html.slice(cursor)
+          break
+        }
+        commentClose = html.indexOf('-->', nextOpen + 4)
+        if (commentClose === -1) {
+          stripped += html.slice(cursor)
+          break
+        }
+        if (nextOpen > cursor) stripped += html.slice(cursor, nextOpen)
+        cursor = commentClose + 3
+      }
+      source = stripped
+    }
+  }
+
+  let index = 0
+  const sourceLen = source.length
   let iter = 0
+  // Monotone forward cursor for next '>' prevents O(N^2) scans on unclosed tags
+  let nextGt = 0
+  const findNextGt = (from: number): number => {
+    if (nextGt === -1) return -1
+    if (nextGt >= from) return nextGt
+    nextGt = source.indexOf('>', from)
+    return nextGt
+  }
 
   while (index < sourceLen) {
     if (options.task?.cancelled || options.signal?.aborted) {
@@ -472,7 +522,7 @@ export const importMarkdownClipboardSnapshot = (
 
     const nextCh = index + 1 < sourceLen ? source.charCodeAt(index + 1) : 0
     if (nextCh === 33 /* '!' */ || nextCh === 63 /* '?' */) {
-      const end = source.indexOf('>', index)
+      const end = findNextGt(index)
       index = end === -1 ? sourceLen : end + 1
       findings.push(finding('removed', 'declaration'))
       continue
@@ -540,7 +590,7 @@ export const importMarkdownClipboardSnapshot = (
             afterName === 13 ||
             afterName === 47
           ) {
-            const gt = source.indexOf('>', p)
+            const gt = findNextGt(p)
             if (gt !== -1) {
               tag = source.slice(nameStart, p).toLowerCase()
               if (gt > p && source.charCodeAt(gt - 1) === 47 /* '/' */) {
@@ -557,13 +607,16 @@ export const importMarkdownClipboardSnapshot = (
     }
 
     if (tagEndPos === -1) {
-      let tagMatch: RegExpExecArray | null
-      if (close) {
-        CLOSE_TAG_STICKY_RE.lastIndex = index
-        tagMatch = CLOSE_TAG_STICKY_RE.exec(source)
-      } else {
-        OPEN_TAG_STICKY_RE.lastIndex = index
-        tagMatch = OPEN_TAG_STICKY_RE.exec(source)
+      let tagMatch: RegExpExecArray | null = null
+      // Both sticky tag regexes require a closing '>'; skip in O(1) if none remain.
+      if (findNextGt(index + 1) !== -1) {
+        if (close) {
+          CLOSE_TAG_STICKY_RE.lastIndex = index
+          tagMatch = CLOSE_TAG_STICKY_RE.exec(source)
+        } else {
+          OPEN_TAG_STICKY_RE.lastIndex = index
+          tagMatch = OPEN_TAG_STICKY_RE.exec(source)
+        }
       }
       if (!tagMatch) {
         nodes += 1

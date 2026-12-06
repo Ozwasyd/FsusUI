@@ -79,7 +79,7 @@ public sealed class FsusOverlayEntry
     ZIndex = zIndex;
     Bounds = bounds;
     Placement = placement;
-    FocusedElement = options.FocusScope.FirstOrDefault();
+    FocusedElement = options.FocusScope.Count > 0 ? options.FocusScope[0] : null;
   }
 
   public Guid Id { get; }
@@ -134,12 +134,42 @@ public sealed class FsusOverlayEntry
 public sealed class FsusOverlayHost : Panel
 {
   private readonly List<FsusOverlayEntry> entries = [];
+  private readonly HashSet<Visual> arrangedScratch = [];
+  private System.Collections.ObjectModel.ReadOnlyCollection<FsusOverlayEntry>? entriesReadOnly;
 
   public int BaseZIndex { get; init; } = FsusTokens.ZOverlayDialogInt32;
-  public IReadOnlyList<FsusOverlayEntry> OpenOverlays => entries.AsReadOnly();
-  public IReadOnlyList<FsusOverlayEntry> ModalStack =>
-    entries.Where((entry) => entry.IsModal && !entry.IsClosed).ToArray();
-  public FsusOverlayEntry? Topmost => entries.LastOrDefault();
+  public IReadOnlyList<FsusOverlayEntry> OpenOverlays => entriesReadOnly ??= entries.AsReadOnly();
+  public IReadOnlyList<FsusOverlayEntry> ModalStack
+  {
+    get
+    {
+      var count = 0;
+      for (var i = 0; i < entries.Count; i += 1)
+      {
+        var entry = entries[i];
+        if (entry.IsModal && !entry.IsClosed)
+        {
+          count += 1;
+        }
+      }
+      if (count == 0)
+      {
+        return [];
+      }
+      var result = new FsusOverlayEntry[count];
+      var write = 0;
+      for (var i = 0; i < entries.Count; i += 1)
+      {
+        var entry = entries[i];
+        if (entry.IsModal && !entry.IsClosed)
+        {
+          result[write++] = entry;
+        }
+      }
+      return result;
+    }
+  }
+  public FsusOverlayEntry? Topmost => entries.Count > 0 ? entries[^1] : null;
   public Control? LastFocusedElement { get; set; }
   public Control? LastRestoredFocus { get; private set; }
 
@@ -286,48 +316,80 @@ public sealed class FsusOverlayHost : Panel
 
   public bool MoveFocus(FsusFocusNavigationDirection direction)
   {
-    var target = ModalStack.LastOrDefault() ?? Topmost;
+    FsusOverlayEntry? target = null;
+    for (var i = entries.Count - 1; i >= 0; i -= 1)
+    {
+      var entry = entries[i];
+      if (entry.IsModal && !entry.IsClosed)
+      {
+        target = entry;
+        break;
+      }
+    }
+    target ??= Topmost;
     return target?.MoveFocus(direction) ?? false;
   }
 
   protected override Size ArrangeOverride(Size finalSize)
   {
-    var arranged = new HashSet<Visual>();
-    foreach (var entry in entries)
+    var children = Children;
+    if (entries.Count == 0)
     {
-      if (entry.Scrim is { } scrim)
+      var fullRect = new Rect(default, finalSize);
+      for (var i = 0; i < children.Count; i += 1)
       {
-        scrim.Arrange(new Rect(default, finalSize));
-        arranged.Add(scrim);
+        children[i].Arrange(fullRect);
       }
-
-      if (
-        entry.Placement == FsusOverlayPlacement.Center &&
-        entry.Content is Layoutable centeredContent
-      )
-      {
-        var desired = centeredContent.DesiredSize;
-        var width = Math.Min(desired.Width, finalSize.Width);
-        var height = Math.Min(desired.Height, finalSize.Height);
-        var origin = new Point(
-          Math.Max(0, (finalSize.Width - width) / 2),
-          Math.Max(0, (finalSize.Height - height) / 2));
-        centeredContent.Arrange(new Rect(origin, new Size(width, height)));
-        arranged.Add(centeredContent);
-      }
-      else if (entry.Content is Layoutable content)
-      {
-        content.Arrange(entry.Bounds);
-        arranged.Add(content);
-      }
+      return finalSize;
     }
 
-    foreach (var child in Children)
+    var arranged = arrangedScratch;
+    arranged.Clear();
+    try
     {
-      if (!arranged.Contains(child))
+      var fullRect = new Rect(default, finalSize);
+      for (var i = 0; i < entries.Count; i += 1)
       {
-        child.Arrange(new Rect(default, finalSize));
+        var entry = entries[i];
+        if (entry.Scrim is { } scrim)
+        {
+          scrim.Arrange(fullRect);
+          arranged.Add(scrim);
+        }
+
+        if (
+          entry.Placement == FsusOverlayPlacement.Center &&
+          entry.Content is Layoutable centeredContent
+        )
+        {
+          var desired = centeredContent.DesiredSize;
+          var width = Math.Min(desired.Width, finalSize.Width);
+          var height = Math.Min(desired.Height, finalSize.Height);
+          var origin = new Point(
+            Math.Max(0, (finalSize.Width - width) / 2),
+            Math.Max(0, (finalSize.Height - height) / 2));
+          centeredContent.Arrange(new Rect(origin, new Size(width, height)));
+          arranged.Add(centeredContent);
+        }
+        else if (entry.Content is Layoutable content)
+        {
+          content.Arrange(entry.Bounds);
+          arranged.Add(content);
+        }
       }
+
+      for (var i = 0; i < children.Count; i += 1)
+      {
+        var child = children[i];
+        if (!arranged.Contains(child))
+        {
+          child.Arrange(fullRect);
+        }
+      }
+    }
+    finally
+    {
+      arranged.Clear();
     }
 
     return finalSize;

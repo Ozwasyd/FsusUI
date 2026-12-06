@@ -35,6 +35,7 @@ const renderedSearchRanges = (
   }
   const nextOffsets = new Int32Array(textNodes.length)
   const ranges: Array<Range | null> = new Array(needles.length)
+  let nodeCursor = 0
   for (let needleIndex = 0; needleIndex < needles.length; needleIndex += 1) {
     const needle = needles[needleIndex]!
     if (!needle || needle.includes('\n')) {
@@ -42,7 +43,9 @@ const renderedSearchRanges = (
       continue
     }
     let matched: Range | null = null
-    for (let i = 0; i < textNodes.length; i += 1) {
+    // Monotone forward scan from nodeCursor (O(M + T) for ordered matches),
+    // with wrap-around check only if not found ahead.
+    for (let i = nodeCursor; i < textNodes.length; i += 1) {
       const textNode = textNodes[i]!
       const startFrom = nextOffsets[i]!
       if (startFrom >= textNode.data.length) continue
@@ -52,8 +55,24 @@ const renderedSearchRanges = (
       range.setStart(textNode, index)
       range.setEnd(textNode, index + needle.length)
       nextOffsets[i] = index + needle.length
+      nodeCursor = i
       matched = range
       break
+    }
+    if (!matched && nodeCursor > 0) {
+      for (let i = 0; i < nodeCursor; i += 1) {
+        const textNode = textNodes[i]!
+        const startFrom = nextOffsets[i]!
+        if (startFrom >= textNode.data.length) continue
+        const index = textNode.data.indexOf(needle, startFrom)
+        if (index < 0) continue
+        const range = owner.createRange()
+        range.setStart(textNode, index)
+        range.setEnd(textNode, index + needle.length)
+        nextOffsets[i] = index + needle.length
+        matched = range
+        break
+      }
     }
     ranges[needleIndex] = matched
   }
@@ -69,25 +88,39 @@ export const useEditorSearchHighlights = (options: {
   searchMatches: Ref<readonly MarkdownSearchMatch[]>
   searchUiState: Ref<MarkdownSearchUiState>
 }) => {
-  const searchHighlights = computed(() =>
-    resolveMarkdownSearchHighlights({
-      currentIndex: options.searchCurrentIndex.value,
-      matches: options.searchMatches.value,
-      mode: options.currentMode.value,
-      source: options.editorValue.value,
-    }),
-  )
-
   const renderedSearchHighlights = computed(() => {
-    const items = searchHighlights.value.items
-    if (items.length <= MAX_RENDERED_SEARCH_HIGHLIGHTS) return items
-    const current = Math.max(0, options.searchCurrentIndex.value ?? 0)
+    const allMatches = options.searchMatches.value
+    const currentIndex = options.searchCurrentIndex.value
+    if (allMatches.length <= MAX_RENDERED_SEARCH_HIGHLIGHTS) {
+      return resolveMarkdownSearchHighlights({
+        currentIndex,
+        matches: allMatches,
+        mode: options.currentMode.value,
+        source: options.editorValue.value,
+      }).items
+    }
+    const current = Math.max(0, currentIndex ?? 0)
     const half = Math.floor(MAX_RENDERED_SEARCH_HIGHLIGHTS / 2)
     const start = Math.min(
       Math.max(0, current - half),
-      items.length - MAX_RENDERED_SEARCH_HIGHLIGHTS,
+      allMatches.length - MAX_RENDERED_SEARCH_HIGHLIGHTS,
     )
-    return items.slice(start, start + MAX_RENDERED_SEARCH_HIGHLIGHTS)
+    const windowMatches = allMatches.slice(
+      start,
+      start + MAX_RENDERED_SEARCH_HIGHLIGHTS,
+    )
+    const localCurrent =
+      currentIndex !== null &&
+      currentIndex >= start &&
+      currentIndex < start + windowMatches.length
+        ? currentIndex - start
+        : null
+    return resolveMarkdownSearchHighlights({
+      currentIndex: localCurrent,
+      matches: windowMatches,
+      mode: options.currentMode.value,
+      source: options.editorValue.value,
+    }).items
   })
 
   const visibleSearchHighlights = computed(() =>

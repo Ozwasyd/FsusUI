@@ -166,8 +166,9 @@ export const applyMarkdownCodeLanguageChange = (input: {
       transaction: null,
     })
   }
+  const identity = input.documentIdentity ?? { epoch: 0, id: 'technical' }
   const node = resolveMarkdownTechnicalNode({
-    documentIdentity: input.documentIdentity,
+    documentIdentity: identity,
     kind: 'code',
     nodeId: input.nodeId,
     revision: input.revision,
@@ -281,22 +282,17 @@ export const resolveMarkdownCodeInput = (input: {
         : input.key === 'backspace'
           ? 'backspace'
           : 'enter'
+  const plan = resolveMarkdownBlockInputIntent({
+    composing: input.composing,
+    documentIdentity: input.documentIdentity,
+    key,
+    selection: input.selection,
+    source: input.source,
+  })
   return Object.freeze({
     pipeline: 'markdown-input' as const,
-    plan: resolveMarkdownBlockInputIntent({
-      composing: input.composing,
-      documentIdentity: input.documentIdentity,
-      key,
-      selection: input.selection,
-      source: input.source,
-    }),
-    transaction: resolveMarkdownBlockInputIntent({
-      composing: input.composing,
-      documentIdentity: input.documentIdentity,
-      key,
-      selection: input.selection,
-      source: input.source,
-    }).transaction,
+    plan,
+    transaction: plan.transaction,
   })
 }
 
@@ -332,8 +328,9 @@ export const resolveMarkdownCodeSession = (input: {
   readonly presentation: MarkdownCodePresentationPlan
   readonly request: MarkdownTechnicalFeatureRequest | null
 } => {
+  const identity = input.documentIdentity ?? { epoch: 0, id: 'technical' }
   const node = resolveMarkdownTechnicalNode({
-    documentIdentity: input.documentIdentity,
+    documentIdentity: identity,
     kind: 'code',
     nodeId: input.nodeId,
     revision: input.revision,

@@ -400,12 +400,14 @@ export class MarkdownEditorKernel {
       []
 
     if (valueChanged) {
-      const derived = deriveMarkdownEditorChange(previousValue, result.value)
-      metricsChange =
+      const singleTxChange =
         operation.kind === 'transaction' &&
         operation.transaction.changes.length === 1
           ? operation.transaction.changes[0]
-          : derived
+          : undefined
+      const derived =
+        singleTxChange ?? deriveMarkdownEditorChange(previousValue, result.value)
+      metricsChange = singleTxChange ?? derived
       appliedChanges =
         operation.kind === 'transaction'
           ? operation.transaction.changes

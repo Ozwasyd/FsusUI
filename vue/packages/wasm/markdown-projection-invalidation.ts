@@ -255,15 +255,27 @@ const mergeRanges = (ranges: readonly MarkdownSourceRange[]) => {
 const neighborsOf = (
   nodes: readonly MarkdownStableSyntaxNode[],
   change: MarkdownProjectionChange,
+  firstIndex: number,
 ) => {
   let before: MarkdownStableSyntaxNode | undefined
   let after: MarkdownStableSyntaxNode | undefined
-  for (const node of nodes) {
+  // nodes are sorted by rawRange.start; firstIndex is the first node with end >= change.from.
+  // Scan backward from firstIndex for the closest node ending <= change.from.
+  for (let i = Math.min(firstIndex, nodes.length - 1); i >= 0; i -= 1) {
+    const node = nodes[i]!
     if (node.rawRange.end <= change.from) {
       if (!before || node.rawRange.end >= before.rawRange.end) before = node
+      if (node.rawRange.end < change.from && before && node.rawRange.end < before.rawRange.end) {
+        break
+      }
     }
+  }
+  // Scan forward from firstIndex for the first node starting >= change.to.
+  for (let i = Math.max(0, firstIndex); i < nodes.length; i += 1) {
+    const node = nodes[i]!
     if (node.rawRange.start >= change.to) {
-      if (!after || node.rawRange.start < after.rawRange.start) after = node
+      after = node
+      break
     }
   }
   return { before, after }
@@ -437,7 +449,7 @@ export const planMarkdownProjectionInvalidation = (
   } else {
     const local = new Set<MarkdownStableSyntaxNode>(overlapping)
     if (overlapping.length === 0) {
-      const { before, after } = neighborsOf(nodes, change)
+      const { before, after } = neighborsOf(nodes, change, firstIndex)
       reason = 'adjacent-boundary'
       if (before) local.add(before)
       if (after) local.add(after)

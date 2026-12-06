@@ -58,6 +58,7 @@ import type {
   FsusRenderPipelineStage,
   FsusRenderPipelineState,
   FsusRenderPipelineStrategy,
+  FsusResolvedRenderPipelineConfig,
 } from './types'
 
 type AnyFsusWorkerExecutor = ReturnType<
@@ -102,8 +103,12 @@ const getSharedWorkerExecutor = <TRequest, TResponse>({
         name: options.name ?? poolKey,
         onEvent: (event) => {
           options.onEvent?.(event)
-          for (const activeListener of Array.from(listeners)) {
-            activeListener(event)
+          if (listeners.size === 1) {
+            for (const activeListener of listeners) activeListener(event)
+          } else if (listeners.size > 1) {
+            for (const activeListener of Array.from(listeners)) {
+              activeListener(event)
+            }
           }
           if (listeners.size === 0) queueMicrotask(disposeIfUnused)
         },
@@ -230,13 +235,34 @@ export const useFsusRenderPipelineRuntime = <TSource, TUnit>(
     },
     { immediate: true },
   )
-  const config = computed(() =>
-    resolveFsusAdaptiveRenderPipelineConfig(
+  const config = computed<FsusResolvedRenderPipelineConfig>((previous) => {
+    const next = resolveFsusAdaptiveRenderPipelineConfig(
       hardwareRuntime.config.value,
       hardwareRuntime.profile.value,
       adaptiveSignals.value,
-    ),
-  )
+    )
+    if (
+      previous &&
+      previous.adaptive === next.adaptive &&
+      previous.mode === next.mode &&
+      previous.worker === next.worker &&
+      previous.thresholds.htmlBytes === next.thresholds.htmlBytes &&
+      previous.thresholds.estimatedNodes === next.thresholds.estimatedNodes &&
+      previous.thresholds.itemCount === next.thresholds.itemCount &&
+      previous.budget.dynamicFrameMs === next.budget.dynamicFrameMs &&
+      previous.budget.frameMs === next.budget.frameMs &&
+      previous.budget.overscanPx === next.budget.overscanPx &&
+      previous.budget.measureBatch === next.budget.measureBatch &&
+      previous.acceleration.mode === next.acceleration.mode &&
+      previous.acceleration.compositor === next.acceleration.compositor &&
+      previous.acceleration.contentVisibility ===
+        next.acceleration.contentVisibility &&
+      previous.acceleration.layerBudget === next.acceleration.layerBudget
+    ) {
+      return previous
+    }
+    return next
+  })
   const hardwareProfile = hardwareRuntime.profile
   const compositor = computed(() =>
     resolveFsusRenderPipelineCompositorEnabled(
@@ -250,14 +276,27 @@ export const useFsusRenderPipelineRuntime = <TSource, TUnit>(
       hardwareProfile.value,
     ),
   )
-  const hardwareAttrs = computed(() =>
-    resolveFsusRenderPipelineHardwareAttrs({
+  const hardwareAttrs = computed<Record<string, string>>((previous) => {
+    const next = resolveFsusRenderPipelineHardwareAttrs({
       compositor: compositor.value,
       contentVisibility: contentVisibility.value,
       hardwareProfile: hardwareProfile.value,
       layerBudget: config.value.acceleration.layerBudget,
-    }),
-  )
+    })
+    if (
+      previous &&
+      previous['data-fsus-compositor'] === next['data-fsus-compositor'] &&
+      previous['data-fsus-content-visibility'] ===
+        next['data-fsus-content-visibility'] &&
+      previous['data-fsus-render-layer-budget'] ===
+        next['data-fsus-render-layer-budget'] &&
+      previous['data-fsus-render-hardware'] ===
+        next['data-fsus-render-hardware']
+    ) {
+      return previous
+    }
+    return next
+  })
 
   const componentPolicy = computed<FsusRenderPipelineComponentPolicy | null>(
     () => {

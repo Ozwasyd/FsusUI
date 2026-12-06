@@ -54,34 +54,72 @@ const getCachedSegmenter = (
   return seg
 }
 
-const isPureAsciiNoCr = (text: string): boolean => {
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text.charCodeAt(i)
-    if (c > 0x7f || c === 0x0d) return false
-  }
-  return true
-}
+// Safe standalone BMP code units that NEVER participate in multi-code-unit UAX #29
+// grapheme clusters (unless followed by an Extend/ZWJ/SpacingMark, which lies outside this set):
+// ASCII (excluding CR 0x0D), general punctuation (0x2010..0x2027 excluding ZWJ/ZWNJ),
+// CJK punctuation (0x3000..0x303F), CJK Unified Ideographs (0x4E00..0x9FFF),
+// Halfwidth/Fullwidth forms (0xFF01..0xFF60).
+const isSafeStandaloneGraphemeCode = (c: number): boolean =>
+  (c < 0x80 && c !== 0x0d) ||
+  (c >= 0x4e00 && c <= 0x9fff) ||
+  (c >= 0x3000 && c <= 0x303f) ||
+  (c >= 0x2010 && c <= 0x2027) ||
+  (c >= 0xff01 && c <= 0xff60)
 
 const countGraphemes = (
   text: string,
   locale: string | undefined,
   mode: 'intl' | 'fallback',
 ): number => {
-  if (text.length === 0) return 0
-  if (isPureAsciiNoCr(text)) return text.length
+  const len = text.length
+  if (len === 0) return 0
+  let safeOnly = true
+  for (let i = 0; i < len; i += 1) {
+    if (!isSafeStandaloneGraphemeCode(text.charCodeAt(i))) {
+      safeOnly = false
+      break
+    }
+  }
+  if (safeOnly) return len
   if (mode === 'intl' && hasIntlSegmenter()) {
+    const seg = getCachedSegmenter(locale, 'grapheme')
+    // Fast per-run scan: count safe standalone BMP runs in O(1) and invoke Intl.Segmenter
+    // only on windows around non-safe code units (CR, combining marks, emoji surrogates, etc.).
     let count = 0
-    const segments = getCachedSegmenter(locale, 'grapheme').segment(text)
-    const iterator = segments[Symbol.iterator]()
-    while (!iterator.next().done) {
-      count += 1
+    let i = 0
+    while (i < len) {
+      const runStart = i
+      while (i < len && isSafeStandaloneGraphemeCode(text.charCodeAt(i))) {
+        i += 1
+      }
+      if (i === len) {
+        count += i - runStart
+        break
+      }
+      // Keep the immediately preceding safe base character in the segmenter slice in case
+      // the non-safe character at `i` is a combining mark/ZWJ/variation selector!
+      const sliceStart = i > runStart ? i - 1 : i
+      count += sliceStart - runStart
+      let j = i + 1
+      while (j < len && !isSafeStandaloneGraphemeCode(text.charCodeAt(j))) {
+        j += 1
+      }
+      // Include one trailing char if current was CR (for CRLF) or ZWJ
+      if (j < len && text.charCodeAt(j - 1) === 0x0d) {
+        j += 1
+      }
+      const iterator = seg.segment(text.slice(sliceStart, j))[Symbol.iterator]()
+      while (!iterator.next().done) {
+        count += 1
+      }
+      i = j
     }
     return count
   }
   let count = 0
-  for (let i = 0; i < text.length; i += 1) {
+  for (let i = 0; i < len; i += 1) {
     const code = text.charCodeAt(i)
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
       const next = text.charCodeAt(i + 1)
       if (next >= 0xdc00 && next <= 0xdfff) i += 1
     }
@@ -93,6 +131,100 @@ const countGraphemes = (
 const WORD_RUN_RE = /[\p{L}\p{N}]+/gu
 const ANY_SPACE_RE = /\s/u
 
+const isAsciiAlpha = (c: number) =>
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+
+const isAsciiDigit = (c: number) => c >= 48 && c <= 57
+
+const isAsciiSpace = (c: number) =>
+  c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d || c === 0x0b || c === 0x0c
+
+// Exact UAX #29 per-token ASCII state machine + deduplicated batched Intl.Segmenter fallback
+// for non-ASCII / leading-'_' tokens. Eliminates both whole-doc ICU scans and per-token ICU setup.
+const countWordsIntlFast = (
+  text: string,
+  locale: string | undefined,
+): number => {
+  const len = text.length
+  let words = 0
+  let tokenFreq: Map<string, number> | null = null
+  let i = 0
+  while (i < len) {
+    while (i < len && isAsciiSpace(text.charCodeAt(i))) i += 1
+    if (i >= len) break
+    const tokStart = i
+    let tokWords = 0
+    // st: 0=none, 1=alpha, 2=digit, 3=underscore(after word)
+    let st = 0
+    let needsSeg = false
+    while (i < len) {
+      const c = text.charCodeAt(i)
+      if (isAsciiSpace(c)) break
+      if (needsSeg) {
+        i += 1
+        continue
+      }
+      if (c > 0x7f) {
+        needsSeg = true
+        i += 1
+        continue
+      }
+      if (isAsciiAlpha(c)) {
+        if (st === 0) tokWords += 1
+        st = 1
+      } else if (isAsciiDigit(c)) {
+        if (st === 0) tokWords += 1
+        st = 2
+      } else if (c === 95 /* '_' */) {
+        if (st === 0) {
+          needsSeg = true
+        } else {
+          st = 3
+        }
+      } else if (c === 39 || c === 46 || c === 58 || c === 44 || c === 59) {
+        if (i + 1 < len) {
+          const n = text.charCodeAt(i + 1)
+          if (st === 1 && isAsciiAlpha(n) && (c === 39 || c === 46 || c === 58)) {
+            i += 1
+            continue
+          }
+          if (st === 2 && isAsciiDigit(n) && (c === 39 || c === 44 || c === 46 || c === 59)) {
+            i += 1
+            continue
+          }
+          if (n > 0x7f) {
+            needsSeg = true
+            i += 1
+            continue
+          }
+        }
+        st = 0
+      } else {
+        st = 0
+      }
+      i += 1
+    }
+    if (!needsSeg) {
+      words += tokWords
+    } else {
+      const tok = text.slice(tokStart, i)
+      if (tokenFreq === null) tokenFreq = new Map()
+      tokenFreq.set(tok, (tokenFreq.get(tok) ?? 0) + 1)
+    }
+  }
+  if (tokenFreq !== null) {
+    const seg = getCachedSegmenter(locale, 'word')
+    for (const [tok, freq] of tokenFreq) {
+      let c = 0
+      for (const part of seg.segment(tok)) {
+        if (part.isWordLike) c += 1
+      }
+      words += c * freq
+    }
+  }
+  return words
+}
+
 const countWords = (
   text: string,
   locale: string | undefined,
@@ -100,11 +232,7 @@ const countWords = (
 ): number => {
   if (text.length === 0) return 0
   if (mode === 'intl' && hasIntlSegmenter()) {
-    let count = 0
-    for (const part of getCachedSegmenter(locale, 'word').segment(text)) {
-      if (part.isWordLike) count += 1
-    }
-    return count
+    return countWordsIntlFast(text, locale)
   }
   const runs = text.match(WORD_RUN_RE)
   const runLen = runs ? runs.length : 0
@@ -129,9 +257,9 @@ const scanLineStarts = (
   to = source.length,
 ) => {
   for (let index = from; index < to; index += 1) {
-    const character = source[index]
-    if (character !== '\r' && character !== '\n') continue
-    if (character === '\r' && source[index + 1] === '\n') {
+    const code = source.charCodeAt(index)
+    if (code !== 10 && code !== 13) continue
+    if (code === 13 && index + 1 < source.length && source.charCodeAt(index + 1) === 10) {
       // A CRLF straddling this window ends outside the scan.
       if (index + 1 === to) break
       index += 1
@@ -231,6 +359,8 @@ const boundedSegmentDelta = (
   let scannedCodeUnits = 0
 
   for (const contextCodeUnits of SEGMENT_CONTEXT_CODE_UNITS) {
+    const lowerBound = Math.max(0, change.from - contextCodeUnits)
+    const upperBound = Math.min(source.length, change.to + contextCodeUnits)
     const oldWindow = segmentWindow(
       source,
       change.from,
@@ -250,6 +380,14 @@ const boundedSegmentDelta = (
         countGraphemes(removed, locale, mode),
       wordCount:
         countWords(inserted, locale, mode) - countWords(removed, locale, mode),
+    }
+    // If segmentWindow terminated at whitespace (or document BOF/EOF) within bounds,
+    // larger contextCodeUnits produce the exact same substring — no need to re-segment 3x!
+    if (
+      (oldWindow.start > lowerBound || oldWindow.start === 0) &&
+      (oldWindow.end < upperBound || oldWindow.end === source.length)
+    ) {
+      return { ...current, scannedCodeUnits }
     }
     const matchesPrevious =
       previous &&
@@ -294,8 +432,57 @@ const isUsableIncrementalChange = (
   return prefixMatches && suffixMatches
 }
 
-const updateLineStarts = (
-  previous: readonly number[],
+// Gap-offset line starts table: O(1) amortized on same-line keystrokes, O(log L) lookup.
+interface GapLineTable {
+  starts: number[]
+  gapIndex: number
+  suffixDelta: number
+}
+
+const getGapLineStart = (table: GapLineTable, index: number): number =>
+  index < table.gapIndex
+    ? table.starts[index]!
+    : table.starts[index]! + table.suffixDelta
+
+const lineColumnAtGap = (table: GapLineTable, offset: number) => {
+  const len = table.starts.length
+  let low = 0
+  let high = len
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (getGapLineStart(table, mid) <= offset) low = mid + 1
+    else high = mid
+  }
+  const index = Math.max(0, low - 1)
+  return { line: index + 1, column: offset - getGapLineStart(table, index) }
+}
+
+const moveLineTableGap = (table: GapLineTable, targetGap: number) => {
+  const { starts, gapIndex, suffixDelta } = table
+  if (suffixDelta !== 0) {
+    if (targetGap > gapIndex) {
+      for (let i = gapIndex; i < targetGap; i += 1) {
+        starts[i] = starts[i]! + suffixDelta
+      }
+    } else if (targetGap < gapIndex) {
+      for (let i = targetGap; i < gapIndex; i += 1) {
+        starts[i] = starts[i]! - suffixDelta
+      }
+    }
+  }
+  table.gapIndex = targetGap
+}
+
+const hasNewlineChar = (text: string, from: number, to: number): boolean => {
+  for (let i = from; i < to; i += 1) {
+    const c = text.charCodeAt(i)
+    if (c === 0x0a || c === 0x0d) return true
+  }
+  return false
+}
+
+const updateGapLineTable = (
+  table: GapLineTable,
   oldSource: string,
   nextSource: string,
   change: MarkdownEditorMetricsChange,
@@ -308,44 +495,78 @@ const updateLineStarts = (
     Math.min(nextSource.length, oldScanEnd + delta),
   )
 
-  // Binary search prefix count (<= scanStart) and suffix start (> oldScanEnd) in O(log L)
+  // Fast path: no newline in removed region, inserted text, or split/joined CRLF pair.
+  // Simply move gap to the line after change.from and add delta to suffixDelta in O(1) amortized!
+  const prevIsCr = change.from > 0 && oldSource.charCodeAt(change.from - 1) === 13
+  const nextIsLf = change.to < oldSource.length && oldSource.charCodeAt(change.to) === 10
+  if (
+    !hasNewlineChar(oldSource, change.from, change.to) &&
+    !hasNewlineChar(change.insert, 0, change.insert.length) &&
+    !(prevIsCr && nextIsLf)
+  ) {
+    const len = table.starts.length
+    let lo = 0
+    let hi = len
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (getGapLineStart(table, mid) <= change.from) lo = mid + 1
+      else hi = mid
+    }
+    moveLineTableGap(table, lo)
+    table.suffixDelta += delta
+    return newScanEnd - scanStart
+  }
+
+  // General path: localize edited line-start range via binary search, update gap, splice in place.
+  const len = table.starts.length
   let lo = 0
-  let hi = previous.length
+  let hi = len
   while (lo < hi) {
     const mid = (lo + hi) >>> 1
-    if (previous[mid]! <= scanStart) lo = mid + 1
+    if (getGapLineStart(table, mid) <= scanStart) lo = mid + 1
     else hi = mid
   }
   const prefixCount = lo
 
   lo = prefixCount
-  hi = previous.length
+  hi = len
   while (lo < hi) {
     const mid = (lo + hi) >>> 1
-    if (previous[mid]! <= oldScanEnd) lo = mid + 1
+    if (getGapLineStart(table, mid) <= oldScanEnd) lo = mid + 1
     else hi = mid
   }
   const suffixStart = lo
 
+  moveLineTableGap(table, suffixStart)
   const midStarts = scanLineStarts(nextSource, [], scanStart, newScanEnd)
-  const starts: number[] = []
-  let last = -1
-  const pushUnique = (v: number) => {
-    if (starts.length === 0 || v !== last) {
-      starts.push(v)
+  const filteredMid: number[] = []
+  let last = prefixCount > 0 ? table.starts[prefixCount - 1]! : -1
+  for (let i = 0; i < midStarts.length; i += 1) {
+    const v = midStarts[i]!
+    if (v !== last) {
+      filteredMid.push(v)
       last = v
     }
   }
-  for (let i = 0; i < prefixCount; i += 1) pushUnique(previous[i]!)
-  for (let i = 0; i < midStarts.length; i += 1) pushUnique(midStarts[i]!)
-  for (let i = suffixStart; i < previous.length; i += 1) {
-    pushUnique(previous[i]! + delta)
+  // Drop duplicate if first suffix element after delta equals last mid element
+  let dropSuffix = 0
+  if (
+    suffixStart < table.starts.length &&
+    table.starts[suffixStart]! + table.suffixDelta + delta === last
+  ) {
+    dropSuffix = 1
   }
-
-  return {
-    starts,
-    scannedCodeUnits: newScanEnd - scanStart,
+  const deleteCount = suffixStart - prefixCount + dropSuffix
+  if (deleteCount === filteredMid.length) {
+    for (let i = 0; i < filteredMid.length; i += 1) {
+      table.starts[prefixCount + i] = filteredMid[i]!
+    }
+  } else {
+    table.starts.splice(prefixCount, deleteCount, ...filteredMid)
   }
+  table.gapIndex = prefixCount + filteredMid.length
+  table.suffixDelta += delta
+  return newScanEnd - scanStart
 }
 
 const segmenterMode = (options: MarkdownEditorMetricsOptions): 'intl' | 'fallback' => {
@@ -386,14 +607,20 @@ const finish = (
     readonly graphemeCount: number
     readonly wordCount: number
     readonly scannedCodeUnits: number
-    readonly lineStarts: readonly number[]
+    readonly lineStarts?: readonly number[]
+    readonly lineTable?: GapLineTable
     readonly whitespaceCount: number
     readonly byteCount?: number
   },
 ): MarkdownEditorMetrics => {
   const mode = segmenterMode(options)
   const caret = caretOffset(source, options.selection)
-  const point = lineColumnAt(counts.lineStarts, caret)
+  const point = counts.lineTable
+    ? lineColumnAtGap(counts.lineTable, caret)
+    : lineColumnAt(counts.lineStarts!, caret)
+  const totalLines = counts.lineTable
+    ? counts.lineTable.starts.length
+    : counts.lineStarts!.length
   const selectionLength = options.selection
     ? Math.abs(options.selection.end - options.selection.start)
     : 0
@@ -413,7 +640,7 @@ const finish = (
     graphemeCount: counts.graphemeCount,
     wordCount: counts.wordCount,
     tokenCount,
-    lineCount: source.length === 0 ? 1 : counts.lineStarts.length,
+    lineCount: source.length === 0 ? 1 : totalLines,
     caretLine: point.line,
     caretColumn: point.column,
     selectionLength,
@@ -449,7 +676,11 @@ export const createMarkdownEditorMetricsSession = (
 ) => {
   let source = ''
   let metrics = calculateMarkdownEditorMetrics('', initial)
-  let lineStarts = lineStartsInRaw('')
+  let lineTable: GapLineTable = {
+    starts: lineStartsInRaw(''),
+    gapIndex: 1,
+    suffixDelta: 0,
+  }
   let cachedByteCount = 0
   let cachedWhitespaceCount = 0
   let configuration = `${segmenterMode(initial)}:${initial.locale ?? ''}`
@@ -471,21 +702,33 @@ export const createMarkdownEditorMetricsSession = (
       !isUsableIncrementalChange(source, next, change)
     ) {
       source = next
-      lineStarts = lineStartsInRaw(next)
-      metrics = calculateMarkdownEditorMetrics(next, merged)
-      cachedByteCount = utf8ByteLength(next)
+      const starts = lineStartsInRaw(next)
+      lineTable = { starts, gapIndex: starts.length, suffixDelta: 0 }
+      cachedByteCount = merged.includeBytes ? utf8ByteLength(next) : -1
       cachedWhitespaceCount = whitespaceCount(next)
+      const mode = segmenterMode(merged)
+      metrics = finish(next, merged, {
+        graphemeCount: countGraphemes(next, merged.locale, mode),
+        wordCount: countWords(next, merged.locale, mode),
+        scannedCodeUnits: next.length,
+        lineTable,
+        whitespaceCount: cachedWhitespaceCount,
+        byteCount: cachedByteCount >= 0 ? cachedByteCount : undefined,
+      })
       configuration = nextConfiguration
       return metrics
     }
     if (change.from === change.to && change.insert.length === 0) {
+      if (merged.includeBytes && cachedByteCount < 0) {
+        cachedByteCount = utf8ByteLength(next)
+      }
       metrics = finish(next, merged, {
         graphemeCount: metrics.graphemeCount,
         wordCount: metrics.wordCount,
         scannedCodeUnits: 0,
-        lineStarts,
+        lineTable,
         whitespaceCount: cachedWhitespaceCount,
-        byteCount: cachedByteCount,
+        byteCount: cachedByteCount >= 0 ? cachedByteCount : undefined,
       })
       return metrics
     }
@@ -507,37 +750,41 @@ export const createMarkdownEditorMetricsSession = (
       metrics.wordCount + segmentDelta.wordCount,
     )
     const removedChange = source.slice(change.from, change.to)
-    const byteWindowStart = Math.max(0, change.from - 1)
-    const oldByteWindowEnd = Math.min(source.length, change.to + 1)
-    const newByteWindowEnd = oldByteWindowEnd + delta
-    const oldByteWindow = source.slice(byteWindowStart, oldByteWindowEnd)
-    const newByteWindow = next.slice(byteWindowStart, newByteWindowEnd)
-    cachedByteCount = Math.max(
-      0,
-      cachedByteCount -
-        utf8ByteLength(oldByteWindow) +
-        utf8ByteLength(newByteWindow),
-    )
+    let byteWindowScanned = 0
+    if (cachedByteCount >= 0) {
+      const byteWindowStart = Math.max(0, change.from - 1)
+      const oldByteWindowEnd = Math.min(source.length, change.to + 1)
+      const newByteWindowEnd = oldByteWindowEnd + delta
+      const oldByteWindow = source.slice(byteWindowStart, oldByteWindowEnd)
+      const newByteWindow = next.slice(byteWindowStart, newByteWindowEnd)
+      byteWindowScanned = oldByteWindow.length + newByteWindow.length
+      cachedByteCount = Math.max(
+        0,
+        cachedByteCount -
+          utf8ByteLength(oldByteWindow) +
+          utf8ByteLength(newByteWindow),
+      )
+    } else if (merged.includeBytes) {
+      cachedByteCount = utf8ByteLength(next)
+    }
     cachedWhitespaceCount = Math.max(
       0,
       cachedWhitespaceCount -
         whitespaceCount(removedChange) +
         whitespaceCount(change.insert),
     )
-    const lineUpdate = updateLineStarts(lineStarts, source, next, change)
-    lineStarts = lineUpdate.starts
+    const lineScanned = updateGapLineTable(lineTable, source, next, change)
     source = next
     metrics = finish(next, merged, {
       graphemeCount,
       wordCount,
       scannedCodeUnits:
         segmentDelta.scannedCodeUnits +
-        oldByteWindow.length +
-        newByteWindow.length +
-        lineUpdate.scannedCodeUnits,
-      lineStarts,
+        byteWindowScanned +
+        lineScanned,
+      lineTable,
       whitespaceCount: cachedWhitespaceCount,
-      byteCount: cachedByteCount,
+      byteCount: cachedByteCount >= 0 ? cachedByteCount : undefined,
     })
     return metrics
   }

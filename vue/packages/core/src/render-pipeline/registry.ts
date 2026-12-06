@@ -226,6 +226,8 @@ export const clearFsusRenderPipelineAdapters = () => {
   defaultAdapters.clear()
 }
 
+let cachedDefaultSortedResolvers: FsusRenderPipelineStrategyResolverEntry[] | null = null
+
 export const registerFsusRenderPipelineStrategyResolver = (
   resolver: FsusRenderPipelineStrategyResolver,
   resolverOptions: FsusRenderPipelineStrategyResolverOptions = {},
@@ -240,10 +242,12 @@ export const registerFsusRenderPipelineStrategyResolver = (
     resolver,
   }
   defaultStrategyResolvers.add(entry)
+  cachedDefaultSortedResolvers = null
   defaultStrategyResolverVersion += 1
   defaultStrategyCache.clear()
   return () => {
     defaultStrategyResolvers.delete(entry)
+    cachedDefaultSortedResolvers = null
     defaultStrategyResolverVersion += 1
     defaultStrategyCache.clear()
   }
@@ -251,6 +255,7 @@ export const registerFsusRenderPipelineStrategyResolver = (
 
 export const clearFsusRenderPipelineStrategyResolvers = () => {
   defaultStrategyResolvers.clear()
+  cachedDefaultSortedResolvers = null
   defaultStrategyResolverVersion += 1
   defaultStrategyCache.clear()
 }
@@ -269,12 +274,14 @@ export const chooseFsusRenderPipelineStrategy = (
 ): FsusRenderPipelineStrategy => {
   const context = { canUseWorker, config, estimate }
   if (defaultStrategyResolvers.size > 0) {
-    const resolvers = Array.from(defaultStrategyResolvers).sort(
-      (left, right) =>
-        right.priority - left.priority || left.order - right.order,
-    )
-    for (const { resolver } of resolvers) {
-      const resolved = resolver(context)
+    if (cachedDefaultSortedResolvers === null) {
+      cachedDefaultSortedResolvers = Array.from(defaultStrategyResolvers).sort(
+        (left, right) =>
+          right.priority - left.priority || left.order - right.order,
+      )
+    }
+    for (let i = 0; i < cachedDefaultSortedResolvers.length; i += 1) {
+      const resolved = cachedDefaultSortedResolvers[i]!.resolver(context)
       if (resolved) return resolved
     }
   }
@@ -341,6 +348,8 @@ export const createFsusRenderPipelineContext = (options?: {
     adapters.clear()
   }
 
+  let cachedSortedResolvers: FsusRenderPipelineStrategyResolverEntry[] | null = null
+
   const registerStrategyResolver = (
     resolver: FsusRenderPipelineStrategyResolver,
     resolverOptions: FsusRenderPipelineStrategyResolverOptions = {},
@@ -355,10 +364,12 @@ export const createFsusRenderPipelineContext = (options?: {
       resolver,
     }
     strategyResolvers.add(entry)
+    cachedSortedResolvers = null
     strategyResolverVersion += 1
     strategyCache.clear()
     return () => {
       strategyResolvers.delete(entry)
+      cachedSortedResolvers = null
       strategyResolverVersion += 1
       strategyCache.clear()
     }
@@ -366,6 +377,7 @@ export const createFsusRenderPipelineContext = (options?: {
 
   const clearStrategyResolvers = () => {
     strategyResolvers.clear()
+    cachedSortedResolvers = null
     strategyResolverVersion += 1
     strategyCache.clear()
   }
@@ -375,19 +387,23 @@ export const createFsusRenderPipelineContext = (options?: {
     config: FsusResolvedRenderPipelineConfig,
     canUseWorker = false,
   ): FsusRenderPipelineStrategy => {
-    const context = { canUseWorker, config, estimate }
-    const resolvers = Array.from(strategyResolvers).sort(
-      (left, right) =>
-        right.priority - left.priority || left.order - right.order,
-    )
-    for (const { resolver } of resolvers) {
-      const resolved = resolver(context)
-      if (resolved) return resolved
+    if (strategyResolvers.size > 0) {
+      const context = { canUseWorker, config, estimate }
+      if (cachedSortedResolvers === null) {
+        cachedSortedResolvers = Array.from(strategyResolvers).sort(
+          (left, right) =>
+            right.priority - left.priority || left.order - right.order,
+        )
+      }
+      for (let i = 0; i < cachedSortedResolvers.length; i += 1) {
+        const resolved = cachedSortedResolvers[i]!.resolver(context)
+        if (resolved) return resolved
+      }
     }
     if (parent) {
       return parent.chooseStrategy(estimate, config, canUseWorker)
     }
-    return chooseDefaultFsusRenderPipelineStrategy(context)
+    return chooseDefaultFsusRenderPipelineStrategy({ canUseWorker, config, estimate })
   }
 
   const createStrategyCacheKey = <TSource, TUnit>(input: {

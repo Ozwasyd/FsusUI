@@ -27,12 +27,18 @@ public sealed record FsusTreeTableBudgetResult(
 public class FsusTreeV2 : FsusTree
 {
   private readonly List<FsusTreeNodeView> visibleNodes = [];
+  private readonly ReadOnlyCollection<FsusTreeNodeView> visibleNodesReadOnly;
   private int virtualizedStartIndex;
 
   public FsusTreeV2()
   {
+    visibleNodesReadOnly = visibleNodes.AsReadOnly();
     FsusComponentClasses.Ensure(this, "fsus-tree-v2", true);
   }
+
+  internal override bool SupportsIncrementalExpansion => GetType() == typeof(FsusTreeV2);
+
+  internal override void OnIncrementalExpansionApplied() => RebuildVisibleNodes();
 
   public int VirtualizationThreshold { get; set; } = 250;
   public int VisibleRowLimit { get; set; } = 40;
@@ -42,7 +48,7 @@ public class FsusTreeV2 : FsusTree
     MaxDepth: 16,
     LazyLoadLatencyMs: 12d,
     MemoryKb: 1024d);
-  public IReadOnlyList<FsusTreeNodeView> VisibleNodes => visibleNodes.AsReadOnly();
+  public IReadOnlyList<FsusTreeNodeView> VisibleNodes => visibleNodesReadOnly;
   public int RealizedRowCount => visibleNodes.Count;
   public bool IsVirtualized => FlattenedNodes.Count > VirtualizationThreshold;
   public int VirtualizedStartIndex => virtualizedStartIndex;
@@ -61,8 +67,18 @@ public class FsusTreeV2 : FsusTree
     SyncState();
   }
 
-  public FsusTreeBudgetResult EvaluateBudget() =>
-    new(RealizedRowCount, FlattenedNodes.Count, FlattenedNodes.Select(node => node.Level).DefaultIfEmpty(0).Max(), VirtualizationBudget);
+  public FsusTreeBudgetResult EvaluateBudget()
+  {
+    var maxLevel = 0;
+    for (var i = 0; i < FlattenedNodes.Count; i += 1)
+    {
+      if (FlattenedNodes[i].Level > maxLevel)
+      {
+        maxLevel = FlattenedNodes[i].Level;
+      }
+    }
+    return new(RealizedRowCount, FlattenedNodes.Count, maxLevel, VirtualizationBudget);
+  }
 
   protected override void SyncState()
   {
@@ -73,9 +89,16 @@ public class FsusTreeV2 : FsusTree
   private void RebuildVisibleNodes()
   {
     visibleNodes.Clear();
-    visibleNodes.AddRange(IsVirtualized
-      ? FlattenedNodes.Skip(virtualizedStartIndex).Take(Math.Max(1, VisibleRowLimit))
-      : FlattenedNodes);
+    if (!IsVirtualized)
+    {
+      visibleNodes.AddRange(FlattenedNodes);
+      return;
+    }
+    var end = Math.Min(FlattenedNodes.Count, virtualizedStartIndex + Math.Max(1, VisibleRowLimit));
+    for (var i = virtualizedStartIndex; i < end; i += 1)
+    {
+      visibleNodes.Add(FlattenedNodes[i]);
+    }
   }
 }
 

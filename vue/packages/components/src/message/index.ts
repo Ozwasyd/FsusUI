@@ -210,8 +210,21 @@ export const createFsusMessageService = (
       showMessage(typeof options === 'string' ? { message: options, tone } : { ...options, tone })
 
   const closeAll = () => {
-    for (const record of [...items]) {
-      closeRecord(record)
+    if (items.length === 0) return
+    const snapshot = items.slice()
+    items.length = 0
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const record = snapshot[i]!
+      if (record.closed) continue
+      record.closed = true
+      if (record.timer !== undefined) {
+        clearTimeout(record.timer)
+        record.timer = undefined
+      }
+    }
+    unmountHost()
+    for (let i = 0; i < snapshot.length; i += 1) {
+      snapshot[i]!.onClose?.()
     }
   }
 

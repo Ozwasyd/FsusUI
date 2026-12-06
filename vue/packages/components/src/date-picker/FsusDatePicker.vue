@@ -12,8 +12,6 @@ import {
   getWeekdayNames,
   isBetweenDays,
   isSameDay,
-  isSameMonth,
-  isSameYear,
   parseDateByFormat,
   setTime,
   startOfWeek,
@@ -170,10 +168,17 @@ const monthNames = computed(() => getMonthNames(locale.value.name))
 const cells = computed(() =>
   getMonthGrid(cursor.value.getFullYear(), cursor.value.getMonth(), props.weekStart),
 )
+const dayCellsWithDisabled = computed(() => {
+  const fn = props.disabledDate
+  const list = cells.value
+  if (!fn) return list.map((cell) => ({ ...cell, disabled: false }))
+  return list.map((cell) => ({ ...cell, disabled: Boolean(fn(cell.date)) }))
+})
 const weekRows = computed(() => {
-  const rows: Array<{ weekNumber: number; days: typeof cells.value }> = []
-  for (let i = 0; i < cells.value.length; i += 7) {
-    const slice = cells.value.slice(i, i + 7)
+  const rows: Array<{ weekNumber: number; days: typeof dayCellsWithDisabled.value }> = []
+  const list = dayCellsWithDisabled.value
+  for (let i = 0; i < list.length; i += 7) {
+    const slice = list.slice(i, i + 7)
     rows.push({
       weekNumber: getISOWeekNumber(slice[3]?.date ?? slice[0]!.date),
       days: slice,
@@ -182,6 +187,22 @@ const weekRows = computed(() => {
   return rows
 })
 const decadeYears = computed(() => getDecadeRange(cursor.value.getFullYear()))
+const yearCells = computed(() => {
+  const fn = props.disabledDate
+  return decadeYears.value.map((yr) => ({
+    yr,
+    disabled: fn ? Boolean(fn(new Date(yr, 0, 1))) : false,
+  }))
+})
+const monthCells = computed(() => {
+  const fn = props.disabledDate
+  const year = cursor.value.getFullYear()
+  return monthNames.value.map((label, idx) => ({
+    idx,
+    label,
+    disabled: fn ? Boolean(fn(new Date(year, idx, 1))) : false,
+  }))
+})
 
 const selectedRange = computed<[Date | null, Date | null]>(() => {
   if (isRangeMode.value) {
@@ -435,17 +456,17 @@ const onKeydown = (e: KeyboardEvent) => {
     return
   }
   if (activeView.value === 'day' && !isEditing.value) {
-    const deltaMap: Record<string, number> = {
-      ArrowLeft: -1,
-      ArrowRight: 1,
-      ArrowUp: -7,
-      ArrowDown: 7,
-    }
-    const delta = deltaMap[e.key]
+    const delta = deltaKeyMap[e.key]
     if (delta !== undefined) {
       e.preventDefault()
-      focusedDate.value = addDays(focusedDate.value, delta)
-      cursor.value = new Date(focusedDate.value.getFullYear(), focusedDate.value.getMonth(), 1)
+      const nextFocused = addDays(focusedDate.value, delta)
+      focusedDate.value = nextFocused
+      if (
+        nextFocused.getFullYear() !== cursor.value.getFullYear() ||
+        nextFocused.getMonth() !== cursor.value.getMonth()
+      ) {
+        cursor.value = new Date(nextFocused.getFullYear(), nextFocused.getMonth(), 1)
+      }
     } else if (e.key === 'Enter') {
       e.preventDefault()
       selectDayCell(focusedDate.value)
@@ -474,24 +495,46 @@ const setTimePart = (part: 'h' | 'm' | 's', value: number) => {
 
 const hoursList = Array.from({ length: 24 }, (_, i) => i)
 const sixtyList = Array.from({ length: 60 }, (_, i) => i)
-const pad2 = (n: number) => String(n).padStart(2, '0')
+const pad2 = (n: number) => (n < 10 ? `0${n}` : String(n))
+const hourLabels = hoursList.map(pad2)
+const sixtyLabels = sixtyList.map(pad2)
+
+const deltaKeyMap: Record<string, number> = {
+  ArrowLeft: -1,
+  ArrowRight: 1,
+  ArrowUp: -7,
+  ArrowDown: 7,
+}
+
+const isMonthSelected = (monthIndex: number): boolean => {
+  const year = cursor.value.getFullYear()
+  const [s, e] = selectedRange.value
+  return (
+    (s !== null && s.getFullYear() === year && s.getMonth() === monthIndex) ||
+    (e !== null && e.getFullYear() === year && e.getMonth() === monthIndex)
+  )
+}
 
 const isMonthInRange = (monthIndex: number): boolean => {
   if (props.mode !== 'monthrange') return false
   const [s, e] = selectedRange.value
   if (!s || !e) return false
-  const target = new Date(cursor.value.getFullYear(), monthIndex, 1).getTime()
-  const lo = new Date(s.getFullYear(), s.getMonth(), 1).getTime()
-  const hi = new Date(e.getFullYear(), e.getMonth(), 1).getTime()
-  return target >= Math.min(lo, hi) && target <= Math.max(lo, hi)
+  const target = cursor.value.getFullYear() * 12 + monthIndex
+  const lo = s.getFullYear() * 12 + s.getMonth()
+  const hi = e.getFullYear() * 12 + e.getMonth()
+  return target >= (lo <= hi ? lo : hi) && target <= (lo <= hi ? hi : lo)
 }
 
+const selectedWeekStart = computed(() =>
+  props.mode === 'week' && selectedRange.value[0]
+    ? startOfWeek(selectedRange.value[0], props.weekStart)
+    : null,
+)
+
 const isWeekSelected = (date: Date): boolean => {
-  if (props.mode !== 'week' || !selectedRange.value[0]) return false
-  return isSameDay(
-    startOfWeek(date, props.weekStart),
-    startOfWeek(selectedRange.value[0], props.weekStart),
-  )
+  const selStart = selectedWeekStart.value
+  if (!selStart) return false
+  return isSameDay(startOfWeek(date, props.weekStart), selStart)
 }
 
 const panelWidth = computed(() => {
@@ -631,36 +674,31 @@ const panelWidth = computed(() => {
         <!-- Year Grid -->
         <div v-if="activeView === 'year'" class="fsus-date-panel__grid-4" role="grid">
           <button
-            v-for="yr in decadeYears"
-            :key="yr"
+            v-for="yCell in yearCells"
+            :key="yCell.yr"
             type="button"
             class="fsus-date-panel__cell fsus-date-panel__cell--wide"
-            :disabled="disabledDate?.(new Date(yr, 0, 1))"
-            :data-selected="isSameYear(new Date(yr, 0, 1), selectedRange[0]) ? '' : undefined"
-            @click="selectYearCell(yr)"
+            :disabled="yCell.disabled"
+            :data-selected="selectedRange[0]?.getFullYear() === yCell.yr ? '' : undefined"
+            @click="selectYearCell(yCell.yr)"
           >
-            {{ yr }}
+            {{ yCell.yr }}
           </button>
         </div>
 
         <!-- Month Grid -->
         <div v-else-if="activeView === 'month'" class="fsus-date-panel__grid-4" role="grid">
           <button
-            v-for="(mLabel, mIdx) in monthNames"
-            :key="mIdx"
+            v-for="mCell in monthCells"
+            :key="mCell.idx"
             type="button"
             class="fsus-date-panel__cell fsus-date-panel__cell--wide"
-            :disabled="disabledDate?.(new Date(cursor.getFullYear(), mIdx, 1))"
-            :data-selected="
-              isSameMonth(new Date(cursor.getFullYear(), mIdx, 1), selectedRange[0]) ||
-              isSameMonth(new Date(cursor.getFullYear(), mIdx, 1), selectedRange[1])
-                ? ''
-                : undefined
-            "
-            :data-in-range="isMonthInRange(mIdx) ? '' : undefined"
-            @click="selectMonthCell(mIdx)"
+            :disabled="mCell.disabled"
+            :data-selected="isMonthSelected(mCell.idx) ? '' : undefined"
+            :data-in-range="isMonthInRange(mCell.idx) ? '' : undefined"
+            @click="selectMonthCell(mCell.idx)"
           >
-            {{ mLabel }}
+            {{ mCell.label }}
           </button>
         </div>
 
@@ -683,7 +721,7 @@ const panelWidth = computed(() => {
                 :key="cell.key"
                 type="button"
                 class="fsus-date-panel__cell"
-                :disabled="disabledDate?.(cell.date)"
+                :disabled="cell.disabled"
                 :data-outside="!cell.isCurrentMonth ? '' : undefined"
                 :data-today="cell.isToday ? '' : undefined"
                 @click="selectDayCell(cell.date)"
@@ -701,11 +739,11 @@ const panelWidth = computed(() => {
           </div>
           <div class="fsus-date-panel__grid" role="grid">
             <button
-              v-for="cell in cells"
+              v-for="cell in dayCellsWithDisabled"
               :key="cell.key"
               type="button"
               class="fsus-date-panel__cell"
-              :disabled="disabledDate?.(cell.date)"
+              :disabled="cell.disabled"
               :data-outside="!cell.isCurrentMonth ? '' : undefined"
               :data-today="cell.isToday ? '' : undefined"
               :data-focused="isSameDay(cell.date, focusedDate) ? '' : undefined"
@@ -768,7 +806,7 @@ const panelWidth = computed(() => {
               :data-selected="activeTimeObj.h === hr ? '' : undefined"
               @click="setTimePart('h', hr)"
             >
-              {{ pad2(hr) }}
+              {{ hourLabels[hr] }}
             </button>
           </div>
           <div class="fsus-date-panel__time-col" aria-label="Minutes">
@@ -780,7 +818,7 @@ const panelWidth = computed(() => {
               :data-selected="activeTimeObj.m === mn ? '' : undefined"
               @click="setTimePart('m', mn)"
             >
-              {{ pad2(mn) }}
+              {{ sixtyLabels[mn] }}
             </button>
           </div>
           <div class="fsus-date-panel__time-col" aria-label="Seconds">
@@ -792,7 +830,7 @@ const panelWidth = computed(() => {
               :data-selected="activeTimeObj.s === sc ? '' : undefined"
               @click="setTimePart('s', sc)"
             >
-              {{ pad2(sc) }}
+              {{ sixtyLabels[sc] }}
             </button>
           </div>
         </div>

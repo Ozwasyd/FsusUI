@@ -56,9 +56,11 @@ provide(
 )
 
 const validate = async (props?: string[]): Promise<FsusResult<true>> => {
-  const targets = props
-    ? Array.from(fields).filter((f) => f.prop && props.includes(f.prop))
-    : Array.from(fields)
+  const propSet = props ? new Set(props) : null
+  const targets: FsusFormItemInstance[] = []
+  for (const f of fields) {
+    if (!propSet || (f.prop && propSet.has(f.prop))) targets.push(f)
+  }
   const errors: string[] = []
   for (const field of targets) {
     const res = await field.validate('submit')
@@ -71,16 +73,18 @@ const validate = async (props?: string[]): Promise<FsusResult<true>> => {
 }
 
 const resetFields = (props?: string[]) => {
+  const propSet = props ? new Set(props) : null
   for (const field of fields) {
-    if (!props || (field.prop && props.includes(field.prop))) {
+    if (!propSet || (field.prop && propSet.has(field.prop))) {
       field.resetField()
     }
   }
 }
 
 const clearValidate = (props?: string[]) => {
+  const propSet = props ? new Set(props) : null
   for (const field of fields) {
-    if (!props || (field.prop && props.includes(field.prop))) {
+    if (!propSet || (field.prop && propSet.has(field.prop))) {
       field.clearValidate()
     }
   }

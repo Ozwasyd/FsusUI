@@ -250,58 +250,74 @@ export const resolveFsusRenderPipelineUnitAttrs = ({
   return attrs
 }
 
+const sharedRefreshProfile = shallowRef(DEFAULT_60HZ_REFRESH_PROFILE)
+const sharedVisibilityVersion = ref(0)
+const sharedLowPower = ref(renderPipelineLowPower)
+let hardwareMonitorRefCount = 0
+let sharedStopSampler: (() => void) | null = null
+
+const startSharedSampler = () => {
+  sharedStopSampler?.()
+  sharedStopSampler = null
+  if (typeof requestAnimationFrame !== 'function') return
+  sharedStopSampler = createFsusRafRefreshSampler({
+    onSample: (sample) => {
+      sharedRefreshProfile.value = sample
+    },
+  })
+}
+
+const onSharedVisibilityChange = () => {
+  sharedVisibilityVersion.value += 1
+  startSharedSampler()
+}
+
+const retainHardwareMonitor = () => {
+  hardwareMonitorRefCount += 1
+  if (hardwareMonitorRefCount > 1) return
+  sharedLowPower.value = renderPipelineLowPower
+  startSharedSampler()
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onSharedVisibilityChange)
+  }
+  if (typeof navigator !== 'undefined') {
+    const getBattery = (
+      navigator as Navigator & {
+        getBattery?: () => Promise<{ charging: boolean; level: number }>
+      }
+    ).getBattery
+    if (typeof getBattery === 'function') {
+      void getBattery
+        .call(navigator)
+        .then((battery) => {
+          renderPipelineLowPower = !battery.charging && battery.level <= 0.2
+          sharedLowPower.value = renderPipelineLowPower
+        })
+        .catch(() => undefined)
+    }
+  }
+}
+
+const releaseHardwareMonitor = () => {
+  hardwareMonitorRefCount = Math.max(0, hardwareMonitorRefCount - 1)
+  if (hardwareMonitorRefCount > 0) return
+  sharedStopSampler?.()
+  sharedStopSampler = null
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onSharedVisibilityChange)
+  }
+  sharedRefreshProfile.value = DEFAULT_60HZ_REFRESH_PROFILE
+}
+
 export const useFsusRenderPipelineHardwareProfile = (
   config?: MaybeRef<FsusRenderPipelineConfig | null | undefined>,
 ) => {
-  const refreshProfile = shallowRef(DEFAULT_60HZ_REFRESH_PROFILE)
-  const visibilityVersion = ref(0)
-  const lowPower = ref(renderPipelineLowPower)
-  let stopSampler: (() => void) | null = null
-  const startSampler = () => {
-    stopSampler?.()
-    if (typeof requestAnimationFrame !== 'function') return
-    stopSampler = createFsusRafRefreshSampler({
-      onSample: (sample) => {
-        refreshProfile.value = sample
-      },
-    })
-  }
-  const onVisibilityChange = () => {
-    visibilityVersion.value += 1
-    startSampler()
-  }
-  onMounted(() => {
-    startSampler()
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange)
-    }
-    if (typeof navigator !== 'undefined') {
-      const getBattery = (
-        navigator as Navigator & {
-          getBattery?: () => Promise<{ charging: boolean; level: number }>
-        }
-      ).getBattery
-      if (typeof getBattery === 'function') {
-        void getBattery
-          .call(navigator)
-          .then((battery) => {
-            renderPipelineLowPower = !battery.charging && battery.level <= 0.2
-            lowPower.value = renderPipelineLowPower
-          })
-          .catch(() => undefined)
-      }
-    }
-  })
-  onBeforeUnmount(() => {
-    stopSampler?.()
-    if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', onVisibilityChange)
-    }
-  })
+  onMounted(retainHardwareMonitor)
+  onBeforeUnmount(releaseHardwareMonitor)
   const capabilityProfile = computed(() => {
-    visibilityVersion.value
-    return resolveFsusRenderCapabilityProfile(refreshProfile.value, {
-      lowPower: lowPower.value,
+    sharedVisibilityVersion.value
+    return resolveFsusRenderCapabilityProfile(sharedRefreshProfile.value, {
+      lowPower: sharedLowPower.value,
     })
   })
   const baseConfig = computed(() => {
@@ -360,6 +376,6 @@ export const useFsusRenderPipelineHardwareProfile = (
     config: resolvedConfig,
     contentVisibility,
     profile,
-    refreshProfile,
+    refreshProfile: sharedRefreshProfile,
   }
 }

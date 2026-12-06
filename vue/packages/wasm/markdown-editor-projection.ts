@@ -279,25 +279,15 @@ const utf8OffsetToNormalizedUtf16 = (normalized: string) => {
     }
   }
 
-  let totalUtf8 = 0
-  for (let i = 0; i < len; i += 1) {
-    const code = normalized.charCodeAt(i)
-    if (code >= 0xd800 && code <= 0xdbff) {
-      totalUtf8 += 4
-      i += 1
-    } else if (code <= 0x7f) {
-      totalUtf8 += 1
-    } else if (code <= 0x7ff) {
-      totalUtf8 += 2
-    } else {
-      totalUtf8 += 3
-    }
-  }
-  const table = new Int32Array(totalUtf8 + 1)
-  table.fill(-1)
+  // Single-pass 64-byte UTF-8 checkpoint table (64x smaller than dense Int32Array(totalUtf8+1))
+  // paired with a monotone forward cursor for O(1) amortized offset decoding.
+  const CHECKPOINT_SHIFT = 6 // every 64 UTF-8 bytes
+  const CHECKPOINT_STEP = 1 << CHECKPOINT_SHIFT
+  const cpUtf16: number[] = [0]
+  const cpUtf8: number[] = [0]
   let utf8Offset = 0
   let utf16Offset = 0
-  table[0] = 0
+  let nextCp = CHECKPOINT_STEP
   while (utf16Offset < len) {
     const code = normalized.charCodeAt(utf16Offset)
     if (code >= 0xd800 && code <= 0xdbff) {
@@ -313,17 +303,71 @@ const utf8OffsetToNormalizedUtf16 = (normalized: string) => {
       utf8Offset += 3
       utf16Offset += 1
     }
-    table[utf8Offset] = utf16Offset
+    if (utf8Offset >= nextCp) {
+      cpUtf8.push(utf8Offset)
+      cpUtf16.push(utf16Offset)
+      nextCp = utf8Offset + CHECKPOINT_STEP
+    }
   }
+  const totalUtf8 = utf8Offset
+  const cpUtf8Arr = Int32Array.from(cpUtf8)
+  const cpUtf16Arr = Int32Array.from(cpUtf16)
+  const cpCount = cpUtf8Arr.length
+  let curUtf8 = 0
+  let curUtf16 = 0
+
   return (offset: number) => {
-    const mapped =
-      offset >= 0 && offset <= totalUtf8 ? table[offset] : -1
-    if (mapped === undefined || mapped < 0) {
+    if (offset < 0 || offset > totalUtf8) {
       throw new Error(
         `parser UTF-8 offset ${offset} is outside the normalized source`,
       )
     }
-    return mapped
+    if (offset === totalUtf8) return len
+    if (offset === 0) return 0
+    if (offset === curUtf8) return curUtf16
+
+    let u8: number
+    let u16: number
+    if (offset > curUtf8 && offset - curUtf8 <= CHECKPOINT_STEP * 2) {
+      u8 = curUtf8
+      u16 = curUtf16
+    } else {
+      // Binary search checkpoint table for largest cpUtf8Arr[lo] <= offset
+      let lo = 0
+      let hi = cpCount - 1
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >>> 1
+        if (cpUtf8Arr[mid]! <= offset) lo = mid
+        else hi = mid - 1
+      }
+      u8 = cpUtf8Arr[lo]!
+      u16 = cpUtf16Arr[lo]!
+    }
+
+    while (u8 < offset && u16 < len) {
+      const code = normalized.charCodeAt(u16)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        u8 += 4
+        u16 += 2
+      } else if (code <= 0x7f) {
+        u8 += 1
+        u16 += 1
+      } else if (code <= 0x7ff) {
+        u8 += 2
+        u16 += 1
+      } else {
+        u8 += 3
+        u16 += 1
+      }
+    }
+    if (u8 !== offset) {
+      throw new Error(
+        `parser UTF-8 offset ${offset} is outside the normalized source`,
+      )
+    }
+    curUtf8 = u8
+    curUtf16 = u16
+    return u16
   }
 }
 
@@ -406,6 +450,25 @@ export const createMarkdownEditorProjection = (
     return [Object.freeze(normList), Object.freeze(rawList)]
   }
 
+  const hasDirectedDiags = directed.diagnostics.length > 0
+  let directedDiagByKey: Map<string, (typeof directed.diagnostics)[number]> | null =
+    null
+  if (hasDirectedDiags) {
+    directedDiagByKey = new Map()
+    for (let d = 0; d < directed.diagnostics.length; d += 1) {
+      const diag = directed.diagnostics[d]!
+      const key = `${diag.code}\0${diag.normalizedRange.start}:${diag.normalizedRange.end}`
+      if (!directedDiagByKey.has(key)) {
+        directedDiagByKey.set(key, diag)
+      }
+    }
+  }
+  const nodeByNormRange = hasDirectedDiags
+    ? new Map<string, MarkdownEditorSyntaxNode>()
+    : null
+  let firstMalformedNode: MarkdownEditorSyntaxNode | undefined
+  const emittedDiagKeys = hasDirectedDiags ? new Set<string>() : null
+
   for (let index = 0; index < nodeCount; index += 1) {
     const node = parserProjectionNodes[index]!
     const hasParent =
@@ -456,14 +519,14 @@ export const createMarkdownEditorProjection = (
       })
     }
 
-    nodes[index] = Object.freeze({
+    const frozenNode = Object.freeze({
       blockIdentity,
       kind: node.kind,
       status: node.status,
       diagnosticCode: node.diagnosticCode,
       presentation:
         node.status === 'malformed'
-          ? 'unsupported-error'
+          ? ('unsupported-error' as const)
           : presentationForSyntaxKind(node.kind),
       normalizedRange,
       rawRange,
@@ -477,56 +540,58 @@ export const createMarkdownEditorProjection = (
       childRawRanges,
       ...(table ? { table } : {}),
     })
+    nodes[index] = frozenNode
+    if (nodeByNormRange !== null) {
+      const rangeKey = `${normalizedRange.start}:${normalizedRange.end}`
+      if (!nodeByNormRange.has(rangeKey)) {
+        nodeByNormRange.set(rangeKey, frozenNode)
+      }
+      if (firstMalformedNode === undefined && node.status === 'malformed') {
+        firstMalformedNode = frozenNode
+      }
+    }
     if (node.status === 'malformed') {
-      const parserDiagnostic = directed.diagnostics.find(
-        (diagnostic) =>
-          diagnostic.code === node.diagnosticCode &&
-          diagnostic.normalizedRange.start === node.start &&
-          diagnostic.normalizedRange.end === node.end,
+      const code = node.diagnosticCode ?? 'malformed-syntax'
+      const parserDiagnostic = directedDiagByKey?.get(
+        `${node.diagnosticCode}\0${node.start}:${node.end}`,
       )
       diagnostics.push(
         Object.freeze({
-          code: node.diagnosticCode ?? 'malformed-syntax',
+          code,
           message:
-            parserDiagnostic?.message ??
-            `malformed markdown syntax: ${
-              node.diagnosticCode ?? 'malformed-syntax'
-            }`,
+            parserDiagnostic?.message ?? `malformed markdown syntax: ${code}`,
           blockIdentity,
           normalizedRange,
           rawRange,
         }),
       )
+      emittedDiagKeys?.add(`${code}\0${blockIdentity}`)
     }
   }
-  for (const diagnostic of directed.diagnostics) {
-    const normalizedRange = toNormalizedRange(
-      diagnostic.normalizedRange.start,
-      diagnostic.normalizedRange.end,
-    )
-    const node =
-      nodes.find(
-        (candidate) =>
-          candidate.normalizedRange.start === normalizedRange.start &&
-          candidate.normalizedRange.end === normalizedRange.end,
-      ) ?? nodes.find((candidate) => candidate.status === 'malformed')
-    if (
-      node &&
-      !diagnostics.some(
-        (candidate) =>
-          candidate.code === diagnostic.code &&
-          candidate.blockIdentity === node.blockIdentity,
+  if (hasDirectedDiags && nodeByNormRange !== null && emittedDiagKeys !== null) {
+    for (let d = 0; d < directed.diagnostics.length; d += 1) {
+      const diagnostic = directed.diagnostics[d]!
+      const normalizedRange = toNormalizedRange(
+        diagnostic.normalizedRange.start,
+        diagnostic.normalizedRange.end,
       )
-    ) {
-      diagnostics.push(
-        Object.freeze({
-          code: diagnostic.code,
-          message: diagnostic.message,
-          blockIdentity: node.blockIdentity,
-          normalizedRange,
-          rawRange: Object.freeze(coordinates.toRawRange(normalizedRange)),
-        }),
-      )
+      const node =
+        nodeByNormRange.get(`${normalizedRange.start}:${normalizedRange.end}`) ??
+        firstMalformedNode
+      if (!node) continue
+      const dedupKey = `${diagnostic.code}\0${node.blockIdentity}`
+      if (!emittedDiagKeys.has(dedupKey)) {
+        emittedDiagKeys.add(dedupKey)
+        diagnostics.push(
+          Object.freeze({
+            code: diagnostic.code,
+            message: diagnostic.message,
+            blockIdentity: node.blockIdentity,
+            normalizedRange,
+            rawRange: Object.freeze(coordinates.toRawRange(normalizedRange)),
+          }),
+        )
+      }
     }
   }
 

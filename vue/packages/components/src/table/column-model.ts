@@ -78,23 +78,29 @@ export const buildHeaderRows = (cols: FsusTableColumnDef[]): TableHeaderCell[][]
   const maxDepth = getMaxDepth(cols)
   const rows: TableHeaderCell[][] = Array.from({ length: maxDepth }, () => [])
   let leafCursor = 0
-  const walk = (list: FsusTableColumnDef[], depth: number) => {
-    for (const col of list) {
+  // Single O(C) bottom-up pass computes leaf counts without redundant countLeaves traversals
+  const walk = (list: FsusTableColumnDef[], depth: number): number => {
+    let totalLeaves = 0
+    for (let i = 0; i < list.length; i += 1) {
+      const col = list[i]!
       const hasKids = Boolean(col.children?.length)
-      const colspan = countLeaves(col)
-      const rowspan = hasKids ? 1 : maxDepth - depth
       const cell: TableHeaderCell = {
         col,
-        colspan,
-        rowspan,
+        colspan: 1,
+        rowspan: hasKids ? 1 : maxDepth - depth,
         isLeaf: !hasKids,
         leafIndex: hasKids ? -1 : leafCursor++,
       }
       rows[depth]!.push(cell)
       if (hasKids && col.children) {
-        walk(col.children, depth + 1)
+        const leaves = walk(col.children, depth + 1)
+        cell.colspan = leaves
+        totalLeaves += leaves
+      } else {
+        totalLeaves += 1
       }
     }
+    return totalLeaves
   }
   walk(cols, 0)
   return rows

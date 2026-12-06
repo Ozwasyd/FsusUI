@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
+using Avalonia.Collections;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
@@ -18,6 +19,7 @@ public partial class FsusTree : ContentControl
   private readonly List<FsusTreeNodeView> flattenedNodes = [];
   private readonly ReadOnlyCollection<FsusTreeNodeView> flattenedNodesReadOnly;
   private readonly Dictionary<string, int> flattenedIndexByKey = new(StringComparer.Ordinal);
+  private readonly Dictionary<string, FsusTreeNode> nodesByKey = new(StringComparer.Ordinal);
   private readonly HashSet<string> expandedKeys = new(StringComparer.Ordinal);
   private readonly HashSet<string> selectedKeys = new(StringComparer.Ordinal);
   private readonly HashSet<string> checkedKeys = new(StringComparer.Ordinal);
@@ -26,9 +28,10 @@ public partial class FsusTree : ContentControl
   private readonly HashSet<FsusTreeNode> currentPresentationNodes = [];
   private readonly List<FsusTreeNode> removedPresentationNodes = [];
   private readonly Dictionary<string, Border> renderedRows = new(StringComparer.Ordinal);
+  private readonly Dictionary<Border, FsusTreeNodeView> rowNodeViews = [];
   private readonly Dictionary<string, FsusTreeLazyLoadState> lazyLoadStates = new(StringComparer.Ordinal);
   private readonly StackPanel rowsPanel = new();
-  private readonly ObservableCollection<Control> virtualRows = [];
+  private readonly AvaloniaList<Control> virtualRows = [];
   private FsusTreeViewportItems? viewportItems;
   private bool usingViewport;
   private bool boundedViewport;
@@ -141,11 +144,19 @@ public partial class FsusTree : ContentControl
     if (eligible == usingViewport) return;
     RowChildren.Clear();
     renderedRows.Clear();
+    rowNodeViews.Clear();
     expansionRowContexts = null;
     usingViewport = eligible;
     if (eligible)
     {
-      viewportItems ??= new FsusTreeViewportItems(virtualRows, this);
+      if (viewportItems is null)
+      {
+        viewportItems = new FsusTreeViewportItems(virtualRows, this);
+        viewportItems.AddHandler(
+          InputElement.PointerPressedEvent,
+          OnRowsHostPointerPressed,
+          RoutingStrategies.Bubble);
+      }
       Content = viewportItems;
     }
     else Content = rowsPanel;
@@ -165,6 +176,11 @@ public partial class FsusTree : ContentControl
     nodePresentationHandler = new NodePresentationSubscription(this).OnInvalidated;
     FsusComponentClasses.SetBaseClasses(this, "fsus-tree");
     Focusable = true;
+    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Tree);
+    rowsPanel.AddHandler(
+      InputElement.PointerPressedEvent,
+      OnRowsHostPointerPressed,
+      RoutingStrategies.Bubble);
     Content = rowsPanel;
     PropertyChanged += (_, e) => { if (e.Property == BoundsProperty || e.Property == ClipToBoundsProperty) QueueViewportCheck(); };
     EffectiveViewportChanged += (_, e) => { lastEffectiveViewport = e.EffectiveViewport; QueueViewportCheck(); };
@@ -309,7 +325,7 @@ public partial class FsusTree : ContentControl
       return true;
     }
 
-    row.Child = BuildNodeContent(view, context);
+    UpdateNodeContentInPlace(row, view, context);
     return true;
   }
 
@@ -336,15 +352,30 @@ public partial class FsusTree : ContentControl
     return true;
   }
 
+  internal virtual bool SupportsIncrementalExpansion => GetType() == typeof(FsusTree);
+
+  internal virtual void OnIncrementalExpansionApplied()
+  {
+  }
+
   private void RefreshExpansion(string key, bool expanded)
   {
+    if (ActiveInlineEdit is null &&
+      Filter is null &&
+      SupportsIncrementalExpansion &&
+      TryIncrementalExpansion(key, expanded))
+    {
+      return;
+    }
+
     var previousContexts = expansionRowContexts;
     expansionRowContexts = null;
     if (ActiveInlineEdit is null && Filter is null)
     {
-      var contexts = new Dictionary<string, FsusTreeRowContext>(StringComparer.Ordinal);
-      foreach (var view in flattenedNodes)
+      var contexts = new Dictionary<string, FsusTreeRowContext>(flattenedNodes.Count, StringComparer.Ordinal);
+      for (var i = 0; i < flattenedNodes.Count; i += 1)
       {
+        var view = flattenedNodes[i];
         if (!contexts.TryAdd(view.Node.Key, CreateRowContext(view)))
         {
           contexts = null;
@@ -366,6 +397,194 @@ public partial class FsusTree : ContentControl
     }
   }
 
+  private bool TryIncrementalExpansion(string key, bool expanded)
+  {
+    if (renderedRows.Count != flattenedNodes.Count ||
+      RowChildren.Count != flattenedNodes.Count ||
+      !flattenedIndexByKey.TryGetValue(key, out var parentIdx) ||
+      parentIdx < 0 ||
+      parentIdx >= flattenedNodes.Count)
+    {
+      return false;
+    }
+
+    var parentView = flattenedNodes[parentIdx];
+    var parentNode = parentView.Node;
+    var wasExpanded = expandedKeys.Contains(key);
+    var previousFocusedKey = FocusedKey;
+
+    if (expanded == wasExpanded)
+    {
+      FocusedKey = key;
+      if (previousFocusedKey != key)
+      {
+        RefreshNodePresentation(previousFocusedKey);
+        RefreshNodePresentation(key);
+      }
+      SyncState();
+      return true;
+    }
+
+    if (expanded)
+    {
+      expandedKeys.Add(key);
+      FocusedKey = key;
+      var newViews = new List<FsusTreeNodeView>(parentNode.Children.Count);
+      CollectExpandedSubtreeViews(parentNode.Children, parentView.Level + 1, newViews);
+      for (var i = 0; i < newViews.Count; i += 1)
+      {
+        if (renderedRows.ContainsKey(newViews[i].Node.Key))
+        {
+          // Duplicate key: fall back to full RefreshView reconciliation.
+          expandedKeys.Remove(key);
+          FocusedKey = previousFocusedKey;
+          return false;
+        }
+      }
+
+      var prevFocusIdx = previousFocusedKey != key &&
+        flattenedIndexByKey.TryGetValue(previousFocusedKey, out var pfi)
+        ? pfi
+        : -1;
+      if (prevFocusIdx >= 0 && prevFocusIdx < parentIdx)
+      {
+        RefreshNodePresentation(previousFocusedKey);
+      }
+
+      if (newViews.Count > 0)
+      {
+        flattenedNodes.InsertRange(parentIdx + 1, newViews);
+        for (var i = parentIdx + 1; i < flattenedNodes.Count; i += 1)
+        {
+          flattenedIndexByKey[flattenedNodes[i].Node.Key] = i;
+        }
+        var wasViewport = usingViewport;
+        SelectRowHost();
+        if (usingViewport != wasViewport)
+        {
+          RefreshRows();
+          OnIncrementalExpansionApplied();
+          SyncState();
+          return true;
+        }
+
+        // Refresh parent before building children so RowPresenter receives contexts in visual order.
+        RefreshNodePresentation(key);
+
+        var resolvedMinHeight = ResolveRowMinHeight();
+        var resolvedPadding = ResolveRowPadding();
+        var newRows = new Control[newViews.Count];
+        for (var i = 0; i < newViews.Count; i += 1)
+        {
+          var view = newViews[i];
+          var context = CreateRowContext(view);
+          var row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
+          renderedRows[view.Node.Key] = row;
+          rowNodeViews[row] = view;
+          newRows[i] = row;
+        }
+
+        if (!usingViewport)
+        {
+          rowsPanel.Children.InsertRange(parentIdx + 1, newRows);
+        }
+        else
+        {
+          virtualRows.InsertRange(parentIdx + 1, newRows);
+        }
+      }
+      else
+      {
+        RefreshNodePresentation(key);
+      }
+
+      if (prevFocusIdx > parentIdx)
+      {
+        RefreshNodePresentation(previousFocusedKey);
+      }
+      OnIncrementalExpansionApplied();
+      SyncState();
+      return true;
+    }
+    else
+    {
+      expandedKeys.Remove(key);
+      FocusedKey = key;
+      var parentLevel = parentView.Level;
+      var removeEnd = parentIdx + 1;
+      while (removeEnd < flattenedNodes.Count && flattenedNodes[removeEnd].Level > parentLevel)
+      {
+        removeEnd += 1;
+      }
+      var removeCount = removeEnd - (parentIdx + 1);
+      if (removeCount > 0)
+      {
+        for (var i = parentIdx + 1; i < removeEnd; i += 1)
+        {
+          var childKey = flattenedNodes[i].Node.Key;
+          if (renderedRows.Remove(childKey, out var removedRow))
+          {
+            rowNodeViews.Remove(removedRow);
+          }
+          flattenedIndexByKey.Remove(childKey);
+        }
+        flattenedNodes.RemoveRange(parentIdx + 1, removeCount);
+        for (var i = parentIdx + 1; i < flattenedNodes.Count; i += 1)
+        {
+          flattenedIndexByKey[flattenedNodes[i].Node.Key] = i;
+        }
+        var wasViewport = usingViewport;
+        SelectRowHost();
+        if (usingViewport != wasViewport)
+        {
+          RefreshRows();
+          OnIncrementalExpansionApplied();
+          SyncState();
+          return true;
+        }
+
+        if (!usingViewport)
+        {
+          rowsPanel.Children.RemoveRange(parentIdx + 1, removeCount);
+        }
+        else
+        {
+          virtualRows.RemoveRange(parentIdx + 1, removeCount);
+        }
+      }
+
+      if (previousFocusedKey != key)
+      {
+        RefreshNodePresentation(previousFocusedKey);
+      }
+      RefreshNodePresentation(key);
+      OnIncrementalExpansionApplied();
+      SyncState();
+      return true;
+    }
+  }
+
+  private void CollectExpandedSubtreeViews(
+    IReadOnlyList<FsusTreeNode> children,
+    int level,
+    List<FsusTreeNodeView> destination)
+  {
+    for (var i = 0; i < children.Count; i += 1)
+    {
+      var child = children[i];
+      if (presentationSubscriptions.Add(child))
+      {
+        child.PresentationInvalidated += nodePresentationHandler;
+      }
+      nodesByKey[child.Key] = child;
+      destination.Add(new FsusTreeNodeView(child, level, i + 1, children.Count));
+      if (expandedKeys.Contains(child.Key) && child.Children.Count > 0)
+      {
+        CollectExpandedSubtreeViews(child.Children, level + 1, destination);
+      }
+    }
+  }
+
   public bool ToggleSelection(string key)
   {
     var node = FindNode(key);
@@ -376,33 +595,51 @@ public partial class FsusTree : ContentControl
 
     var previousFocusedKey = FocusedKey;
     var wasSelected = selectedKeys.Contains(key);
-    var added = new List<string>();
-    var removed = new List<string>();
+    var hasSelectionListener = SelectionChanged is not null;
+    List<string>? added = hasSelectionListener ? new List<string>(1) : null;
+    List<string>? removed = hasSelectionListener ? new List<string>(1) : null;
+    string? singleRemovedKey = null;
 
     if (SelectionMode == FsusTreeSelectionMode.Single)
     {
-      foreach (var existing in selectedKeys)
+      if (selectedKeys.Count == 1 && !wasSelected)
       {
-        if (existing != key)
+        foreach (var existing in selectedKeys)
         {
-          removed.Add(existing);
+          singleRemovedKey = existing;
+          removed?.Add(existing);
         }
       }
-      selectedKeys.Clear();
-      selectedKeys.Add(key);
+      else if (selectedKeys.Count > 1 || (selectedKeys.Count == 1 && !wasSelected))
+      {
+        removed ??= new List<string>(selectedKeys.Count);
+        foreach (var existing in selectedKeys)
+        {
+          if (existing != key)
+          {
+            removed.Add(existing);
+          }
+        }
+      }
+      if (!wasSelected || selectedKeys.Count > 1)
+      {
+        selectedKeys.Clear();
+        selectedKeys.Add(key);
+      }
       if (!wasSelected)
       {
-        added.Add(key);
+        added?.Add(key);
       }
     }
     else if (selectedKeys.Add(key))
     {
-      added.Add(key);
+      added?.Add(key);
     }
     else
     {
       selectedKeys.Remove(key);
-      removed.Add(key);
+      singleRemovedKey = key;
+      removed?.Add(key);
     }
 
     FocusedKey = key;
@@ -414,19 +651,29 @@ public partial class FsusTree : ContentControl
     {
       if (previousFocusedKey != key)
       {
-        RefreshNodePresentation(previousFocusedKey);
+        RefreshNodeSelectionFocus(previousFocusedKey);
       }
-      for (var i = 0; i < removed.Count; i += 1)
+      if (removed is not null)
       {
-        if (removed[i] != previousFocusedKey && removed[i] != key)
+        for (var i = 0; i < removed.Count; i += 1)
         {
-          RefreshNodePresentation(removed[i]);
+          if (removed[i] != previousFocusedKey && removed[i] != key)
+          {
+            RefreshNodeSelectionFocus(removed[i]);
+          }
         }
       }
-      RefreshNodePresentation(key);
+      else if (singleRemovedKey is not null && singleRemovedKey != previousFocusedKey && singleRemovedKey != key)
+      {
+        RefreshNodeSelectionFocus(singleRemovedKey);
+      }
+      RefreshNodeSelectionFocus(key);
     }
     SyncState();
-    RaiseSelectionChanged(added, removed);
+    if (hasSelectionListener)
+    {
+      RaiseSelectionChanged(added!, removed!);
+    }
     return true;
   }
 
@@ -471,8 +718,8 @@ public partial class FsusTree : ContentControl
     {
       var previousKey = FocusedKey;
       FocusedKey = key;
-      RefreshNodePresentation(previousKey);
-      RefreshNodePresentation(key);
+      RefreshNodeSelectionFocus(previousKey);
+      RefreshNodeSelectionFocus(key);
     }
     SyncState();
     return true;
@@ -594,6 +841,7 @@ public partial class FsusTree : ContentControl
 
     ActiveInlineEdit = null;
     DetachInlineEditPointerGuard();
+    nodesByKey.Clear();
     FocusedKey = FindNode(edit.Key) is not null
       ? edit.Key
       : ResolveInlineEditReturnFocus(edit);
@@ -783,7 +1031,25 @@ public partial class FsusTree : ContentControl
     }
   }
 
-  protected FsusTreeNode? FindNode(string key) => FindNode(Nodes, key);
+  protected FsusTreeNode? FindNode(string key)
+  {
+    if (string.IsNullOrEmpty(key))
+    {
+      return null;
+    }
+    if (flattenedIndexByKey.TryGetValue(key, out var idx) &&
+      idx >= 0 &&
+      idx < flattenedNodes.Count &&
+      flattenedNodes[idx].Node.Key == key)
+    {
+      return flattenedNodes[idx].Node;
+    }
+    if (nodesByKey.TryGetValue(key, out var indexed) && indexed.Key == key)
+    {
+      return indexed;
+    }
+    return FindNode(Nodes, key);
+  }
 
   protected override void OnKeyDown(KeyEventArgs e)
   {

@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Text;
 
 namespace FsusUI.Avalonia.Controls;
 
@@ -85,7 +86,16 @@ public class FsusTextViewer : ContentControl
       renderedBlocks.Add(Blocks[index]);
     }
 
-    HasMixedLanguage = renderedBlocks.Any(block => block.Text.Any(character => character > 127));
+    var mixedLanguage = false;
+    for (var index = 0; index < renderedBlocks.Count; index += 1)
+    {
+      if (!Ascii.IsValid(renderedBlocks[index].Text))
+      {
+        mixedLanguage = true;
+        break;
+      }
+    }
+    HasMixedLanguage = mixedLanguage;
     StateName = "ready";
     VisibleBlockStartIndex = 0;
     RebuildVisibleBlocks();
@@ -158,9 +168,22 @@ public class FsusTextViewer : ContentControl
   private void RebuildVisibleBlocks()
   {
     visibleBlocks.Clear();
-    visibleBlocks.AddRange(IsVirtualized
-      ? renderedBlocks.Skip(VisibleBlockStartIndex).Take(Math.Max(1, VisibleBlockLimit))
-      : renderedBlocks);
+    if (!IsVirtualized)
+    {
+      visibleBlocks.AddRange(renderedBlocks);
+      return;
+    }
+    var count = Math.Min(
+      Math.Max(1, VisibleBlockLimit),
+      Math.Max(0, renderedBlocks.Count - VisibleBlockStartIndex));
+    if (visibleBlocks.Capacity < count)
+    {
+      visibleBlocks.Capacity = count;
+    }
+    for (var i = 0; i < count; i += 1)
+    {
+      visibleBlocks.Add(renderedBlocks[VisibleBlockStartIndex + i]);
+    }
   }
 
   private void SyncState()

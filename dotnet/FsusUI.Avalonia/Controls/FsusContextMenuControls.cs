@@ -62,6 +62,7 @@ public class FsusContextMenuItem : FsusContextMenuEntry
   {
     InitializeEntry();
     Focusable = true;
+    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.MenuItem);
     SyncState();
   }
 
@@ -100,7 +101,6 @@ public class FsusContextMenuItem : FsusContextMenuEntry
     base.OnPropertyChanged(change);
 
     if (
-      change.Property == KeyProperty ||
       change.Property == HeaderProperty ||
       change.Property == IconContentProperty ||
       change.Property == AcceleratorProperty ||
@@ -148,7 +148,6 @@ public class FsusContextMenuItem : FsusContextMenuEntry
     FsusComponentClasses.Ensure(this, "fsus-dangerous", IsDangerous);
     FsusComponentClasses.Ensure(this, "fsus-disabled", !IsEnabled);
     AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(null, Header));
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.MenuItem);
     AutomationProperties.SetHelpText(this, Accelerator ?? string.Empty);
     AutomationProperties.SetItemStatus(
       this,
@@ -171,6 +170,9 @@ public class FsusContextMenuSeparator : FsusContextMenuEntry
 public class FsusContextMenu : ContentControl, IFsusOverlayLifecycle
 {
   private readonly ObservableCollection<FsusContextMenuEntry> items = [];
+  private readonly List<FsusContextMenuItem> cachedMenuItems = [];
+  private readonly Dictionary<string, FsusContextMenuItem> itemByKey = new(StringComparer.Ordinal);
+  private FsusContextMenuItem? lastFocusedItem;
   private readonly StackPanel itemsPanel = new();
   private FsusOverlayHost? overlayHost;
   private string? accessibleName;
@@ -300,39 +302,106 @@ public class FsusContextMenu : ContentControl, IFsusOverlayLifecycle
 
   public void FocusFirst()
   {
-    var first = SelectableItems().FirstOrDefault();
-    if (first is not null)
+    for (var i = 0; i < cachedMenuItems.Count; i += 1)
     {
-      FocusedKey = first.Key;
-      SyncItems();
-      first.Focus();
+      var item = cachedMenuItems[i];
+      if (item.IsEnabled)
+      {
+        SetFocusedItem(item);
+        item.Focus();
+        return;
+      }
     }
   }
 
   public void FocusLast()
   {
-    var last = SelectableItems().LastOrDefault();
-    if (last is not null)
+    for (var i = cachedMenuItems.Count - 1; i >= 0; i -= 1)
     {
-      FocusedKey = last.Key;
-      SyncItems();
-      last.Focus();
+      var item = cachedMenuItems[i];
+      if (item.IsEnabled)
+      {
+        SetFocusedItem(item);
+        item.Focus();
+        return;
+      }
     }
   }
 
   public void MoveFocus(int direction)
   {
-    var selectable = SelectableItems().ToList();
-    if (selectable.Count == 0)
+    var count = cachedMenuItems.Count;
+    if (count == 0)
     {
       return;
     }
 
-    var index = selectable.FindIndex((item) => item.Key == FocusedKey);
-    var next = index < 0 ? 0 : (index + direction + selectable.Count) % selectable.Count;
-    FocusedKey = selectable[next].Key;
-    SyncItems();
-    selectable[next].Focus();
+    var currentIndex = -1;
+    if (lastFocusedItem is not null && lastFocusedItem.Key == FocusedKey)
+    {
+      currentIndex = cachedMenuItems.IndexOf(lastFocusedItem);
+    }
+    if (currentIndex < 0 && !string.IsNullOrEmpty(FocusedKey))
+    {
+      for (var i = 0; i < count; i += 1)
+      {
+        if (cachedMenuItems[i].IsEnabled && cachedMenuItems[i].Key == FocusedKey)
+        {
+          currentIndex = i;
+          break;
+        }
+      }
+    }
+
+    FsusContextMenuItem? target = null;
+    if (currentIndex < 0)
+    {
+      for (var i = 0; i < count; i += 1)
+      {
+        if (cachedMenuItems[i].IsEnabled)
+        {
+          target = cachedMenuItems[i];
+          break;
+        }
+      }
+    }
+    else
+    {
+      var step = direction >= 0 ? 1 : -1;
+      var cursor = currentIndex;
+      for (var tried = 0; tried < count; tried += 1)
+      {
+        cursor = (cursor + step + count) % count;
+        if (cachedMenuItems[cursor].IsEnabled)
+        {
+          target = cachedMenuItems[cursor];
+          break;
+        }
+      }
+    }
+
+    if (target is null)
+    {
+      return;
+    }
+
+    SetFocusedItem(target);
+    target.Focus();
+  }
+
+  private void SetFocusedItem(FsusContextMenuItem? next)
+  {
+    var prev = lastFocusedItem;
+    if (prev is not null && !ReferenceEquals(prev, next))
+    {
+      prev.Classes.Set("fsus-focused", false);
+    }
+    FocusedKey = next?.Key ?? string.Empty;
+    lastFocusedItem = next;
+    if (next is not null)
+    {
+      next.Classes.Set("fsus-focused", next.IsEnabled);
+    }
   }
 
   protected override void OnKeyDown(KeyEventArgs e)
@@ -355,10 +424,16 @@ public class FsusContextMenu : ContentControl, IFsusOverlayLifecycle
     }
 
     var point = e.GetPosition(itemsPanel);
-    var item = items.OfType<FsusContextMenuItem>()
-      .FirstOrDefault(candidate =>
-        candidate.IsEnabled &&
-        candidate.Bounds.Contains(point));
+    FsusContextMenuItem? item = null;
+    for (var i = 0; i < cachedMenuItems.Count; i += 1)
+    {
+      var candidate = cachedMenuItems[i];
+      if (candidate.IsEnabled && candidate.Bounds.Contains(point))
+      {
+        item = candidate;
+        break;
+      }
+    }
     if (item is null)
     {
       return;
@@ -373,8 +448,23 @@ public class FsusContextMenu : ContentControl, IFsusOverlayLifecycle
 
   public async ValueTask<bool> ChooseAsync(string key)
   {
-    var item = items.OfType<FsusContextMenuItem>()
-      .FirstOrDefault((candidate) => candidate.Key == key);
+    FsusContextMenuItem? item = null;
+    if (!string.IsNullOrEmpty(key) && itemByKey.TryGetValue(key, out var indexed) && indexed.Key == key)
+    {
+      item = indexed;
+    }
+    else
+    {
+      for (var i = 0; i < cachedMenuItems.Count; i += 1)
+      {
+        if (cachedMenuItems[i].Key == key)
+        {
+          item = cachedMenuItems[i];
+          if (!string.IsNullOrEmpty(key)) itemByKey[key] = item;
+          break;
+        }
+      }
+    }
     if (item is null || !item.IsEnabled)
     {
       return false;
@@ -412,42 +502,124 @@ public class FsusContextMenu : ContentControl, IFsusOverlayLifecycle
     OverlayEntry = null;
     overlayHost = null;
     IsOpen = false;
-    FocusedKey = string.Empty;
-    SyncItems();
+    SetFocusedItem(null);
     SyncState();
   }
 
-  private IEnumerable<FsusContextMenuItem> SelectableItems() =>
-    items.OfType<FsusContextMenuItem>().Where((item) => item.IsEnabled);
+  private List<FsusContextMenuItem> SelectableItems()
+  {
+    var list = new List<FsusContextMenuItem>(cachedMenuItems.Count);
+    for (var i = 0; i < cachedMenuItems.Count; i += 1)
+    {
+      if (cachedMenuItems[i].IsEnabled)
+      {
+        list.Add(cachedMenuItems[i]);
+      }
+    }
+    return list;
+  }
 
   private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs e)
   {
-    foreach (var existing in itemsPanel.Children.OfType<FsusContextMenuEntry>())
+    if (e.Action == NotifyCollectionChangedAction.Add &&
+      e.NewItems is not null &&
+      e.NewStartingIndex == items.Count - e.NewItems.Count)
     {
-      existing.OwnerMenu = null;
+      for (var i = 0; i < e.NewItems.Count; i += 1)
+      {
+        if (e.NewItems[i] is FsusContextMenuEntry entry)
+        {
+          entry.OwnerMenu = this;
+          itemsPanel.Children.Add(entry);
+          if (entry is FsusContextMenuItem menuItem)
+          {
+            cachedMenuItems.Add(menuItem);
+            if (!string.IsNullOrEmpty(menuItem.Key))
+            {
+              itemByKey.TryAdd(menuItem.Key, menuItem);
+            }
+            var focused = menuItem.IsEnabled && menuItem.Key == FocusedKey && !string.IsNullOrEmpty(FocusedKey);
+            if (focused)
+            {
+              SetFocusedItem(menuItem);
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    if (e.Action == NotifyCollectionChangedAction.Remove &&
+      e.OldItems is not null &&
+      e.OldStartingIndex >= 0 &&
+      e.OldStartingIndex + e.OldItems.Count <= itemsPanel.Children.Count)
+    {
+      for (var i = 0; i < e.OldItems.Count; i += 1)
+      {
+        if (e.OldItems[i] is FsusContextMenuEntry entry)
+        {
+          entry.OwnerMenu = null;
+          if (ReferenceEquals(entry, lastFocusedItem))
+          {
+            lastFocusedItem = null;
+          }
+        }
+      }
+      itemsPanel.Children.RemoveRange(e.OldStartingIndex, e.OldItems.Count);
+      RebuildMenuItemCache();
+      return;
+    }
+
+    for (var i = 0; i < itemsPanel.Children.Count; i += 1)
+    {
+      if (itemsPanel.Children[i] is FsusContextMenuEntry existing)
+      {
+        existing.OwnerMenu = null;
+      }
     }
 
     itemsPanel.Children.Clear();
-    foreach (var entry in items)
+    lastFocusedItem = null;
+    for (var i = 0; i < items.Count; i += 1)
     {
+      var entry = items[i];
       entry.OwnerMenu = this;
       itemsPanel.Children.Add(entry);
     }
 
+    RebuildMenuItemCache();
     SyncItems();
+  }
+
+  private void RebuildMenuItemCache()
+  {
+    cachedMenuItems.Clear();
+    itemByKey.Clear();
+    for (var i = 0; i < items.Count; i += 1)
+    {
+      if (items[i] is FsusContextMenuItem item)
+      {
+        cachedMenuItems.Add(item);
+        if (!string.IsNullOrEmpty(item.Key))
+        {
+          itemByKey.TryAdd(item.Key, item);
+        }
+      }
+    }
   }
 
   private void SyncItems()
   {
-    foreach (var entry in items)
+    lastFocusedItem = null;
+    for (var i = 0; i < cachedMenuItems.Count; i += 1)
     {
-      if (entry is FsusContextMenuItem item)
+      var item = cachedMenuItems[i];
+      item.SyncState();
+      var isFocused = item.IsEnabled && item.Key == FocusedKey && !string.IsNullOrEmpty(FocusedKey);
+      FsusComponentClasses.Ensure(item, "fsus-focused", isFocused);
+      if (isFocused)
       {
-        item.SyncState();
-        FsusComponentClasses.Ensure(
-          item,
-          "fsus-focused",
-          item.IsEnabled && item.Key == FocusedKey);
+        lastFocusedItem = item;
       }
     }
   }

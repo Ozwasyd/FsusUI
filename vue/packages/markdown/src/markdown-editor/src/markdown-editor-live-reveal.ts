@@ -164,12 +164,14 @@ const canCloseEmphasis = (
   return true
 }
 
-const scanEmphasisClose = (
+const scanEmphasisCloseTracked = (
   text: string,
   start: number,
   delimiter: string,
   length: number,
+  failUntil: number[],
 ) => {
+  let firstBacktick = text.length
   let index = start
   while (index < text.length) {
     if (text[index] === '\\' && index + 1 < text.length) {
@@ -177,6 +179,7 @@ const scanEmphasisClose = (
       continue
     }
     if (text[index] === '`') {
+      if (firstBacktick === text.length) firstBacktick = index
       const close = text.indexOf('`', index + 1)
       if (close === -1) break
       index = close + 1
@@ -191,6 +194,9 @@ const scanEmphasisClose = (
       continue
     }
     index += 1
+  }
+  if (firstBacktick > failUntil[length]!) {
+    failUntil[length] = firstBacktick
   }
   return -1
 }
@@ -214,6 +220,9 @@ const pushEmphasis = (
   kind: string,
   output: MarkerCandidate[],
 ) => {
+  if (!text.includes('*') && !text.includes('_')) return
+  const starFailUntil = [0, 0, 0, 0]
+  const underFailUntil = [0, 0, 0, 0]
   let index = 0
   while (index < text.length) {
     if (text[index] === '\\' && index + 1 < text.length) {
@@ -226,12 +235,21 @@ const pushEmphasis = (
       continue
     }
     const openRun = countRun(text, index, delimiter)
+    const failUntil = delimiter === '*' ? starFailUntil : underFailUntil
     let matched = false
     for (let length = Math.min(openRun, 3); length > 0; length -= 1) {
       if (!canOpenEmphasis(text, index, delimiter, length)) continue
-      const close = scanEmphasisClose(text, index + length, delimiter, length)
-      if (close <= index + length) continue
-      const inner = text.slice(index + length, close)
+      const searchStart = index + length
+      if (searchStart < failUntil[length]!) continue
+      const close = scanEmphasisCloseTracked(
+        text,
+        searchStart,
+        delimiter,
+        length,
+        failUntil,
+      )
+      if (close <= searchStart) continue
+      const inner = text.slice(searchStart, close)
       if (!inner) continue
       const start = base + index
       const end = base + close + length
@@ -263,23 +281,53 @@ const pushInlineCode = (
   kind: string,
   output: MarkerCandidate[],
 ) => {
-  let index = 0
-  while (index < text.length) {
-    if (text[index] === '\\' && index + 1 < text.length) {
-      index += 2
+  if (text.indexOf('`') === -1) return
+  let noMoreBacktick = false
+  let deadRunLenMask = 0
+  let deadRunLens: Set<number> | null = null
+  let cur = 0
+  while (cur < text.length && !noMoreBacktick) {
+    if (text[cur] === '\\' && cur + 1 < text.length) {
+      cur += 2
       continue
     }
-    if (text[index] !== '`') {
-      index += 1
+    if (text[cur] !== '`') {
+      const nextTick = text.indexOf('`', cur)
+      if (nextTick === -1) break
+      // Check if nextTick is escaped by odd number of preceding backslashes
+      let bs = 0
+      while (nextTick - 1 - bs >= cur && text[nextTick - 1 - bs] === '\\') {
+        bs += 1
+      }
+      if ((bs & 1) === 1) {
+        cur = nextTick + 1
+        continue
+      }
+      cur = nextTick
+    }
+    const openRun = countRun(text, cur, '`')
+    const isDead =
+      openRun <= 30
+        ? (deadRunLenMask & (1 << (openRun - 1))) !== 0
+        : (deadRunLens?.has(openRun) ?? false)
+    if (isDead) {
+      cur += openRun
       continue
     }
-    const openRun = countRun(text, index, '`')
-    const close = text.indexOf('`'.repeat(openRun), index + openRun)
+    const close = text.indexOf('`'.repeat(openRun), cur + openRun)
     if (close === -1) {
-      index += openRun
+      if (openRun === 1) {
+        noMoreBacktick = true
+      } else if (openRun <= 30) {
+        deadRunLenMask |= 1 << (openRun - 1)
+      } else {
+        deadRunLens ??= new Set()
+        deadRunLens.add(openRun)
+      }
+      cur += openRun
       continue
     }
-    const start = base + index
+    const start = base + cur
     const end = base + close + openRun
     output.push({
       kind,
@@ -293,7 +341,7 @@ const pushInlineCode = (
         rangeOf(base + close, end, 'close'),
       ]),
     })
-    index = close + openRun
+    cur = close + openRun
   }
 }
 
@@ -474,72 +522,140 @@ const partitionExplicit = (node: MarkdownStableSyntaxNode, slice: string): Marke
   }
 }
 
-const collectCandidates = (
-  source: string,
-  projection: MarkdownStableProjection,
-  activeNodeIds: ReadonlySet<string> | null = null,
-): MarkerCandidate[] => {
-  const candidates: MarkerCandidate[] = []
-  for (const node of projection.nodes) {
-    if (activeNodeIds && !activeNodeIds.has(node.id)) {
-      continue
+const revealPrefixMaxEndCache = new WeakMap<
+  readonly MarkdownStableSyntaxNode[],
+  Uint32Array
+>()
+
+const getRevealPrefixMaxEnd = (
+  nodes: readonly MarkdownStableSyntaxNode[],
+): Uint32Array => {
+  let cached = revealPrefixMaxEndCache.get(nodes)
+  if (!cached) {
+    cached = new Uint32Array(nodes.length)
+    let maxEnd = 0
+    for (let i = 0; i < nodes.length; i += 1) {
+      const e = nodes[i]!.rawRange.end
+      if (e > maxEnd) maxEnd = e
+      cached[i] = maxEnd
     }
-    const slice = source.slice(node.rawRange.start, node.rawRange.end)
-    if (node.kind === 'link' || node.kind === 'image') {
-      const partitioned = partitionLink(slice, node.rawRange.start, node)
-      if (partitioned) candidates.push(partitioned)
-    } else if (node.kind === 'heading') {
-      candidates.push(partitionHeading(slice, node))
-    } else if (node.kind === 'list' || node.kind === 'task') {
-      candidates.push(partitionList(slice, node))
-    } else if (
-      node.kind === 'code' ||
-      node.kind === 'mermaid' ||
-      node.kind === 'latex' ||
-      (node.kind === 'malformed' &&
-        node.diagnosticCode === 'unclosed-code-fence')
-    ) {
-      candidates.push(partitionFence(slice, node))
-    } else if (node.kind === 'explicit-paragraph') {
-      candidates.push(partitionExplicit(node, slice))
-    } else if (node.kind === 'malformed' || node.kind === 'footnote') {
+    revealPrefixMaxEndCache.set(nodes, cached)
+  }
+  return cached
+}
+
+const collectNodeCandidates = (
+  source: string,
+  node: MarkdownStableSyntaxNode,
+  candidates: MarkerCandidate[],
+) => {
+  const slice = source.slice(node.rawRange.start, node.rawRange.end)
+  if (node.kind === 'link' || node.kind === 'image') {
+    const partitioned = partitionLink(slice, node.rawRange.start, node)
+    if (partitioned) candidates.push(partitioned)
+  } else if (node.kind === 'heading') {
+    candidates.push(partitionHeading(slice, node))
+  } else if (node.kind === 'list' || node.kind === 'task') {
+    candidates.push(partitionList(slice, node))
+  } else if (
+    node.kind === 'code' ||
+    node.kind === 'mermaid' ||
+    node.kind === 'latex' ||
+    (node.kind === 'malformed' &&
+      node.diagnosticCode === 'unclosed-code-fence')
+  ) {
+    candidates.push(partitionFence(slice, node))
+  } else if (node.kind === 'explicit-paragraph') {
+    candidates.push(partitionExplicit(node, slice))
+  } else if (node.kind === 'malformed' || node.kind === 'footnote') {
+    candidates.push({
+      field: node.kind === 'footnote' ? 'label' : undefined,
+      kind: node.kind,
+      markerKind: node.kind,
+      nodeId: node.id,
+      nodeRange: { ...node.rawRange },
+      parentId: null,
+      revealedRanges: Object.freeze([
+        rangeOf(
+          node.rawRange.start,
+          node.rawRange.end,
+          node.kind === 'malformed' ? 'source-escape' : 'label',
+        ),
+      ]),
+    })
+  } else if (node.kind === 'quote') {
+    const prefix = slice.match(/^>[ \t]?/)
+    if (prefix) {
       candidates.push({
-        field: node.kind === 'footnote' ? 'label' : undefined,
         kind: node.kind,
-        markerKind: node.kind,
+        markerKind: 'quote',
         nodeId: node.id,
         nodeRange: { ...node.rawRange },
         parentId: null,
         revealedRanges: Object.freeze([
           rangeOf(
             node.rawRange.start,
-            node.rawRange.end,
-            node.kind === 'malformed' ? 'source-escape' : 'label',
+            node.rawRange.start + prefix[0].length,
+            'open',
           ),
         ]),
       })
-    } else if (node.kind === 'quote') {
-      const prefix = slice.match(/^>[ \t]?/)
-      if (prefix) {
-        candidates.push({
-          kind: node.kind,
-          markerKind: 'quote',
-          nodeId: node.id,
-          nodeRange: { ...node.rawRange },
-          parentId: null,
-          revealedRanges: Object.freeze([
-            rangeOf(
-              node.rawRange.start,
-              node.rawRange.start + prefix[0].length,
-              'open',
-            ),
-          ]),
-        })
-      }
     }
-    if (INLINE_BEARING.has(node.kind)) {
-      pushEmphasis(slice, node.rawRange.start, node.id, node.kind, candidates)
-      pushInlineCode(slice, node.rawRange.start, node.id, node.kind, candidates)
+  }
+  if (INLINE_BEARING.has(node.kind)) {
+    pushEmphasis(slice, node.rawRange.start, node.id, node.kind, candidates)
+    pushInlineCode(slice, node.rawRange.start, node.id, node.kind, candidates)
+  }
+}
+
+const collectCandidates = (
+  source: string,
+  projection: MarkdownStableProjection,
+  activeNodeIds: ReadonlySet<string> | null = null,
+): MarkerCandidate[] => {
+  const candidates: MarkerCandidate[] = []
+  const nodes = projection.nodes
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!
+    if (activeNodeIds && !activeNodeIds.has(node.id)) {
+      continue
+    }
+    collectNodeCandidates(source, node, candidates)
+  }
+  return candidates
+}
+
+// O(log N + K) covering-node collector for caret/selection/pointer live reveal
+const collectCandidatesCoveringRange = (
+  source: string,
+  projection: MarkdownStableProjection,
+  start: number,
+  end: number,
+): MarkerCandidate[] => {
+  const nodes = projection.nodes
+  const count = nodes.length
+  if (count === 0) return []
+  const prefixMaxEnd = getRevealPrefixMaxEnd(nodes)
+  // Upper bound: first node with rawRange.start > end
+  let lo = 0
+  let hi = count
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (nodes[mid]!.rawRange.start <= end) lo = mid + 1
+    else hi = mid
+  }
+  const candidates: MarkerCandidate[] = []
+  const collapsed = start === end
+  for (let i = lo - 1; i >= 0; i -= 1) {
+    if (collapsed ? prefixMaxEnd[i]! < start : prefixMaxEnd[i]! <= start) {
+      break
+    }
+    const node = nodes[i]!
+    const matches = collapsed
+      ? contains(node.rawRange, start)
+      : intersects(node.rawRange, start, end)
+    if (matches) {
+      collectNodeCandidates(source, node, candidates)
     }
   }
   return candidates
@@ -654,14 +770,28 @@ export const resolveMarkdownLiveSyntaxReveal = (input: {
     identity,
     input.projection,
   )
-  const candidates = collectCandidates(input.source, projection)
 
   if (input.intent === 'property-editor') {
-    const hit =
-      (input.propertyNodeId
-        ? candidates.find((candidate) => candidate.nodeId === input.propertyNodeId)
-        : undefined) ??
-      pickInnermost(candidates, selection.start, selection.end, input.field)
+    let hit: MarkerCandidate | undefined
+    if (input.propertyNodeId) {
+      const resolved = projection.resolve(input.propertyNodeId)
+      if (resolved.status === 'current' && resolved.node) {
+        const localCandidates: MarkerCandidate[] = []
+        collectNodeCandidates(input.source, resolved.node, localCandidates)
+        hit = localCandidates.find((c) => c.nodeId === input.propertyNodeId)
+      }
+    }
+    if (!hit) {
+      const candidates = input.field
+        ? collectCandidates(input.source, projection)
+        : collectCandidatesCoveringRange(
+            input.source,
+            projection,
+            selection.start,
+            selection.end,
+          )
+      hit = pickInnermost(candidates, selection.start, selection.end, input.field)
+    }
     return Object.freeze({
       focusReturn,
       frozen: false,
@@ -674,10 +804,32 @@ export const resolveMarkdownLiveSyntaxReveal = (input: {
   }
 
   if (input.intent === 'diagnostic') {
-    const hit =
-      candidates.find((candidate) => candidate.nodeId === input.diagnosticNodeId) ??
-      candidates.find((candidate) => candidate.markerKind === 'malformed') ??
-      pickInnermost(candidates, selection.start, selection.end)
+    let hit: MarkerCandidate | undefined
+    if (input.diagnosticNodeId) {
+      const resolved = projection.resolve(input.diagnosticNodeId)
+      if (resolved.status === 'current' && resolved.node) {
+        const localCandidates: MarkerCandidate[] = []
+        collectNodeCandidates(input.source, resolved.node, localCandidates)
+        hit = localCandidates.find((c) => c.nodeId === input.diagnosticNodeId)
+      }
+    }
+    if (!hit) {
+      const malformedNode = projection.nodes.find((n) => n.kind === 'malformed')
+      if (malformedNode) {
+        const localCandidates: MarkerCandidate[] = []
+        collectNodeCandidates(input.source, malformedNode, localCandidates)
+        hit = localCandidates.find((c) => c.markerKind === 'malformed')
+      }
+    }
+    if (!hit) {
+      const candidates = collectCandidatesCoveringRange(
+        input.source,
+        projection,
+        selection.start,
+        selection.end,
+      )
+      hit = pickInnermost(candidates, selection.start, selection.end)
+    }
     return Object.freeze({
       focusReturn,
       frozen: false,
@@ -694,6 +846,9 @@ export const resolveMarkdownLiveSyntaxReveal = (input: {
     ? (input.pointerOffset ?? selection.start)
     : selection.start
   const end = pointer || selection.start === selection.end ? offset : selection.end
+  const candidates = input.field
+    ? collectCandidates(input.source, projection)
+    : collectCandidatesCoveringRange(input.source, projection, offset, end)
   const hit = pickInnermost(candidates, offset, end, input.field)
   if (!hit || hit.revealedRanges.length === 0) {
     return inactive(selection, { focusReturn })

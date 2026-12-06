@@ -16,6 +16,7 @@ import {
   planMarkdownTableMoveColumn,
   planMarkdownTableMoveRow,
   resolveMarkdownTableCellAtOffset,
+  resolveMarkdownTableDimensions,
   type MarkdownTableCellIdentity,
 } from './markdown-editor-table-structure'
 import { planMarkdownTableFormat } from './markdown-editor-table-input'
@@ -44,12 +45,43 @@ export interface MarkdownTableContextAction {
   readonly minTouchTarget: number
 }
 
-const findCurrentCell = (context: MarkdownEditorCommandContext) =>
-  resolveMarkdownTableCellAtOffset(
+const currentCellByContext = new WeakMap<
+  MarkdownEditorCommandContext,
+  MarkdownTableCellIdentity | null
+>()
+const tableDimsByContext = new WeakMap<
+  MarkdownEditorCommandContext,
+  { readonly rowCount: number; readonly columnCount: number } | null
+>()
+
+const findCurrentCell = (context: MarkdownEditorCommandContext) => {
+  const cached = currentCellByContext.get(context)
+  if (cached !== undefined) return cached
+  const resolved = resolveMarkdownTableCellAtOffset(
     context.value,
     context.documentIdentity,
     context.selection.start,
+    context.projection,
   )
+  currentCellByContext.set(context, resolved)
+  return resolved
+}
+
+const findCurrentTableDims = (
+  context: MarkdownEditorCommandContext,
+  cell: MarkdownTableCellIdentity,
+) => {
+  const cached = tableDimsByContext.get(context)
+  if (cached !== undefined) return cached
+  const dims = resolveMarkdownTableDimensions(
+    context.value,
+    context.documentIdentity,
+    cell.tableId,
+    context.projection,
+  )
+  tableDimsByContext.set(context, dims)
+  return dims
+}
 
 type TableCommandPlanner = (
   table: [
@@ -61,12 +93,21 @@ type TableCommandPlanner = (
   revision: number,
 ) => ReturnType<typeof planMarkdownTableAlignColumn>
 
+type TableCommandAvailability =
+  | 'cell'
+  | 'body-row'
+  | 'move-row-up'
+  | 'move-row-down'
+  | 'move-col-left'
+  | 'move-col-right'
+  | 'valid-plan'
+
 const createTableCommand = (
   key: string,
   label: string,
   title: string,
   plan: TableCommandPlanner,
-  availability: 'cell' | 'body-row' | 'valid-plan' = 'cell',
+  availability: TableCommandAvailability = 'cell',
 ): MarkdownEditorCommand => {
   const resolveCell = (context: MarkdownEditorCommandContext) => {
     const cell = findCurrentCell(context)
@@ -84,6 +125,20 @@ const createTableCommand = (
     )
     return 'changes' in result ? { transaction: result } : {}
   }
+  const checkEnabled = (context: MarkdownEditorCommandContext): boolean => {
+    const cell = resolveCell(context)
+    if (!cell) return false
+    if (availability === 'cell' || availability === 'body-row') return true
+    if (availability === 'valid-plan') return Boolean(run(context).transaction)
+    const dims = findCurrentTableDims(context, cell)
+    if (!dims) return false
+    if (availability === 'move-row-up') return cell.row > 1
+    if (availability === 'move-row-down') {
+      return cell.row > 0 && cell.row < dims.rowCount - 1
+    }
+    if (availability === 'move-col-left') return cell.column > 0
+    return cell.column < dims.columnCount - 1
+  }
   return {
     key,
     label,
@@ -91,10 +146,7 @@ const createTableCommand = (
     title,
     presentation: ['palette'],
     when: (context) => Boolean(resolveCell(context)),
-    enabled: (context) =>
-      availability === 'valid-plan'
-        ? Boolean(run(context).transaction)
-        : Boolean(resolveCell(context)),
+    enabled: checkEnabled,
     run,
   }
 }
@@ -147,7 +199,7 @@ export const createMarkdownTableCommands =
         'Move current row up',
         (table, { row, column }, revision) =>
           planMarkdownTableMoveRow(...table, row, 'up', revision, column),
-        'valid-plan',
+        'move-row-up',
       ),
       createTableCommand(
         'table-move-row-down',
@@ -155,7 +207,7 @@ export const createMarkdownTableCommands =
         'Move current row down',
         (table, { row, column }, revision) =>
           planMarkdownTableMoveRow(...table, row, 'down', revision, column),
-        'valid-plan',
+        'move-row-down',
       ),
       createTableCommand(
         'table-insert-col-left',
@@ -184,7 +236,7 @@ export const createMarkdownTableCommands =
         'Move current column left',
         (table, { row, column }, revision) =>
           planMarkdownTableMoveColumn(...table, column, 'left', revision, row),
-        'valid-plan',
+        'move-col-left',
       ),
       createTableCommand(
         'table-move-col-right',
@@ -192,7 +244,7 @@ export const createMarkdownTableCommands =
         'Move current column right',
         (table, { row, column }, revision) =>
           planMarkdownTableMoveColumn(...table, column, 'right', revision, row),
-        'valid-plan',
+        'move-col-right',
       ),
       createTableCommand(
         'table-align-left',

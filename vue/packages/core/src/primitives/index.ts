@@ -46,21 +46,32 @@ export const useFloating = (
 
   let cleanupAutoUpdate: (() => void) | undefined
   let updateRunId = 0
+  let cachedMiddleware: Middleware[] | null = null
+  let cachedOffsetPx: number | undefined
+  let cachedPad = -1
+  let cachedMatchWidth: boolean | undefined
+  let cachedArrowNode: HTMLElement | null | undefined
 
-  const update = async () => {
-    const refNode = referenceEl.value
-    const floatNode = floatingEl.value
-    if (!refNode || !floatNode) return
-    const runId = ++updateRunId
-
+  const getMiddleware = (): Middleware[] => {
     const pad = options.padding ?? 8
+    const offsetVal = unref(options.offsetPx) ?? 8
+    const matchWidthVal = Boolean(unref(options.matchWidth))
+    const arrowNode = options.arrowEl?.value
+    if (
+      cachedMiddleware !== null &&
+      cachedOffsetPx === offsetVal &&
+      cachedPad === pad &&
+      cachedMatchWidth === matchWidthVal &&
+      cachedArrowNode === arrowNode
+    ) {
+      return cachedMiddleware
+    }
     const middleware: Middleware[] = [
-      offset(unref(options.offsetPx) ?? 8),
+      offset(offsetVal),
       flip({ padding: pad }),
       shift({ padding: pad }),
     ]
-
-    if (unref(options.matchWidth)) {
+    if (matchWidthVal) {
       middleware.push(
         size({
           apply({ rects, elements }) {
@@ -72,16 +83,27 @@ export const useFloating = (
         }),
       )
     }
-
-    const arrowNode = options.arrowEl?.value
     if (arrowNode) {
       middleware.push(floatingArrow({ element: arrowNode, padding: 6 }))
     }
+    cachedMiddleware = middleware
+    cachedOffsetPx = offsetVal
+    cachedPad = pad
+    cachedMatchWidth = matchWidthVal
+    cachedArrowNode = arrowNode
+    return middleware
+  }
+
+  const update = async () => {
+    const refNode = referenceEl.value
+    const floatNode = floatingEl.value
+    if (!refNode || !floatNode) return
+    const runId = ++updateRunId
 
     const pos = await computePosition(refNode, floatNode, {
       placement: unref(options.placement) ?? 'bottom',
       strategy: unref(options.strategy) ?? 'fixed',
-      middleware,
+      middleware: getMiddleware(),
     })
 
     if (runId !== updateRunId) return
@@ -151,7 +173,11 @@ export const useFloating = (
 }
 
 interface ClickOutsideSubscriber {
-  readonly check: (event: PointerEvent, path: EventTarget[]) => void
+  readonly check: (
+    event: PointerEvent,
+    path: EventTarget[],
+    pathSet: Set<EventTarget> | null,
+  ) => void
 }
 
 const clickOutsideSubscribers = new Set<ClickOutsideSubscriber>()
@@ -160,9 +186,10 @@ let clickOutsideListenerAttached = false
 const dispatchClickOutside = (event: PointerEvent) => {
   if (clickOutsideSubscribers.size === 0) return
   const path = event.composedPath()
-  // Snapshot array only if mutated re-entrantly; Set iteration in JS handles deletes safely
+  const pathSet = clickOutsideSubscribers.size > 1 ? new Set(path) : null
+  // Set iteration in JS handles deletes safely
   for (const subscriber of clickOutsideSubscribers) {
-    subscriber.check(event, path)
+    subscriber.check(event, path, pathSet)
   }
 }
 
@@ -184,12 +211,17 @@ export const useClickOutside = (
 ) => {
   if (!isClient) return
   const subscriber: ClickOutsideSubscriber = {
-    check(event, path) {
+    check(event, path, pathSet) {
       if (!unref(enabled)) return
       const nodes = unref(targets)
       for (let i = 0; i < nodes.length; i += 1) {
         const node = nodes[i]
-        if (node && (node === event.target || path.includes(node))) return
+        if (
+          node &&
+          (node === event.target || (pathSet ? pathSet.has(node) : path.includes(node)))
+        ) {
+          return
+        }
       }
       handler(event)
     },
@@ -568,8 +600,8 @@ export const vClickOutside: Directive<HTMLElement, (e: PointerEvent) => void> = 
     const entry = {
       handler: binding.value,
       subscriber: {
-        check(event: PointerEvent, path: EventTarget[]) {
-          if (el !== event.target && !path.includes(el)) {
+        check(event: PointerEvent, path: EventTarget[], pathSet: Set<EventTarget> | null) {
+          if (el !== event.target && !(pathSet ? pathSet.has(el) : path.includes(el))) {
             entry.handler?.(event)
           }
         },

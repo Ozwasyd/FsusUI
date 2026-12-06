@@ -15,17 +15,13 @@ import { FSUS_FORM_ITEM_KEY } from '../form/context'
 export type FsusCheckboxValue = string | number | boolean
 
 interface CheckboxGroupContext {
-  modelValue: FsusCheckboxValue[]
-  checkedSet: Set<FsusCheckboxValue>
-  disabled: boolean
-  size: FsusSize
-  min?: number
-  max?: number
+  checkedSet: ComputedRef<Set<FsusCheckboxValue>>
+  disabled: ComputedRef<boolean>
+  size: ComputedRef<FsusSize>
   toggle: (val: FsusCheckboxValue) => void
 }
 
-const CHECKBOX_GROUP_KEY: InjectionKey<ComputedRef<CheckboxGroupContext>> =
-  Symbol('fsus-checkbox-group')
+const CHECKBOX_GROUP_KEY: InjectionKey<CheckboxGroupContext> = Symbol('fsus-checkbox-group')
 
 export const FsusCheckboxGroup = defineComponent({
   name: 'FsusCheckboxGroup',
@@ -43,35 +39,32 @@ export const FsusCheckboxGroup = defineComponent({
       computed(() => props.size),
       computed(() => formItem?.value.size),
     )
+    const checkedSet = computed(() => new Set(props.modelValue))
+
     const toggle = (val: FsusCheckboxValue) => {
-      const current = [...props.modelValue]
-      const idx = current.indexOf(val)
-      if (idx >= 0) {
-        if (props.min !== undefined && current.length <= props.min) return
-        current.splice(idx, 1)
+      const hasVal = checkedSet.value.has(val)
+      if (hasVal) {
+        if (props.min !== undefined && props.modelValue.length <= props.min) return
+        const current = props.modelValue.slice()
+        const idx = current.indexOf(val)
+        if (idx >= 0) current.splice(idx, 1)
+        emit('update:modelValue', current)
+        emit('change', current)
       } else {
-        if (props.max !== undefined && current.length >= props.max) return
-        current.push(val)
+        if (props.max !== undefined && props.modelValue.length >= props.max) return
+        const current = [...props.modelValue, val]
+        emit('update:modelValue', current)
+        emit('change', current)
       }
-      emit('update:modelValue', current)
-      emit('change', current)
       formItem?.value.notifyTrigger('change')
     }
 
-    const checkedSet = computed(() => new Set(props.modelValue))
-
-    provide(
-      CHECKBOX_GROUP_KEY,
-      computed(() => ({
-        modelValue: props.modelValue,
-        checkedSet: checkedSet.value,
-        disabled: props.disabled || Boolean(formItem?.value.disabled),
-        size: resolvedSize.value,
-        min: props.min,
-        max: props.max,
-        toggle,
-      })),
-    )
+    provide(CHECKBOX_GROUP_KEY, {
+      checkedSet,
+      disabled: computed(() => props.disabled || Boolean(formItem?.value.disabled)),
+      size: resolvedSize,
+      toggle,
+    })
 
     return () =>
       h('div', { class: 'fsus-checkbox-group', role: 'group', 'data-size': resolvedSize.value }, slots.default?.())
@@ -94,21 +87,21 @@ export const FsusCheckbox = defineComponent({
     const formItem = inject(FSUS_FORM_ITEM_KEY, undefined)
     const resolvedSize = useFsusSize(
       computed(() => props.size),
-      computed(() => group?.value.size ?? formItem?.value.size),
+      computed(() => group?.size.value ?? formItem?.value.size),
     )
     const isChecked = computed(() =>
       group && props.value !== undefined
-        ? group.value.checkedSet.has(props.value)
+        ? group.checkedSet.value.has(props.value)
         : props.modelValue,
     )
     const isDisabled = computed(
-      () => props.disabled || Boolean(group?.value.disabled) || Boolean(formItem?.value.disabled),
+      () => props.disabled || Boolean(group?.disabled.value) || Boolean(formItem?.value.disabled),
     )
 
     const onChange = (event: Event) => {
       if (isDisabled.value) return
       if (group && props.value !== undefined) {
-        group.value.toggle(props.value)
+        group.toggle(props.value)
         return
       }
       const next = (event.target as HTMLInputElement).checked
@@ -164,11 +157,11 @@ export const FsusCheckboxButton = defineComponent({
     const formItem = inject(FSUS_FORM_ITEM_KEY, undefined)
     const resolvedSize = useFsusSize(
       computed(() => props.size),
-      computed(() => group?.value.size ?? formItem?.value.size),
+      computed(() => group?.size.value ?? formItem?.value.size),
     )
-    const isChecked = computed(() => Boolean(group?.value.modelValue.includes(props.value)))
+    const isChecked = computed(() => Boolean(group?.checkedSet.value.has(props.value)))
     const isDisabled = computed(
-      () => props.disabled || Boolean(group?.value.disabled) || Boolean(formItem?.value.disabled),
+      () => props.disabled || Boolean(group?.disabled.value) || Boolean(formItem?.value.disabled),
     )
     return () =>
       h(
@@ -181,7 +174,7 @@ export const FsusCheckboxButton = defineComponent({
           'data-disabled': isDisabled.value ? '' : undefined,
           'data-size': resolvedSize.value,
           disabled: isDisabled.value,
-          onClick: () => !isDisabled.value && group?.value.toggle(props.value),
+          onClick: () => !isDisabled.value && group?.toggle(props.value),
         },
         slots.default ? slots.default() : (props.label ?? String(props.value)),
       )

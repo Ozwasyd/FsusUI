@@ -120,7 +120,17 @@ export const useFsusFlipMotion = (options: FlipMotionOptions = {}) => {
 
   const play = (target: FsusMotionTarget, from?: FlipMotionState) => {
     const el = toHtmlElement(target)
-    const ctrl = playFlipMotion(el, from ?? (el ? states.get(el) : undefined), options)
+    const rawCtrl = playFlipMotion(el, from ?? (el ? states.get(el) : undefined), options)
+    const ctrl: MotionRuntimeControls = {
+      cancel: () => {
+        active.delete(ctrl)
+        rawCtrl.cancel()
+      },
+      finish: () => {
+        active.delete(ctrl)
+        rawCtrl.finish()
+      },
+    }
     active.add(ctrl)
     return ctrl
   }
@@ -198,12 +208,34 @@ export interface FsusScrollRevealOptions extends Omit<MotionRunOptions, 'name'> 
 }
 
 export const useFsusScrollReveal = (defaults: FsusScrollRevealOptions = {}) => {
-  const observers = new Set<IntersectionObserver>()
+  type RevealPoolEntry = {
+    observer: IntersectionObserver
+    handlers: Map<HTMLElement, () => void>
+  }
+  const pool = new Map<string, RevealPoolEntry>()
   const elements = new Set<HTMLElement>()
+  const elementPools = new Map<HTMLElement, string>()
+
+  const unobserveElement = (el: HTMLElement) => {
+    const key = elementPools.get(el)
+    if (key !== undefined) {
+      const entry = pool.get(key)
+      if (entry) {
+        entry.observer.unobserve(el)
+        entry.handlers.delete(el)
+        if (entry.handlers.size === 0) {
+          entry.observer.disconnect()
+          pool.delete(key)
+        }
+      }
+      elementPools.delete(el)
+    }
+  }
 
   const disconnect = () => {
-    for (const obs of observers) obs.disconnect()
-    observers.clear()
+    for (const entry of pool.values()) entry.observer.disconnect()
+    pool.clear()
+    elementPools.clear()
     for (const el of elements) cancelMotion(el)
     elements.clear()
   }
@@ -219,24 +251,39 @@ export const useFsusScrollReveal = (defaults: FsusScrollRevealOptions = {}) => {
       return () => cancelMotion(el)
     }
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue
-          runMotion(el, { ...opts, name: opts.name ?? 'surface-settle' })
-          if (opts.once !== false) {
-            observer.unobserve(el)
+    unobserveElement(el)
+    const threshold = opts.threshold ?? 0.1
+    const rootMargin = opts.rootMargin ?? '0px 0px -8% 0px'
+    const poolKey = `${threshold}|${rootMargin}`
+    let entry = pool.get(poolKey)
+    if (!entry) {
+      const handlers = new Map<HTMLElement, () => void>()
+      const observer = new IntersectionObserver(
+        (entries) => {
+          for (let i = 0; i < entries.length; i += 1) {
+            const ioEntry = entries[i]!
+            if (!ioEntry.isIntersecting) continue
+            const node = ioEntry.target as HTMLElement
+            handlers.get(node)?.()
           }
-        }
-      },
-      { threshold: opts.threshold ?? 0.1, rootMargin: opts.rootMargin ?? '0px 0px -8% 0px' },
-    )
-    observer.observe(el)
-    observers.add(observer)
+        },
+        { threshold, rootMargin },
+      )
+      entry = { observer, handlers }
+      pool.set(poolKey, entry)
+    }
+
+    entry.handlers.set(el, () => {
+      runMotion(el, { ...opts, name: opts.name ?? 'surface-settle' })
+      if (opts.once !== false) {
+        unobserveElement(el)
+      }
+    })
+    elementPools.set(el, poolKey)
+    entry.observer.observe(el)
 
     return () => {
-      observer.disconnect()
-      observers.delete(observer)
+      unobserveElement(el)
       cancelMotion(el)
       elements.delete(el)
     }
@@ -276,16 +323,29 @@ export const useFsusScrollTimeline = (defaults: FsusScrollTimelineOptions = {}) 
     const triggerEl = toHtmlElement(opts.target)
     if (!triggerEl || typeof window === 'undefined') return
 
-    const segments = opts.segments ?? []
+    const rawSegments = opts.segments ?? []
+    const resolvedSegments: Array<{
+      seg: FsusScrollTimelineSegment
+      el: HTMLElement | null
+      span: number
+    }> = rawSegments.map((seg) => ({
+      seg,
+      el: toHtmlElement(seg.target ?? opts.target),
+      span: Math.max(seg.to - seg.from, 0.001),
+    }))
+    let lastApplied = -1
     const applyProgress = (p: number) => {
       const clamped = Math.min(1, Math.max(0, p))
+      if (clamped === lastApplied) return
+      lastApplied = clamped
       progress.value = clamped
-      for (const seg of segments) {
-        const segEl = toHtmlElement(seg.target ?? opts.target)
+      for (let i = 0; i < resolvedSegments.length; i += 1) {
+        const entry = resolvedSegments[i]!
+        const segEl = entry.el ?? toHtmlElement(entry.seg.target ?? opts.target)
         if (!segEl) continue
-        const span = Math.max(seg.to - seg.from, 0.001)
-        const local = Math.min(1, Math.max(0, (clamped - seg.from) / span))
-        seg.onProgress?.(local, segEl)
+        if (entry.el === null) entry.el = segEl
+        const local = Math.min(1, Math.max(0, (clamped - entry.seg.from) / entry.span))
+        entry.seg.onProgress?.(local, segEl)
       }
     }
 

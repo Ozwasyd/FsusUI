@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import {
-  debounce,
   FSUS_KEY,
   useClickOutside,
   useEscapeKeydown,
@@ -49,7 +48,7 @@ const motionAttr = computed(() =>
 )
 const open = ref(false)
 const loading = ref(false)
-const suggestions = ref<FsusAutocompleteItem[]>([])
+const suggestions = shallowRef<FsusAutocompleteItem[]>([])
 const activeIndex = ref(-1)
 const refEl = ref<HTMLElement | null>(null)
 const floatEl = ref<HTMLElement | null>(null)
@@ -71,22 +70,62 @@ const onAfterLeave = () => {
   if (!showPopup.value) portalMounted.value = false
 }
 
-const querySuggestions = debounce(async (q: string) => {
+let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let requestSeq = 0
+
+onBeforeUnmount(() => {
+  requestSeq += 1
+  if (debounceTimer !== null) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
+})
+
+const runQuery = async (q: string) => {
+  const seq = ++requestSeq
   loading.value = true
   try {
-    suggestions.value = await fetchSuggestions(q)
-    activeIndex.value = suggestions.value.length > 0 ? 0 : -1
+    const result = await fetchSuggestions(q)
+    if (seq !== requestSeq) return
+    suggestions.value = result
+    activeIndex.value = result.length > 0 ? 0 : -1
   } finally {
-    loading.value = false
+    if (seq === requestSeq) {
+      loading.value = false
+    }
   }
-}, debounceMs)
+}
+
+const querySuggestions = (q: string) => {
+  if (debounceTimer !== null) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
+  if (debounceMs <= 0) {
+    void runQuery(q)
+  } else {
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null
+      void runQuery(q)
+    }, debounceMs)
+  }
+}
+
+const openPopup = () => {
+  if (!open.value) nextZIndex()
+  open.value = true
+}
 
 const onInput = (event: Event) => {
   const val = (event.target as HTMLInputElement).value
   model.value = val
-  nextZIndex()
-  open.value = true
+  openPopup()
   querySuggestions(val)
+}
+
+const onFocus = () => {
+  openPopup()
+  querySuggestions(model.value)
 }
 
 const choose = (item: FsusAutocompleteItem) => {
@@ -137,7 +176,7 @@ useEscapeKeydown(() => (open.value = false), open)
       :disabled="disabled"
       :aria-expanded="showPopup ? 'true' : 'false'"
       @input="onInput"
-      @focus="nextZIndex(); open = true; querySuggestions(model)"
+      @focus="onFocus"
       @keydown="onKeydown"
     />
   </div>

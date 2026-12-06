@@ -7,6 +7,7 @@ import {
   onBeforeUnmount,
   provide,
   ref,
+  shallowRef,
   Teleport,
   Transition,
   type InjectionKey,
@@ -123,14 +124,15 @@ export const FsusOption = defineComponent({
         disabled: props.disabled,
       }
       ctx?.registerOption(opt)
+      const selected = ctx ? ctx.isSelected(props.value) : false
       return h(
         'button',
         {
           type: 'button',
           role: 'option',
           class: 'fsus-select__option',
-          'aria-selected': ctx?.isSelected(props.value) ? 'true' : 'false',
-          'data-selected': ctx?.isSelected(props.value) ? '' : undefined,
+          'aria-selected': selected ? 'true' : 'false',
+          'data-selected': selected ? '' : undefined,
           disabled: props.disabled,
           onClick: () => !props.disabled && ctx?.selectOption(opt),
         },
@@ -140,7 +142,7 @@ export const FsusOption = defineComponent({
             { class: 'fsus-select__option-label' },
             slotNodes ?? opt.label,
           ),
-          ctx?.isSelected(props.value) ? h(FsusIcon, { name: 'check', size: 14 }) : null,
+          selected ? h(FsusIcon, { name: 'check', size: 14 }) : null,
         ],
       )
     }
@@ -210,8 +212,9 @@ export const FsusSelect = defineComponent({
     const query = ref('')
     const activeIndex = ref(0)
     const scrollTop = ref(0)
-    const slotOptions = ref<FsusSelectOption[]>([])
-    const createdOptions = ref<FsusSelectOption[]>([])
+    const slotOptionMap = new Map<FsusSelectPrimitive, FsusSelectOption>()
+    const slotOptionsVersion = ref(0)
+    const createdOptions = shallowRef<FsusSelectOption[]>([])
     const internalLoading = ref(false)
     const triggerRef = ref<HTMLElement | null>(null)
     const dropdownRef = ref<HTMLElement | null>(null)
@@ -228,7 +231,10 @@ export const FsusSelect = defineComponent({
     const showSearch = computed(() => props.filterable || props.allowCreate || props.remote)
 
     const allOptions = computed(() => {
-      const base = props.options.length > 0 ? props.options : slotOptions.value
+      const base =
+        props.options.length > 0
+          ? props.options
+          : (void slotOptionsVersion.value, Array.from(slotOptionMap.values()))
       if (createdOptions.value.length === 0) return base
       const seen = new Set(base.map((o) => o.value))
       return [...base, ...createdOptions.value.filter((o) => !seen.has(o.value))]
@@ -242,6 +248,25 @@ export const FsusSelect = defineComponent({
         if (!map.has(o.value)) map.set(o.value, o.label)
       }
       return map
+    })
+
+    const searchableOptions = computed(() => {
+      if (props.remote || !(props.filterable || props.allowCreate)) return null
+      const all = allOptions.value
+      const indexed: Array<{
+        opt: FsusSelectOption
+        lowerLabel: string
+        lowerValue: string
+      }> = new Array(all.length)
+      for (let i = 0; i < all.length; i += 1) {
+        const opt = all[i]!
+        indexed[i] = {
+          opt,
+          lowerLabel: opt.label.toLowerCase(),
+          lowerValue: props.allowCreate ? String(opt.value).toLowerCase() : '',
+        }
+      }
+      return indexed
     })
 
     const filteredOptions = computed<FsusSelectOption[]>(() => {
@@ -265,18 +290,20 @@ export const FsusSelect = defineComponent({
         return all
       }
 
+      const indexed = searchableOptions.value
       const matched: FsusSelectOption[] = []
       let hasExact = false
       const checkCreate = props.allowCreate
-      for (let i = 0; i < all.length; i += 1) {
-        const o = all[i]!
-        const lowerLabel = o.label.toLowerCase()
-        if (lowerLabel.includes(q)) {
-          matched.push(o)
-          if (checkCreate && !hasExact && lowerLabel === q) hasExact = true
-        }
-        if (checkCreate && !hasExact && String(o.value).toLowerCase() === q) {
-          hasExact = true
+      if (indexed) {
+        for (let i = 0; i < indexed.length; i += 1) {
+          const entry = indexed[i]!
+          if (entry.lowerLabel.includes(q)) {
+            matched.push(entry.opt)
+            if (checkCreate && !hasExact && entry.lowerLabel === q) hasExact = true
+          }
+          if (checkCreate && !hasExact && entry.lowerValue === q) {
+            hasExact = true
+          }
         }
       }
       if (checkCreate && !hasExact) {
@@ -373,7 +400,7 @@ export const FsusSelect = defineComponent({
       if (opt.created) {
         const materialized: FsusSelectOption = { value: opt.value, label: opt.label }
         if (!createdOptions.value.some((o) => o.value === opt.value)) {
-          createdOptions.value.push(materialized)
+          createdOptions.value = [...createdOptions.value, materialized]
         }
         emit('create', opt.value)
         query.value = ''
@@ -447,24 +474,26 @@ export const FsusSelect = defineComponent({
 
     provide(SELECT_KEY, {
       registerOption(opt) {
-        if (!slotOptions.value.some((o) => o.value === opt.value)) {
-          slotOptions.value.push(opt)
-        }
+        const existing = slotOptionMap.get(opt.value)
+        if (existing && existing.label === opt.label && existing.disabled === opt.disabled) return
+        slotOptionMap.set(opt.value, opt)
+        slotOptionsVersion.value += 1
       },
       isSelected,
       selectOption,
     })
 
-    const renderOptionButton = (opt: FsusSelectOption, idx: number, style?: Record<string, string>) =>
-      h(
+    const renderOptionButton = (opt: FsusSelectOption, idx: number, style?: Record<string, string>) => {
+      const selected = isSelected(opt.value)
+      return h(
         'button',
         {
           key: opt.created ? `__create__${String(opt.value)}` : String(opt.value),
           type: 'button',
           role: 'option',
           class: 'fsus-select__option',
-          'aria-selected': isSelected(opt.value) ? 'true' : 'false',
-          'data-selected': isSelected(opt.value) ? '' : undefined,
+          'aria-selected': selected ? 'true' : 'false',
+          'data-selected': selected ? '' : undefined,
           'data-active': idx === activeIndex.value ? '' : undefined,
           'data-created': opt.created ? '' : undefined,
           disabled: opt.disabled,
@@ -477,50 +506,76 @@ export const FsusSelect = defineComponent({
             { class: 'fsus-select__option-label' },
             opt.created ? formatLocaleText(t('select.create'), { value: opt.label }) : opt.label,
           ),
-          isSelected(opt.value) ? h(FsusIcon, { name: 'check', size: 14 }) : null,
+          selected ? h(FsusIcon, { name: 'check', size: 14 }) : null,
         ],
       )
+    }
 
     return () => {
       const hasValue = selectedValues.value.length > 0
       const useDataDrivenList = props.options.length > 0 || props.allowCreate || props.remote
-      const defaultSlotVNodes = props.options.length === 0 ? slots.default?.() : undefined
-      const initialSlotOptions = extractSlotOptions(defaultSlotVNodes)
-      const resolveLabel = (val: FsusSelectPrimitive) =>
-        optionLabelMap.value.get(val) ??
-        initialSlotOptions.find((o) => o.value === val)?.label ??
-        String(val)
+      let defaultSlotVNodes: VNode[] | undefined
+      let slotVNodesResolved = false
+      const getDefaultSlotVNodes = () => {
+        if (!slotVNodesResolved) {
+          slotVNodesResolved = true
+          defaultSlotVNodes = props.options.length === 0 ? slots.default?.() : undefined
+        }
+        return defaultSlotVNodes
+      }
+      let lazySlotLabelMap: Map<FsusSelectPrimitive, string> | null = null
+      const labelMap = optionLabelMap.value
+      const resolveLabel = (val: FsusSelectPrimitive) => {
+        const mapped = labelMap.get(val)
+        if (mapped !== undefined) return mapped
+        if (props.options.length === 0) {
+          if (lazySlotLabelMap === null) {
+            lazySlotLabelMap = new Map()
+            const extracted = extractSlotOptions(getDefaultSlotVNodes())
+            for (let i = 0; i < extracted.length; i += 1) {
+              const o = extracted[i]!
+              if (!lazySlotLabelMap.has(o.value)) lazySlotLabelMap.set(o.value, o.label)
+            }
+          }
+          const slotLabel = lazySlotLabelMap.get(val)
+          if (slotLabel !== undefined) return slotLabel
+        }
+        return String(val)
+      }
 
-      const renderedOptions = useDataDrivenList
-        ? filteredOptions.value.length === 0
-          ? [h('div', { class: 'fsus-select__empty' }, t('common.noMatch'))]
-          : isVirtualized.value
-            ? [
-                h(
-                  'div',
-                  {
-                    class: 'fsus-select__virtual-spacer',
-                    style: {
-                      height: `${filteredOptions.value.length * props.itemHeight}px`,
-                      position: 'relative',
-                    },
-                  },
-                  filteredOptions.value
-                    .slice(visibleRange.value.start, visibleRange.value.end)
-                    .map((opt, idx) => {
-                      const realIdx = visibleRange.value.start + idx
-                      return renderOptionButton(opt, realIdx, {
-                        position: 'absolute',
-                        top: `${realIdx * props.itemHeight}px`,
-                        left: '0',
-                        right: '0',
-                        height: `${props.itemHeight}px`,
-                      })
-                    }),
-                ),
-              ]
-            : filteredOptions.value.map((opt, idx) => renderOptionButton(opt, idx))
-        : defaultSlotVNodes
+      const renderedOptions =
+        portalMounted.value && open.value && !isDisabled.value
+          ? useDataDrivenList
+            ? filteredOptions.value.length === 0
+              ? [h('div', { class: 'fsus-select__empty' }, t('common.noMatch'))]
+              : isVirtualized.value
+                ? [
+                    h(
+                      'div',
+                      {
+                        class: 'fsus-select__virtual-spacer',
+                        style: {
+                          height: `${filteredOptions.value.length * props.itemHeight}px`,
+                          position: 'relative',
+                        },
+                      },
+                      filteredOptions.value
+                        .slice(visibleRange.value.start, visibleRange.value.end)
+                        .map((opt, idx) => {
+                          const realIdx = visibleRange.value.start + idx
+                          return renderOptionButton(opt, realIdx, {
+                            position: 'absolute',
+                            top: `${realIdx * props.itemHeight}px`,
+                            left: '0',
+                            right: '0',
+                            height: `${props.itemHeight}px`,
+                          })
+                        }),
+                    ),
+                  ]
+                : filteredOptions.value.map((opt, idx) => renderOptionButton(opt, idx))
+            : getDefaultSlotVNodes()
+          : undefined
 
       const visibleChips =
         props.multiple && props.collapseTags
@@ -602,24 +657,25 @@ export const FsusSelect = defineComponent({
           h('div', { class: 'fsus-select__selection' }, [
             props.multiple && hasValue
               ? [
-                  ...visibleChips.map((val) =>
-                    h('span', { key: String(val), class: 'fsus-select__chip' }, [
-                      h('span', resolveLabel(val)),
+                  ...visibleChips.map((val) => {
+                    const label = resolveLabel(val)
+                    return h('span', { key: String(val), class: 'fsus-select__chip' }, [
+                      h('span', label),
                       h(
                         'button',
                         {
                           type: 'button',
                           class: 'fsus-select__chip-close',
-                          'aria-label': `Remove ${resolveLabel(val)}`,
+                          'aria-label': `Remove ${label}`,
                           onClick: (e: MouseEvent) => {
                             e.stopPropagation()
-                            selectOption({ value: val, label: resolveLabel(val) })
+                            selectOption({ value: val, label })
                           },
                         },
                         [h(FsusIcon, { name: 'close', size: 10 })],
                       ),
-                    ]),
-                  ),
+                    ])
+                  }),
                   hiddenChipCount > 0
                     ? h('span', { class: 'fsus-select__chip fsus-select__chip--collapse' }, `+${hiddenChipCount}`)
                     : null,

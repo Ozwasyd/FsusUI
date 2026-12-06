@@ -1,5 +1,5 @@
 import {
-  createMarkdownAnchorMap,
+  MarkdownRuntimeError,
   type MarkdownDocumentIdentity,
   type MarkdownStableProjection,
 } from '@fsusui/wasm/markdown-runtime'
@@ -168,6 +168,15 @@ const mapMarkdownEditorOffset = (
   return offset + delta
 }
 
+const assertRebaseOffset = (value: number, label: string, max: number) => {
+  if (!Number.isInteger(value) || value < 0 || value > max) {
+    throw new MarkdownRuntimeError(
+      'protocol',
+      `${label} ${String(value)} is outside the map`,
+    )
+  }
+}
+
 export const createMarkdownEditorPositionMap = (
   changes: readonly MarkdownEditorChange[],
   options: MarkdownEditorPositionMapOptions = {},
@@ -207,30 +216,47 @@ export const createMarkdownEditorPositionMap = (
       range: Object.freeze({ end: Math.max(start, end), start }),
     })
   }
-  const maximumOffset = changes.reduce(
-    (maximum, change) => Math.max(maximum, change.from, change.to),
-    0,
-  )
-  // Without a real source the anchor map still needs a length that covers the
-  // pre-change document implied by the changes and every post-change anchor,
-  // mirroring the synthetic fallback in rebaseMarkdownAttachmentJob.
-  const syntheticLength = [...changes]
-    .sort((left, right) => left.from - right.from || left.to - right.to)
-    .reduce(
-      (length, change) =>
-        Math.max(change.to + 1, length + change.insert.length) -
-        (change.to - change.from),
-      Math.max(maximumOffset + 1, 1),
-    )
-  const originalSource =
-    options.source ?? '\u0000'.repeat(Math.max(syntheticLength, maximumOffset + 1, 1))
-  const identity = options.documentIdentity ?? {
-    id: 'markdown-position-map',
-    epoch: 0,
+
+  let initialSourceLength: number
+  if (options.source !== undefined) {
+    initialSourceLength = options.source.length
+  } else {
+    let maximumOffset = 0
+    for (let i = 0; i < frozenChanges.length; i += 1) {
+      const c = frozenChanges[i]!
+      if (c.from > maximumOffset) maximumOffset = c.from
+      if (c.to > maximumOffset) maximumOffset = c.to
+    }
+    const sorted =
+      frozenChanges.length > 1
+        ? [...frozenChanges].sort((l, r) => l.from - r.from || l.to - r.to)
+        : frozenChanges
+    let syntheticLength = Math.max(maximumOffset + 1, 1)
+    for (let i = 0; i < sorted.length; i += 1) {
+      const c = sorted[i]!
+      syntheticLength =
+        Math.max(c.to + 1, syntheticLength + c.insert.length) - (c.to - c.from)
+    }
+    initialSourceLength = Math.max(syntheticLength, maximumOffset + 1, 1)
   }
-  const orderedChanges = [...changes].sort(
-    (left, right) => left.from - right.from || left.to - right.to,
-  )
+
+  let orderedChanges: readonly MarkdownEditorChange[] = frozenChanges
+  if (frozenChanges.length > 1) {
+    let sorted = true
+    for (let i = 1; i < frozenChanges.length; i += 1) {
+      const prev = frozenChanges[i - 1]!
+      const cur = frozenChanges[i]!
+      if (prev.from > cur.from || (prev.from === cur.from && prev.to > cur.to)) {
+        sorted = false
+        break
+      }
+    }
+    if (!sorted) {
+      orderedChanges = [...frozenChanges].sort(
+        (left, right) => left.from - right.from || left.to - right.to,
+      )
+    }
+  }
 
   return Object.freeze({
     map(offset: number, association: MarkdownEditorPositionAssociation) {
@@ -246,42 +272,80 @@ export const createMarkdownEditorPositionMap = (
     },
     mapRange,
     rebase(anchor: MarkdownEditorCommandAnchor) {
-      let source = originalSource
-      let current = Object.freeze({
-        start: anchor.start,
-        end: anchor.end,
-      })
+      // Exact pure-arithmetic equivalent of anchorMap.remapRange (O(K), zero
+      // anchor-map reconstruction and zero 100k source string slicing/retention).
+      let curStart = anchor.start
+      let curEnd = anchor.end
+      let sourceLen = initialSourceLength
       let status: 'mapped' | 'partial' = 'mapped'
       let delta = 0
 
-      for (const [index, change] of orderedChanges.entries()) {
+      for (let index = 0; index < orderedChanges.length; index += 1) {
+        const change = orderedChanges[index]!
         const from = change.from + delta
         const to = change.to + delta
-        const anchorMap = createMarkdownAnchorMap({
-          identity,
-          source,
-          ...(index === 0 && options.projection
-            ? { projection: options.projection }
-            : {}),
-        })
-        const remapped = anchorMap.remapRange(current, {
-          ...(from === to ? {} : { delete: [from, to] as const }),
-          ...(change.insert
-            ? { insert: { at: from, text: change.insert } }
-            : {}),
-        })
-        if (remapped.status === 'deleted') {
-          return Object.freeze({ status: 'deleted' as const })
+
+        assertRebaseOffset(curStart, 'remap start', sourceLen)
+        assertRebaseOffset(curEnd, 'remap end', sourceLen)
+        let start = Math.min(curStart, curEnd)
+        let end = Math.max(curStart, curEnd)
+        let stepPartial = false
+
+        if (from !== to) {
+          assertRebaseOffset(from, 'delete start', sourceLen)
+          assertRebaseOffset(to, 'delete end', sourceLen)
+          if (to < from) {
+            throw new MarkdownRuntimeError('protocol', 'delete range is inverted')
+          }
+          const fullyCovered =
+            start >= from &&
+            end <= to &&
+            (start < end || (start === end && start >= from && start < to))
+          if (fullyCovered) {
+            return Object.freeze({ status: 'deleted' as const })
+          }
+          const overlaps = start < to && end > from
+          if (overlaps) {
+            const nextStart = start < from ? start : from
+            const nextEnd = end > to ? end - (to - from) : from
+            curStart = nextStart
+            curEnd = Math.max(nextStart, nextEnd)
+            status = 'partial'
+            const changeDelta = change.insert.length - (change.to - change.from)
+            sourceLen += changeDelta
+            delta += changeDelta
+            continue
+          }
+          if (start >= to) {
+            const delLen = to - from
+            start -= delLen
+            end -= delLen
+          }
         }
-        if (remapped.status === 'partial') status = 'partial'
-        current = remapped.range
-        source = source.slice(0, from) + change.insert + source.slice(to)
-        delta += change.insert.length - (change.to - change.from)
+
+        if (change.insert.length > 0) {
+          assertRebaseOffset(from, 'insert at', sourceLen)
+          const insertLen = change.insert.length
+          if (from <= start) {
+            start += insertLen
+            end += insertLen
+          } else if (from < end) {
+            end += insertLen
+            stepPartial = true
+          }
+        }
+
+        if (stepPartial) status = 'partial'
+        curStart = start
+        curEnd = end
+        const changeDelta = change.insert.length - (change.to - change.from)
+        sourceLen += changeDelta
+        delta += changeDelta
       }
 
       return Object.freeze({
-        start: current.start,
-        end: current.end,
+        start: curStart,
+        end: curEnd,
         status,
       })
     },
@@ -371,14 +435,14 @@ interface HistoryStep {
 }
 
 interface HistoryEntry {
-  readonly afterSelection: MarkdownEditorResolvedSelection
+  afterSelection: MarkdownEditorResolvedSelection
   readonly beforeSelection: MarkdownEditorResolvedSelection
   readonly history: Exclude<MarkdownEditorHistoryMode, 'skip'>
   readonly mergeDirection: MarkdownEditorInputMergeDirection
   readonly origin: MarkdownEditorTransactionOrigin
-  readonly retainedUnits: number
-  readonly steps: readonly HistoryStep[]
-  readonly timestamp: number
+  retainedUnits: number
+  readonly steps: HistoryStep[]
+  timestamp: number
 }
 
 interface MarkdownEditorStoreMutation extends MarkdownEditorDispatchResult {
@@ -408,24 +472,8 @@ const isSplitSurrogateBoundary = (value: string, offset: number) => {
   )
 }
 
-const fallbackGraphemeBoundaries = (value: string) => {
-  const boundaries = [0]
-  for (let offset = 1; offset < value.length; offset += 1) {
-    if (!isSplitSurrogateBoundary(value, offset)) boundaries.push(offset)
-  }
-  boundaries.push(value.length)
-  return boundaries
-}
-
-const graphemeBoundaries = (value: string) => {
-  if (!segmenter) return fallbackGraphemeBoundaries(value)
-  const boundaries = [0]
-  for (const segment of segmenter.segment(value)) {
-    if (segment.index > 0) boundaries.push(segment.index)
-  }
-  if (boundaries.at(-1) !== value.length) boundaries.push(value.length)
-  return boundaries
-}
+const isSimpleStandaloneGraphemeChar = (code: number) =>
+  (code >= 0x20 && code <= 0x7e) || (code >= 0x4e00 && code <= 0x9fff)
 
 const clampOffset = (value: string, offset: number) => {
   if (!Number.isFinite(offset)) return 0
@@ -437,19 +485,46 @@ const snapOffset = (
   offset: number,
   affinity: 'nearest' | 'start' | 'end',
 ) => {
+  const len = value.length
   const clamped = clampOffset(value, offset)
-  const boundaries = graphemeBoundaries(value)
-  let previous = 0
-  for (const boundary of boundaries) {
-    if (boundary === clamped) return boundary
-    if (boundary > clamped) {
-      if (affinity === 'start') return previous
-      if (affinity === 'end') return boundary
-      return clamped - previous <= boundary - clamped ? previous : boundary
-    }
-    previous = boundary
+  if (clamped === 0 || clamped === len) return clamped
+
+  // O(1) UAX #29 fast-path: boundary is guaranteed when both neighbors are simple
+  // standalone BMP characters (printable ASCII / CJK), or around standalone LF.
+  const prevCode = value.charCodeAt(clamped - 1)
+  const nextCode = value.charCodeAt(clamped)
+  if (
+    prevCode === 0x0a ||
+    (nextCode === 0x0a && prevCode !== 0x0d) ||
+    (isSimpleStandaloneGraphemeChar(prevCode) &&
+      isSimpleStandaloneGraphemeChar(nextCode))
+  ) {
+    return clamped
   }
-  return value.length
+
+  if (!segmenter) {
+    if (!isSplitSurrogateBoundary(value, clamped)) return clamped
+    if (affinity === 'start') return clamped - 1
+    if (affinity === 'end') return clamped + 1
+    return clamped - 1
+  }
+
+  // Local enclosing-line O(1) random access via Intl.Segmenter.containing()
+  // (LF is always a mandatory UAX #29 grapheme break; keep CR+LF paired in line).
+  const prevNl = value.lastIndexOf('\n', clamped - 1)
+  const lineStart = prevNl === -1 ? 0 : prevNl + 1
+  const nextNl = value.indexOf('\n', clamped)
+  const lineEnd = nextNl === -1 ? len : nextNl + 1
+  const lineSlice = value.slice(lineStart, lineEnd)
+  const localTarget = clamped - lineStart
+  const seg = segmenter.segment(lineSlice).containing(localTarget)
+  if (!seg) return clamped
+  const segStart = lineStart + seg.index
+  if (segStart === clamped) return clamped
+  const segEnd = segStart + seg.segment.length
+  if (affinity === 'start') return segStart
+  if (affinity === 'end') return segEnd
+  return clamped - segStart <= segEnd - clamped ? segStart : segEnd
 }
 
 const isSelectionDirection = (
@@ -632,6 +707,7 @@ export class MarkdownEditorTransactionStore {
   #documentIdentity: MarkdownEditorDocumentIdentity
   #mergeBlocked = false
   #redo: HistoryEntry[] = []
+  #retainedUnits = 0
   #revision = 0
   #selection: MarkdownEditorResolvedSelection
   #undo: HistoryEntry[] = []
@@ -674,15 +750,11 @@ export class MarkdownEditorTransactionStore {
   }
 
   get history(): MarkdownEditorHistoryState {
-    const entries = [...this.#undo, ...this.#redo]
     return Object.freeze({
       canRedo: this.#redo.length > 0,
       canUndo: this.#undo.length > 0,
       redoDepth: this.#redo.length,
-      retainedUnits: entries.reduce(
-        (total, entry) => total + entry.retainedUnits,
-        0,
-      ),
+      retainedUnits: this.#retainedUnits,
       undoDepth: this.#undo.length,
     })
   }
@@ -713,6 +785,7 @@ export class MarkdownEditorTransactionStore {
     this.#revision = 0
     this.#undo = []
     this.#redo = []
+    this.#retainedUnits = 0
     this.#mergeBlocked = true
   }
 
@@ -745,6 +818,7 @@ export class MarkdownEditorTransactionStore {
     this.#selection = nextSelection
     this.#undo = []
     this.#redo = []
+    this.#retainedUnits = 0
     this.#revision += 1
     this.breakMergeGroup()
 
@@ -865,6 +939,7 @@ export class MarkdownEditorTransactionStore {
       historyChanged = this.#undo.length > 0 || this.#redo.length > 0
       this.#undo = []
       this.#redo = []
+      this.#retainedUnits = 0
       this.breakMergeGroup()
     } else if (valueChanged && frozenTransaction.history !== 'skip') {
       historyChanged = true
@@ -876,8 +951,13 @@ export class MarkdownEditorTransactionStore {
         context,
       )
     } else if (valueChanged) {
-      if (this.#redo.length) historyChanged = true
-      this.#redo = []
+      if (this.#redo.length) {
+        historyChanged = true
+        for (let i = 0; i < this.#redo.length; i += 1) {
+          this.#retainedUnits -= this.#redo[i]!.retainedUnits
+        }
+        this.#redo = []
+      }
       this.breakMergeGroup()
     }
 
@@ -972,40 +1052,50 @@ export class MarkdownEditorTransactionStore {
         mergeDirection,
       )
 
-    if (canMerge && previous) {
-      this.#undo[this.#undo.length - 1] = Object.freeze({
-        ...previous,
-        afterSelection: cloneSelection(afterSelection),
-        retainedUnits: previous.retainedUnits + retainedUnits,
-        steps: Object.freeze([...previous.steps, step]),
-        timestamp,
-      })
-    } else {
-      this.#undo.push(
-        Object.freeze({
-          afterSelection: cloneSelection(afterSelection),
-          beforeSelection: cloneSelection(beforeSelection),
-          history: transaction.history === 'merge' ? 'merge' : 'separate',
-          mergeDirection,
-          origin: transaction.origin,
-          retainedUnits,
-          steps: Object.freeze([step]),
-          timestamp,
-        }),
-      )
+    if (this.#redo.length > 0) {
+      for (let i = 0; i < this.#redo.length; i += 1) {
+        this.#retainedUnits -= this.#redo[i]!.retainedUnits
+      }
+      this.#redo = []
     }
 
-    this.#redo = []
+    if (canMerge && previous) {
+      previous.afterSelection = cloneSelection(afterSelection)
+      previous.retainedUnits += retainedUnits
+      previous.steps.push(step)
+      previous.timestamp = timestamp
+      this.#retainedUnits += retainedUnits
+    } else {
+      this.#undo.push({
+        afterSelection: cloneSelection(afterSelection),
+        beforeSelection: cloneSelection(beforeSelection),
+        history: transaction.history === 'merge' ? 'merge' : 'separate',
+        mergeDirection,
+        origin: transaction.origin,
+        retainedUnits,
+        steps: [step],
+        timestamp,
+      })
+      this.#retainedUnits += retainedUnits
+    }
+
     this.#mergeBlocked = false
     this.#evictHistory()
   }
 
   #evictHistory() {
+    let dropCount = 0
     while (
-      this.#undo.length > HISTORY_ENTRY_LIMIT ||
-      this.history.retainedUnits > HISTORY_RETAINED_UNIT_LIMIT
+      this.#undo.length - dropCount > HISTORY_ENTRY_LIMIT ||
+      this.#retainedUnits > HISTORY_RETAINED_UNIT_LIMIT
     ) {
-      this.#undo.shift()
+      const removed = this.#undo[dropCount]
+      if (!removed) break
+      this.#retainedUnits -= removed.retainedUnits
+      dropCount += 1
+    }
+    if (dropCount > 0) {
+      this.#undo.splice(0, dropCount)
     }
   }
 

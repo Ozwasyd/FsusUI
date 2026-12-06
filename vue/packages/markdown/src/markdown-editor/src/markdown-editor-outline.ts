@@ -344,29 +344,36 @@ export const createMarkdownOutlineTree = (
   items: readonly MarkdownEditorOutlineItem[],
 ): readonly MarkdownOutlineTreeNode[] => {
   const rootNodes: MarkdownOutlineTreeNode[] = []
+  const nodeIds = new Set<string>()
   const childrenMap = new Map<string, MarkdownEditorOutlineItem[]>()
-  for (const item of items) {
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!
+    nodeIds.add(item.nodeId)
     if (item.parentId) {
-      if (!childrenMap.has(item.parentId)) {
-        childrenMap.set(item.parentId, [])
+      let bucket = childrenMap.get(item.parentId)
+      if (!bucket) {
+        bucket = [item]
+        childrenMap.set(item.parentId, bucket)
+      } else {
+        bucket.push(item)
       }
-      childrenMap.get(item.parentId)!.push(item)
     }
   }
 
   const buildTree = (
     item: MarkdownEditorOutlineItem,
   ): MarkdownOutlineTreeNode => {
-    const rawChildren = childrenMap.get(item.nodeId) ?? []
-    const children = rawChildren.map(buildTree)
+    const rawChildren = childrenMap.get(item.nodeId)
+    const children = rawChildren ? rawChildren.map(buildTree) : []
     return Object.freeze({
       ...item,
       children: Object.freeze(children),
     })
   }
 
-  for (const item of items) {
-    if (!item.parentId || !items.some((it) => it.nodeId === item.parentId)) {
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!
+    if (!item.parentId || !nodeIds.has(item.parentId)) {
       rootNodes.push(buildTree(item))
     }
   }

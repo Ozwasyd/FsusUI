@@ -46,6 +46,8 @@ public class FsusAutocomplete : FsusSelect
   private readonly Border popupBorder;
   private bool isUpdatingText;
   private bool isUpdatingSelection;
+  private bool popupSuggestionsDirty = true;
+  private string? lastAutocompleteItemStatus;
 
   public FsusAutocomplete() : base("fsus-autocomplete")
   {
@@ -156,7 +158,10 @@ public class FsusAutocomplete : FsusSelect
     }
 
     RefreshOptionsIfNeeded();
-    RebuildPopupSuggestions();
+    if (popupSuggestionsDirty)
+    {
+      RebuildPopupSuggestions();
+    }
 
     var targetWidth = Bounds.Width > 0 ? Bounds.Width : OverlaySize.Width;
     if (targetWidth > 0)
@@ -186,7 +191,10 @@ public class FsusAutocomplete : FsusSelect
   {
     base.OnOverlayOpened(entry);
     innerPopup.IsOpen = true;
-    RebuildPopupSuggestions();
+    if (popupSuggestionsDirty)
+    {
+      RebuildPopupSuggestions();
+    }
   }
 
   public override void OnOverlayClosed(FsusOverlayCloseReason reason)
@@ -262,7 +270,6 @@ public class FsusAutocomplete : FsusSelect
     if (RemoteSearchAsync is null)
     {
       ApplyFilter(FilterText);
-      RebuildPopupSuggestions();
       SyncSelectedValueFromText();
       return true;
     }
@@ -427,13 +434,29 @@ public class FsusAutocomplete : FsusSelect
         ? Text
         : base.ResolveAutomationName();
 
+  internal override bool HandlesOwnAutomationItemStatus => true;
+
   protected override void SyncState()
   {
     base.SyncState();
-    AutomationProperties.SetItemStatus(
-      this,
-      $"{(IsOpen ? "open" : "closed")} {SelectedValues.Count.ToString(CultureInfo.InvariantCulture)} selected");
+    var itemStatus = FormatAutocompleteItemStatus(IsOpen, SelectedValues.Count);
+    if (!string.Equals(lastAutocompleteItemStatus, itemStatus, StringComparison.Ordinal))
+    {
+      lastAutocompleteItemStatus = itemStatus;
+      AutomationProperties.SetItemStatus(this, itemStatus);
+    }
   }
+
+  private static string FormatAutocompleteItemStatus(bool isOpen, int selectedCount) =>
+    (isOpen, selectedCount) switch
+    {
+      (false, 0) => "closed 0 selected",
+      (false, 1) => "closed 1 selected",
+      (true, 0) => "open 0 selected",
+      (true, 1) => "open 1 selected",
+      (false, _) => $"closed {selectedCount.ToString(CultureInfo.InvariantCulture)} selected",
+      (true, _) => $"open {selectedCount.ToString(CultureInfo.InvariantCulture)} selected",
+    };
 
   private void OnInnerTextBoxPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
   {
@@ -454,7 +477,6 @@ public class FsusAutocomplete : FsusSelect
       if (RemoteSearchAsync is null)
       {
         ApplyFilter(FilterText);
-        RebuildPopupSuggestions();
         SyncSelectedValueFromText();
 
         if (!innerPopup.IsOpen && FilteredOptions.Count > 0)
@@ -517,15 +539,44 @@ public class FsusAutocomplete : FsusSelect
 
   private void OnItemsSourceCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
   {
+    popupSuggestionsDirty = true;
     RefreshOptions();
   }
 
   private void RebuildPopupSuggestions()
   {
-    suggestionsPanel.Children.Clear();
+    popupSuggestionsDirty = false;
     var list = IsVirtualized ? VirtualizedOptions : FilteredOptions;
-    foreach (var option in list)
+    var listCount = list.Count;
+    var existing = suggestionsPanel.Children;
+    if (existing.Count == listCount)
     {
+      var same = true;
+      for (var i = 0; i < listCount; i += 1)
+      {
+        if (!ReferenceEquals(existing[i], list[i]))
+        {
+          same = false;
+          break;
+        }
+      }
+
+      if (same)
+      {
+        return;
+      }
+    }
+
+    existing.Clear();
+    if (listCount == 0)
+    {
+      return;
+    }
+
+    var prepared = new Control[listCount];
+    for (var i = 0; i < listCount; i += 1)
+    {
+      var option = list[i];
       if (option.Content is null && !string.IsNullOrEmpty(option.Label))
       {
         option.Content = option.Label;
@@ -534,8 +585,9 @@ public class FsusAutocomplete : FsusSelect
       {
         parent.Children.Remove(option);
       }
-      suggestionsPanel.Children.Add(option);
+      prepared[i] = option;
     }
+    existing.AddRange(prepared);
   }
 
   private bool ProcessKey(Key key)
@@ -561,7 +613,6 @@ public class FsusAutocomplete : FsusSelect
             ScrollToOption(HighlightedIndex - VisibleOptionLimit + 1);
           }
         }
-        RebuildPopupSuggestions();
         return movedDown;
 
       case Key.Up:
@@ -582,7 +633,6 @@ public class FsusAutocomplete : FsusSelect
             ScrollToOption(HighlightedIndex - VisibleOptionLimit + 1);
           }
         }
-        RebuildPopupSuggestions();
         return movedUp;
 
       case Key.Enter:
@@ -607,9 +657,18 @@ public class FsusAutocomplete : FsusSelect
   private void SyncSelectedValueFromText()
   {
     RefreshOptionsIfNeeded();
-    var match = allOptions.FirstOrDefault(opt =>
-      string.Equals(opt.Label, Text, StringComparison.OrdinalIgnoreCase) ||
-      string.Equals(opt.Value?.ToString(), Text, StringComparison.OrdinalIgnoreCase));
+    var text = Text;
+    FsusOption? match = null;
+    for (var i = 0; i < allOptions.Count; i += 1)
+    {
+      var opt = allOptions[i];
+      if (string.Equals(opt.Label, text, StringComparison.OrdinalIgnoreCase) ||
+          string.Equals(opt.Value?.ToString(), text, StringComparison.OrdinalIgnoreCase))
+      {
+        match = opt;
+        break;
+      }
+    }
 
     if (match is not null)
     {
@@ -646,7 +705,15 @@ public class FsusAutocomplete : FsusSelect
     if (value is not null)
     {
       RefreshOptionsIfNeeded();
-      var match = allOptions.FirstOrDefault(opt => ValuesEqual(opt.Value, value));
+      FsusOption? match = null;
+      for (var i = 0; i < allOptions.Count; i += 1)
+      {
+        if (ValuesEqual(allOptions[i].Value, value))
+        {
+          match = allOptions[i];
+          break;
+        }
+      }
       if (match is not null)
       {
         selectedValues.Add(match.Value);

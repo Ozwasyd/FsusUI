@@ -228,9 +228,12 @@ export const sortTableRows = (
 
   // Single-pass Schwartzian extraction + type classification
   const rawValues = new Array<unknown>(n)
-  let allFiniteNumbers = true
-  let allNonNullStrings = true
-  let hasNullish = false
+  let allFiniteNumbersOrNullish = true
+  let allStringsOrNullish = true
+  let finiteCount = 0
+  let stringCount = 0
+  let nullCount = 0
+  let undefCount = 0
 
   for (let i = 0; i < n; i += 1) {
     const row = data[i]!
@@ -238,52 +241,177 @@ export const sortTableRows = (
     rawValues[i] = val
     const t = typeof val
     if (t === 'number') {
-      allNonNullStrings = false
-      if (!Number.isFinite(val)) allFiniteNumbers = false
+      allStringsOrNullish = false
+      if (Number.isFinite(val)) {
+        finiteCount += 1
+      } else {
+        allFiniteNumbersOrNullish = false
+      }
     } else if (t === 'string') {
-      allFiniteNumbers = false
+      allFiniteNumbersOrNullish = false
+      stringCount += 1
+    } else if (val === null) {
+      nullCount += 1
+    } else if (val === undefined) {
+      undefCount += 1
     } else {
-      allFiniteNumbers = false
-      allNonNullStrings = false
-      if (val === null || val === undefined) hasNullish = true
+      allFiniteNumbersOrNullish = false
+      allStringsOrNullish = false
     }
   }
 
-  // Fast path 1: pure finite numeric column -> O(N) LSD Radix Sort (for n >= 256) or TypedArray index sort
-  if (allFiniteNumbers) {
-    if (n >= 256) {
-      const nums = new Float64Array(n)
-      for (let i = 0; i < n; i += 1) nums[i] = rawValues[i] as number
-      const sortedIdx = radixSortFiniteNumericIndices(nums, n, ascending)
+  const nullishCount = nullCount + undefCount
+  const uniformNullish = nullCount === 0 || undefCount === 0
+
+  // Fast path 1: finite numeric column (pure or with uniform null/undefined -> O(N) LSD Radix Sort)
+  if (allFiniteNumbersOrNullish && uniformNullish && finiteCount > 0) {
+    if (nullishCount === 0) {
+      if (n >= 256) {
+        const nums = new Float64Array(n)
+        for (let i = 0; i < n; i += 1) nums[i] = rawValues[i] as number
+        const sortedIdx = radixSortFiniteNumericIndices(nums, n, ascending)
+        const out = new Array<Record<string, any>>(n)
+        for (let i = 0; i < n; i += 1) out[i] = data[sortedIdx[i]!]!
+        return out
+      }
+      const indices = new Array<number>(n)
+      for (let i = 0; i < n; i += 1) indices[i] = i
+      indices.sort((a, b) => ((rawValues[a] as number) - (rawValues[b] as number)) * dir)
       const out = new Array<Record<string, any>>(n)
-      for (let i = 0; i < n; i += 1) out[i] = data[sortedIdx[i]!]!
+      for (let i = 0; i < n; i += 1) out[i] = data[indices[i]!]!
       return out
     }
-    const indices = new Array<number>(n)
-    for (let i = 0; i < n; i += 1) indices[i] = i
-    indices.sort((a, b) => ((rawValues[a] as number) - (rawValues[b] as number)) * dir)
     const out = new Array<Record<string, any>>(n)
-    for (let i = 0; i < n; i += 1) out[i] = data[indices[i]!]!
+    const nums = new Float64Array(finiteCount)
+    const origIdx = new Uint32Array(finiteCount)
+    let fi = 0
+    let ni = finiteCount
+    for (let i = 0; i < n; i += 1) {
+      const val = rawValues[i]
+      if (val === null || val === undefined) {
+        out[ni++] = data[i]!
+      } else {
+        nums[fi] = val as number
+        origIdx[fi] = i
+        fi += 1
+      }
+    }
+    if (finiteCount >= 256) {
+      const sortedIdx = radixSortFiniteNumericIndices(nums, finiteCount, ascending)
+      for (let i = 0; i < finiteCount; i += 1) {
+        out[i] = data[origIdx[sortedIdx[i]!]!]!
+      }
+    } else {
+      const indices = new Array<number>(finiteCount)
+      for (let i = 0; i < finiteCount; i += 1) indices[i] = i
+      indices.sort((a, b) => (nums[a]! - nums[b]!) * dir)
+      for (let i = 0; i < finiteCount; i += 1) {
+        out[i] = data[origIdx[indices[i]!]!]!
+      }
+    }
     return out
   }
 
-  // Fast path 2: pure string column -> Schwartzian + single cached Intl.Collator
+  // Fast path 2: string column (pure or with uniform null/undefined)
   const collator = getDefaultCollator()
-  if (allNonNullStrings) {
-    const indices = new Array<number>(n)
-    for (let i = 0; i < n; i += 1) indices[i] = i
-    indices.sort((a, b) => {
+  if (allStringsOrNullish && uniformNullish && stringCount > 0) {
+    // Low-cardinality O(N + K log K) counting sort: avoids O(N log N) Intl.Collator calls!
+    const maxDistinct = Math.min(512, Math.max(32, stringCount >>> 3))
+    if (stringCount >= 64) {
+      const uniqueMap = new Map<string, number>()
+      const uniqueStrings: string[] = []
+      const rowBucketIds = new Uint16Array(n)
+      let lowCard = true
+      for (let i = 0; i < n; i += 1) {
+        const val = rawValues[i]
+        if (val === null || val === undefined) continue
+        const s = val as string
+        let id = uniqueMap.get(s)
+        if (id === undefined) {
+          id = uniqueStrings.length
+          if (id >= maxDistinct) {
+            lowCard = false
+            break
+          }
+          uniqueMap.set(s, id)
+          uniqueStrings.push(s)
+        }
+        rowBucketIds[i] = id
+      }
+      if (lowCard) {
+        const k = uniqueStrings.length
+        const uniqueOrder = new Array<number>(k)
+        for (let i = 0; i < k; i += 1) uniqueOrder[i] = i
+        uniqueOrder.sort(
+          (a, b) => collator.compare(uniqueStrings[a]!, uniqueStrings[b]!) * dir,
+        )
+        const rankOfId = new Uint16Array(k)
+        for (let r = 0; r < k; r += 1) rankOfId[uniqueOrder[r]!] = r
+
+        const counts = new Uint32Array(k)
+        for (let i = 0; i < n; i += 1) {
+          const val = rawValues[i]
+          if (val === null || val === undefined) continue
+          counts[rankOfId[rowBucketIds[i]!]!]! += 1
+        }
+        const offsets = new Uint32Array(k)
+        let sum = 0
+        for (let r = 0; r < k; r += 1) {
+          offsets[r] = sum
+          sum += counts[r]!
+        }
+        const out = new Array<Record<string, any>>(n)
+        let ni = stringCount
+        for (let i = 0; i < n; i += 1) {
+          const val = rawValues[i]
+          if (val === null || val === undefined) {
+            out[ni++] = data[i]!
+          } else {
+            const rank = rankOfId[rowBucketIds[i]!]!
+            const pos = offsets[rank]!
+            offsets[rank] = pos + 1
+            out[pos] = data[i]!
+          }
+        }
+        return out
+      }
+    }
+
+    if (nullishCount === 0) {
+      const indices = new Array<number>(n)
+      for (let i = 0; i < n; i += 1) indices[i] = i
+      indices.sort((a, b) => {
+        const sa = rawValues[a] as string
+        const sb = rawValues[b] as string
+        return sa === sb ? 0 : collator.compare(sa, sb) * dir
+      })
+      const out = new Array<Record<string, any>>(n)
+      for (let i = 0; i < n; i += 1) out[i] = data[indices[i]!]!
+      return out
+    }
+    const out = new Array<Record<string, any>>(n)
+    const strIndices = new Array<number>(stringCount)
+    let si = 0
+    let ni = stringCount
+    for (let i = 0; i < n; i += 1) {
+      const val = rawValues[i]
+      if (val === null || val === undefined) {
+        out[ni++] = data[i]!
+      } else {
+        strIndices[si++] = i
+      }
+    }
+    strIndices.sort((a, b) => {
       const sa = rawValues[a] as string
       const sb = rawValues[b] as string
       return sa === sb ? 0 : collator.compare(sa, sb) * dir
     })
-    const out = new Array<Record<string, any>>(n)
-    for (let i = 0; i < n; i += 1) out[i] = data[indices[i]!]!
+    for (let i = 0; i < stringCount; i += 1) out[i] = data[strIndices[i]!]!
     return out
   }
 
   // General mixed / nullable path (exact original semantics with pre-extracted values + cached collator)
-  const stringified = hasNullish ? null : new Array<string>(n)
+  const stringified = nullishCount > 0 ? null : new Array<string>(n)
   const indices = new Array<number>(n)
   for (let i = 0; i < n; i += 1) indices[i] = i
   indices.sort((a, b) => {

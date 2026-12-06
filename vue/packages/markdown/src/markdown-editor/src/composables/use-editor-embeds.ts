@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
 import {
   collectMarkdownEmbedNodes,
@@ -62,7 +62,9 @@ export const useEditorEmbeds = (options: {
     breakMerge?: boolean,
   ) => void
 }) => {
-  const embedResults = ref<ReadonlyMap<string, MarkdownEmbedResult>>(new Map())
+  const embedResults = shallowRef<ReadonlyMap<string, MarkdownEmbedResult>>(
+    new Map(),
+  )
   let embedResolutionGeneration = 0
   const pendingEmbedRequests = new Set<string>()
   const embedRequestVersions = new Map<string, number>()
@@ -70,11 +72,15 @@ export const useEditorEmbeds = (options: {
   const embedNodeId = (node: MarkdownEmbedValidNode) =>
     `embed:${node.ranges.full.start}:${node.target}:${node.mode}`
 
-  const embedNodes = computed(() =>
-    collectMarkdownEmbedNodes(options.editorValue.value).filter(
+  const EMPTY_EMBED_NODES: readonly MarkdownEmbedValidNode[] = Object.freeze([])
+
+  const embedNodes = computed(() => {
+    const src = options.editorValue.value
+    if (!src.includes('::embed[')) return EMPTY_EMBED_NODES
+    return collectMarkdownEmbedNodes(src).filter(
       (node): node is MarkdownEmbedValidNode => node.ok,
-    ),
-  )
+    )
+  })
 
   const resolveEmbedNode = async (
     node: MarkdownEmbedValidNode,
@@ -114,15 +120,32 @@ export const useEditorEmbeds = (options: {
   }
 
   const refreshEmbedPresentations = () => {
+    const nodes = embedNodes.value
+    if (nodes.length === 0 && embedResults.value.size === 0 && embedRequestVersions.size === 0) {
+      return
+    }
     const generation = ++embedResolutionGeneration
-    const activeIds = new Set(embedNodes.value.map(embedNodeId))
-    embedResults.value = new Map(
-      [...embedResults.value].filter(([nodeId]) => activeIds.has(nodeId)),
-    )
+    const activeIds = new Set(nodes.map(embedNodeId))
+    if (embedResults.value.size > 0) {
+      let pruned = false
+      for (const nodeId of embedResults.value.keys()) {
+        if (!activeIds.has(nodeId)) {
+          pruned = true
+          break
+        }
+      }
+      if (pruned) {
+        const next = new Map<string, MarkdownEmbedResult>()
+        for (const [nodeId, val] of embedResults.value) {
+          if (activeIds.has(nodeId)) next.set(nodeId, val)
+        }
+        embedResults.value = next
+      }
+    }
     for (const nodeId of embedRequestVersions.keys()) {
       if (!activeIds.has(nodeId)) embedRequestVersions.delete(nodeId)
     }
-    for (const node of embedNodes.value) void resolveEmbedNode(node, generation)
+    for (const node of nodes) void resolveEmbedNode(node, generation)
   }
 
   const embedRenderSegments = computed<readonly MarkdownEmbedRenderSegment[]>(

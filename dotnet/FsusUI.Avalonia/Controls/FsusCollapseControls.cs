@@ -57,9 +57,10 @@ public class FsusCollapse : ContentControl
 
   internal bool IsActive(object? itemKey)
   {
-    foreach (var item in ActiveNames)
+    var active = ActiveNames;
+    for (var i = 0; i < active.Count; i += 1)
     {
-      if (Equals(item, itemKey))
+      if (Equals(active[i], itemKey))
       {
         return true;
       }
@@ -71,29 +72,33 @@ public class FsusCollapse : ContentControl
   internal void RequestToggle(object? itemKey)
   {
     var current = ActiveNames;
-    var next = new List<object?>(current);
     var active = IsActive(itemKey);
+    IReadOnlyList<object?> next;
     if (Accordion)
     {
-      next.Clear();
-      if (!active)
-      {
-        next.Add(itemKey);
-      }
+      next = active
+        ? Array.Empty<object?>()
+        : new object?[] { itemKey };
     }
     else
     {
+      var list = new List<object?>(current.Count + (active ? 0 : 1));
+      for (var i = 0; i < current.Count; i += 1)
+      {
+        list.Add(current[i]);
+      }
       if (active)
       {
-        next.Remove(itemKey);
+        list.Remove(itemKey);
       }
       else
       {
-        next.Add(itemKey);
+        list.Add(itemKey);
       }
+      next = list;
     }
 
-    if (next.Count == current.Count && !next.Except(current).Any())
+    if (AreSameActiveSet(current, next))
     {
       return;
     }
@@ -104,15 +109,62 @@ public class FsusCollapse : ContentControl
       new FsusCollapseValueChangedEventArgs(current, next));
   }
 
-  private void SyncChildren()
+  private static bool AreSameActiveSet(
+    IReadOnlyList<object?> current,
+    IReadOnlyList<object?> next)
   {
-    SyncOwnedChildren(this);
+    if (next.Count != current.Count)
+    {
+      return false;
+    }
+
+    if (next.Count == 0)
+    {
+      return true;
+    }
+
+    if (next.Count == 1)
+    {
+      return Equals(next[0], current[0]);
+    }
+
+    for (var i = 0; i < next.Count; i += 1)
+    {
+      var found = false;
+      for (var j = 0; j < current.Count; j += 1)
+      {
+        if (Equals(next[i], current[j]))
+        {
+          found = true;
+          break;
+        }
+      }
+      if (!found)
+      {
+        return false;
+      }
+    }
+
+    return true;
   }
 
-  private void SyncOwnedChildren(ILogical parent)
+  private void SyncChildren()
   {
-    foreach (var child in parent.GetLogicalChildren())
+    var active = ActiveNames;
+    HashSet<object?>? activeSet = active.Count > 1 ? new HashSet<object?>(active) : null;
+    SyncOwnedChildren(this, active, activeSet);
+  }
+
+  private static void SyncOwnedChildren(
+    ILogical parent,
+    IReadOnlyList<object?> active,
+    HashSet<object?>? activeSet)
+  {
+    var children = parent.LogicalChildren;
+    var count = children.Count;
+    for (var i = 0; i < count; i += 1)
     {
+      var child = children[i];
       if (child is FsusCollapse)
       {
         continue;
@@ -120,10 +172,15 @@ public class FsusCollapse : ContentControl
 
       if (child is FsusCollapseItem item)
       {
-        item.SetIsActiveFromParent(IsActive(item.ItemKey));
+        var itemKey = item.CachedItemKey;
+        var isActive = activeSet is not null
+          ? activeSet.Contains(itemKey)
+          : active.Count == 1 && Equals(active[0], itemKey);
+        item.SetIsActiveFromParent(isActive);
+        continue;
       }
 
-      SyncOwnedChildren(child);
+      SyncOwnedChildren(child, active, activeSet);
     }
   }
 
@@ -200,6 +257,13 @@ public class FsusCollapseItem : ContentControl
   public static readonly StyledProperty<bool> IsActiveProperty =
     AvaloniaProperty.Register<FsusCollapseItem, bool>(nameof(IsActive));
 
+  private object? cachedItemKey;
+  private bool cachedIsActive;
+  private string? lastAutomationName;
+  private string? lastHelpText;
+
+  internal object? CachedItemKey => cachedItemKey;
+
   public FsusCollapseItem()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-collapse-item");
@@ -241,30 +305,45 @@ public class FsusCollapseItem : ContentControl
 
     if (e.Source is Visual source)
     {
-      var ancestors = source.GetVisualAncestors().Prepend(source);
-      if (ancestors.OfType<Border>().Any(border =>
-          border.Name == "PART_Content" && ReferenceEquals(border.TemplatedParent, this)))
+      FsusCollapseItem? owner = null;
+      for (Visual? v = source; v is not null; v = v.GetVisualParent())
       {
-        return;
-      }
+        if (v is Border border &&
+            border.Name == "PART_Content" &&
+            ReferenceEquals(border.TemplatedParent, this))
+        {
+          return;
+        }
 
-      var owner = source as FsusCollapseItem ??
-        source.GetVisualAncestors().OfType<FsusCollapseItem>().FirstOrDefault();
-      if (owner is not null && !ReferenceEquals(owner, this))
-      {
-        return;
+        if (owner is null && v is FsusCollapseItem item)
+        {
+          owner = item;
+          if (!ReferenceEquals(owner, this))
+          {
+            return;
+          }
+        }
+
+        if (ReferenceEquals(v, this))
+        {
+          break;
+        }
       }
     }
 
     var parent = this.FindLogicalAncestorOfType<FsusCollapse>();
     if (parent is not null)
     {
-      parent.RequestToggle(ItemKey);
+      parent.RequestToggle(cachedItemKey);
     }
   }
 
   internal void SetIsActiveFromParent(bool active)
   {
+    if (cachedIsActive == active)
+    {
+      return;
+    }
     SetCurrentValue(IsActiveProperty, active);
   }
 
@@ -274,7 +353,7 @@ public class FsusCollapseItem : ContentControl
     var parent = this.FindLogicalAncestorOfType<FsusCollapse>();
     if (parent is not null)
     {
-      SetIsActiveFromParent(parent.IsActive(ItemKey));
+      SetIsActiveFromParent(parent.IsActive(cachedItemKey));
     }
   }
 
@@ -283,33 +362,50 @@ public class FsusCollapseItem : ContentControl
     base.OnPropertyChanged(change);
     if (change.Property == ItemKeyProperty)
     {
+      cachedItemKey = change.NewValue;
       var parent = this.FindLogicalAncestorOfType<FsusCollapse>();
       if (parent is not null)
       {
-        SetIsActiveFromParent(parent.IsActive(ItemKey));
+        SetIsActiveFromParent(parent.IsActive(cachedItemKey));
       }
       SyncAutomation();
     }
-
-    if (change.Property == IsActiveProperty ||
-        change.Property == DisabledProperty ||
-        change.Property == TitleProperty)
+    else if (change.Property == IsActiveProperty)
+    {
+      cachedIsActive = change.GetNewValue<bool>();
+      SyncClasses();
+      SyncAutomation();
+    }
+    else if (change.Property == DisabledProperty)
     {
       SyncClasses();
+    }
+    else if (change.Property == TitleProperty)
+    {
       SyncAutomation();
     }
   }
 
   private void SyncClasses()
   {
-    FsusComponentClasses.Ensure(this, "fsus-active", IsActive);
+    FsusComponentClasses.Ensure(this, "fsus-active", cachedIsActive);
     FsusComponentClasses.Ensure(this, "fsus-disabled", Disabled);
   }
 
   private void SyncAutomation()
   {
-    var fallback = ItemKey?.ToString() ?? string.Empty;
-    AutomationProperties.SetName(this, string.IsNullOrEmpty(Title) ? fallback : Title);
-    AutomationProperties.SetHelpText(this, IsActive ? "Expanded" : "Collapsed");
+    var title = Title;
+    var name = string.IsNullOrEmpty(title) ? (cachedItemKey?.ToString() ?? string.Empty) : title;
+    if (!string.Equals(lastAutomationName, name, StringComparison.Ordinal))
+    {
+      lastAutomationName = name;
+      AutomationProperties.SetName(this, name);
+    }
+    var helpText = cachedIsActive ? "Expanded" : "Collapsed";
+    if (!string.Equals(lastHelpText, helpText, StringComparison.Ordinal))
+    {
+      lastHelpText = helpText;
+      AutomationProperties.SetHelpText(this, helpText);
+    }
   }
 }

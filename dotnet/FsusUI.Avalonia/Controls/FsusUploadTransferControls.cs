@@ -38,6 +38,9 @@ public sealed class FsusUploadItem(
 
 public class FsusUpload : ContentControl
 {
+  private readonly IndexedUploadItemCollection items = new();
+  private int errorCount;
+  private int uploadingCount;
   private bool isDisabled;
 
   public FsusUpload()
@@ -47,7 +50,7 @@ public class FsusUpload : ContentControl
   }
 
   public string? AccessibleName { get; set; }
-  public Collection<FsusUploadItem> Items { get; } = [];
+  public Collection<FsusUploadItem> Items => items;
   public bool IsConfirmRemoveRequired { get; set; }
   public Func<FsusUploadItem, string?>? ValidateItem { get; set; }
   public FsusComponentSize Size { get; set; } = FsusComponentSize.Md;
@@ -60,6 +63,17 @@ public class FsusUpload : ContentControl
       isDisabled = value;
       SyncState();
     }
+  }
+
+  private void ApplyStatusTransition(FsusUploadItem item, FsusUploadItemStatus nextStatus)
+  {
+    var prev = item.Status;
+    if (prev == nextStatus) return;
+    if (prev == FsusUploadItemStatus.Error) errorCount -= 1;
+    else if (prev == FsusUploadItemStatus.Uploading) uploadingCount -= 1;
+    item.Status = nextStatus;
+    if (nextStatus == FsusUploadItemStatus.Error) errorCount += 1;
+    else if (nextStatus == FsusUploadItemStatus.Uploading) uploadingCount += 1;
   }
 
   public FsusUploadItem? AddItem(
@@ -80,7 +94,9 @@ public class FsusUpload : ContentControl
       item.ErrorMessage = validationMessage;
     }
 
-    Items.Add(item);
+    items.Add(item);
+    if (item.Status == FsusUploadItemStatus.Error) errorCount += 1;
+    else if (item.Status == FsusUploadItemStatus.Uploading) uploadingCount += 1;
     SyncState();
     return item;
   }
@@ -94,9 +110,11 @@ public class FsusUpload : ContentControl
     }
 
     item.Progress = Math.Clamp(progress, 0d, 1d);
-    item.Status = item.Progress >= 1d
-      ? FsusUploadItemStatus.Success
-      : FsusUploadItemStatus.Uploading;
+    ApplyStatusTransition(
+      item,
+      item.Progress >= 1d
+        ? FsusUploadItemStatus.Success
+        : FsusUploadItemStatus.Uploading);
     item.ErrorMessage = null;
     SyncState();
     return true;
@@ -110,7 +128,7 @@ public class FsusUpload : ContentControl
       return false;
     }
 
-    item.Status = FsusUploadItemStatus.Error;
+    ApplyStatusTransition(item, FsusUploadItemStatus.Error);
     item.ErrorMessage = message;
     SyncState();
     return true;
@@ -125,7 +143,7 @@ public class FsusUpload : ContentControl
     }
 
     item.RetryCount++;
-    item.Status = FsusUploadItemStatus.Queued;
+    ApplyStatusTransition(item, FsusUploadItemStatus.Queued);
     item.Progress = 0d;
     item.ErrorMessage = null;
     SyncState();
@@ -145,26 +163,88 @@ public class FsusUpload : ContentControl
       return false;
     }
 
-    Items.Remove(item);
+    if (item.Status == FsusUploadItemStatus.Error) errorCount -= 1;
+    else if (item.Status == FsusUploadItemStatus.Uploading) uploadingCount -= 1;
+    items.Remove(item);
     SyncState();
     return true;
   }
 
-  private FsusUploadItem? FindItem(Guid itemId) =>
-    Items.FirstOrDefault((item) => item.Id == itemId);
+  private FsusUploadItem? FindItem(Guid itemId) => items.FindById(itemId);
 
   private void SyncState()
   {
+    var count = items.Count;
+    int errors;
+    bool uploading;
+    if (items.ExternalMutationOccurred)
+    {
+      errors = 0;
+      var up = 0;
+      for (var i = 0; i < count; i += 1)
+      {
+        var st = items[i].Status;
+        if (st == FsusUploadItemStatus.Error) errors += 1;
+        else if (st == FsusUploadItemStatus.Uploading) up += 1;
+      }
+      errorCount = errors;
+      uploadingCount = up;
+      items.ExternalMutationOccurred = false;
+      uploading = up > 0;
+    }
+    else
+    {
+      errors = errorCount;
+      uploading = uploadingCount > 0;
+    }
+
     FsusComponentClasses.SyncSize(this, Size);
-    FsusComponentClasses.Ensure(this, "fsus-empty", Items.Count == 0);
+    FsusComponentClasses.Ensure(this, "fsus-empty", count == 0);
     FsusComponentClasses.Ensure(this, "fsus-disabled", IsDisabled);
-    FsusComponentClasses.Ensure(this, "fsus-has-errors", Items.Any((item) => item.Status == FsusUploadItemStatus.Error));
-    FsusComponentClasses.Ensure(this, "fsus-uploading", Items.Any((item) => item.Status == FsusUploadItemStatus.Uploading));
-    AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(AccessibleName, Items.Count));
+    Classes.Set("fsus-has-errors", errors > 0);
+    Classes.Set("fsus-uploading", uploading);
+    AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(AccessibleName, count));
     AutomationProperties.SetControlTypeOverride(this, AutomationControlType.List);
     AutomationProperties.SetItemStatus(
       this,
-      $"{Items.Count.ToString(CultureInfo.InvariantCulture)} files, {Items.Count((item) => item.Status == FsusUploadItemStatus.Error).ToString(CultureInfo.InvariantCulture)} errors");
+      $"{count.ToString(CultureInfo.InvariantCulture)} files, {errors.ToString(CultureInfo.InvariantCulture)} errors");
+  }
+
+  private sealed class IndexedUploadItemCollection : Collection<FsusUploadItem>
+  {
+    private readonly Dictionary<Guid, FsusUploadItem> byId = [];
+    public bool ExternalMutationOccurred;
+
+    public FsusUploadItem? FindById(Guid id) => byId.TryGetValue(id, out var found) ? found : null;
+
+    protected override void InsertItem(int index, FsusUploadItem item)
+    {
+      base.InsertItem(index, item);
+      if (item is not null) byId[item.Id] = item;
+    }
+
+    protected override void RemoveItem(int index)
+    {
+      var existing = this[index];
+      base.RemoveItem(index);
+      byId.Remove(existing.Id);
+    }
+
+    protected override void SetItem(int index, FsusUploadItem item)
+    {
+      var existing = this[index];
+      base.SetItem(index, item);
+      byId.Remove(existing.Id);
+      if (item is not null) byId[item.Id] = item;
+      ExternalMutationOccurred = true;
+    }
+
+    protected override void ClearItems()
+    {
+      base.ClearItems();
+      byId.Clear();
+      ExternalMutationOccurred = true;
+    }
   }
 }
 
@@ -193,6 +273,15 @@ public class FsusTransfer : ContentControl
 {
   private readonly List<FsusTransferItem> filteredLeftItems = [];
   private readonly List<FsusTransferItem> filteredRightItems = [];
+  private readonly Dictionary<object, FsusTransferItem> leftByValue = [];
+  private FsusTransferItem? leftNullItem;
+  private readonly Dictionary<object, FsusTransferItem> rightByValue = [];
+  private FsusTransferItem? rightNullItem;
+  private readonly HashSet<CheckBox> liveSourceRows = [];
+  private readonly HashSet<CheckBox> liveTargetRows = [];
+  private int cachedSourceCount = -1;
+  private int cachedSourceItemsCount = -1;
+  private int cachedSourceTargetCount = -1;
   private readonly List<FsusTransferItem> virtualizedLeftItems = [];
   private readonly List<object?> targetValues = [];
   private readonly HashSet<object?> targetValueSet = [];
@@ -259,6 +348,12 @@ public class FsusTransfer : ContentControl
 
   private int CountSourceItems()
   {
+    if (cachedSourceCount >= 0 &&
+      cachedSourceItemsCount == Items.Count &&
+      cachedSourceTargetCount == targetValueSet.Count)
+    {
+      return cachedSourceCount;
+    }
     var count = 0;
     for (var i = 0; i < Items.Count; i += 1)
     {
@@ -267,8 +362,17 @@ public class FsusTransfer : ContentControl
         count += 1;
       }
     }
+    cachedSourceCount = count;
+    cachedSourceItemsCount = Items.Count;
+    cachedSourceTargetCount = targetValueSet.Count;
     return count;
   }
+
+  private FsusTransferItem? FindLeftByValue(object? value) =>
+    value is null ? leftNullItem : leftByValue.TryGetValue(value, out var found) ? found : null;
+
+  private FsusTransferItem? FindRightByValue(object? value) =>
+    value is null ? rightNullItem : rightByValue.TryGetValue(value, out var found) ? found : null;
 
   public void RefreshLists()
   {
@@ -294,7 +398,7 @@ public class FsusTransfer : ContentControl
       return false;
     }
 
-    var item = filteredLeftItems.FirstOrDefault((candidate) => ValuesEqual(candidate.Value, value));
+    var item = FindLeftByValue(value);
     if (item is null || item.IsDisabled)
     {
       return false;
@@ -312,7 +416,7 @@ public class FsusTransfer : ContentControl
       return false;
     }
 
-    var item = filteredRightItems.FirstOrDefault((candidate) => ValuesEqual(candidate.Value, value));
+    var item = FindRightByValue(value);
     if (item is null || item.IsDisabled)
     {
       return false;
@@ -509,23 +613,40 @@ public class FsusTransfer : ContentControl
   {
     filteredLeftItems.Clear();
     filteredRightItems.Clear();
+    leftByValue.Clear();
+    leftNullItem = null;
+    rightByValue.Clear();
+    rightNullItem = null;
+    var srcCount = 0;
     for (var i = 0; i < Items.Count; i += 1)
     {
       var item = Items[i];
+      var inTarget = targetValueSet.Contains(item.Value);
+      if (!inTarget)
+      {
+        srcCount += 1;
+      }
       if (!MatchesFilter(item))
       {
         continue;
       }
 
-      if (targetValueSet.Contains(item.Value))
+      if (inTarget)
       {
         filteredRightItems.Add(item);
+        if (item.Value is null) rightNullItem ??= item;
+        else rightByValue.TryAdd(item.Value, item);
       }
       else
       {
         filteredLeftItems.Add(item);
+        if (item.Value is null) leftNullItem ??= item;
+        else leftByValue.TryAdd(item.Value, item);
       }
     }
+    cachedSourceCount = srcCount;
+    cachedSourceItemsCount = Items.Count;
+    cachedSourceTargetCount = targetValueSet.Count;
 
     HighlightedLeftIndex = FindFirstEnabledIndex(filteredLeftItems);
     IsVirtualized = filteredLeftItems.Count > VirtualizationThreshold;
@@ -596,12 +717,18 @@ public class FsusTransfer : ContentControl
       row.IsEnabled = !item.IsDisabled;
       SyncState();
     };
+    var liveRows = source ? liveSourceRows : liveTargetRows;
     row.AttachedToVisualTree += (_, _) =>
     {
+      liveRows.Add(row);
       item.DisabledChanged += disabledChanged;
       row.IsEnabled = !item.IsDisabled;
     };
-    row.DetachedFromVisualTree += (_, _) => item.DisabledChanged -= disabledChanged;
+    row.DetachedFromVisualTree += (_, _) =>
+    {
+      liveRows.Remove(row);
+      item.DisabledChanged -= disabledChanged;
+    };
     return row;
   }
 
@@ -686,13 +813,16 @@ public class FsusTransfer : ContentControl
     values.Add(value);
   }
 
-  private static bool HasMovableSelection(List<FsusTransferItem> items, HashSet<object?> selectedSet)
+  private static bool HasMovableSelectionByLookup(
+    List<object?> selectedValues,
+    Dictionary<object, FsusTransferItem> byValue,
+    FsusTransferItem? nullItem)
   {
-    if (selectedSet.Count == 0) return false;
-    for (var i = 0; i < items.Count; i += 1)
+    for (var i = 0; i < selectedValues.Count; i += 1)
     {
-      var item = items[i];
-      if (!item.IsDisabled && selectedSet.Contains(item.Value))
+      var val = selectedValues[i];
+      var item = val is null ? nullItem : byValue.TryGetValue(val, out var found) ? found : null;
+      if (item is not null && !item.IsDisabled)
       {
         return true;
       }
@@ -713,9 +843,9 @@ public class FsusTransfer : ContentControl
       this,
       $"{SourceCount.ToString(CultureInfo.InvariantCulture)} source, {TargetValues.Count.ToString(CultureInfo.InvariantCulture)} target");
     filter.IsVisible = IsFilterable;
-    moveRight.IsEnabled = HasMovableSelection(filteredLeftItems, selectedLeftValueSet);
-    moveLeft.IsEnabled = HasMovableSelection(filteredRightItems, selectedRightValueSet);
-    foreach (var row in sourceList.GetVisualDescendants().OfType<CheckBox>())
+    moveRight.IsEnabled = HasMovableSelectionByLookup(selectedLeftValues, leftByValue, leftNullItem);
+    moveLeft.IsEnabled = HasMovableSelectionByLookup(selectedRightValues, rightByValue, rightNullItem);
+    foreach (var row in liveSourceRows)
     {
       if (row.Tag is FsusTransferItem item)
       {
@@ -723,7 +853,7 @@ public class FsusTransfer : ContentControl
         row.IsChecked = selectedLeftValueSet.Contains(item.Value);
       }
     }
-    foreach (var row in targetList.GetVisualDescendants().OfType<CheckBox>())
+    foreach (var row in liveTargetRows)
     {
       if (row.Tag is FsusTransferItem item)
       {

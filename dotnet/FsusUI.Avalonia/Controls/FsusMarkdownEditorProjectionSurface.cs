@@ -35,6 +35,10 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
   private int incrementalIndexUpdateCount;
   private FsusMarkdownProjectionMap? map;
   private IReadOnlyList<FsusMarkdownProjectionSpan>? spans;
+  private IReadOnlyList<FsusMarkdownProjectionSpan>? headingLevelsSpansSource;
+  private Dictionary<string, int>? cachedHeadingLevels;
+  private double[] layoutLineTops = [];
+  private int[] layoutLineEnds = [];
   private IReadOnlyList<ValueSpan<TextRunProperties>>? styleOverrides;
   private IReadOnlyList<ProseDecoration>? decorations;
   private FsusMarkdownEditorSelection selection = new(0, 0);
@@ -111,8 +115,9 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     IReadOnlyList<FsusMarkdownProjectionSpan>? projectionSpans)
   {
     var previousText = text;
+    var textChanged = !string.Equals(previousText, displayText, StringComparison.Ordinal);
     var presentationChanged =
-      !string.Equals(text, displayText, StringComparison.Ordinal) ||
+      textChanged ||
       !ReferenceEquals(map, projectionMap) ||
       !ReferenceEquals(spans, projectionSpans);
     text = displayText;
@@ -121,15 +126,18 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     selection = sourceSelection;
     if (presentationChanged)
     {
-      if (!string.Equals(previousText, displayText, StringComparison.Ordinal))
+      var metricsUpdatedInPlace = false;
+      if (textChanged)
       {
-        UpdateLineIndex(previousText, displayText);
-        lineMetricsWidth = double.NaN;
+        metricsUpdatedInPlace = UpdateLineIndex(previousText, displayText);
       }
       styleOverrides = null;
       decorations = null;
       DisposeLayout();
-      lineMetricsWidth = double.NaN;
+      if (!metricsUpdatedInPlace)
+      {
+        lineMetricsWidth = double.NaN;
+      }
       InvalidateMeasure();
     }
     InvalidateVisual();
@@ -148,7 +156,23 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     viewportHeight = nextHeight;
     if (IsVirtualized)
     {
-      DisposeLayout();
+      var stillCovered = false;
+      if (layout is not null && lineStarts.Count > 0 && lineTops.Count == lineStarts.Count + 1)
+      {
+        var firstVisibleLine = Math.Clamp(
+          FindLineForY(viewportOffsetY),
+          0,
+          Math.Max(0, lineStarts.Count - 1));
+        var lastVisibleLine = Math.Clamp(
+          FindLineForY(viewportOffsetY + viewportHeight) + 1,
+          firstVisibleLine,
+          lineStarts.Count);
+        stillCovered = firstVisibleLine >= layoutStartLine && lastVisibleLine <= layoutEndLine;
+      }
+      if (!stillCovered)
+      {
+        DisposeLayout();
+      }
       InvalidateVisual();
     }
   }
@@ -170,6 +194,8 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
   {
     layout?.Dispose();
     layout = null;
+    layoutLineTops = [];
+    layoutLineEnds = [];
   }
 
   public void UpdateAdjacent(
@@ -333,9 +359,32 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     }
     var accent = ResolveBrush("FsusColorActionPrimaryBrush") ?? Brushes.DodgerBlue;
     var quiet = ResolveBrush("FsusComponentStateSurfaceEmphasisBackgroundBrush") ?? accent;
-    for (var index = 0; index < searchMatches.Count; index += 1)
+    var windowSourceStart = map.VisualToSource(Math.Clamp(layoutStart, 0, text.Length), -1);
+    var windowSourceEnd = map.VisualToSource(Math.Clamp(layoutEnd, 0, text.Length), 1);
+
+    // Binary search first search match whose SourceRange.End > windowSourceStart.
+    var firstMatch = 0;
+    var hiMatch = searchMatches.Count;
+    while (firstMatch < hiMatch)
+    {
+      var mid = firstMatch + ((hiMatch - firstMatch) >> 1);
+      if (searchMatches[mid].SourceRange.End <= windowSourceStart)
+      {
+        firstMatch = mid + 1;
+      }
+      else
+      {
+        hiMatch = mid;
+      }
+    }
+
+    for (var index = firstMatch; index < searchMatches.Count; index += 1)
     {
       var range = searchMatches[index].SourceRange;
+      if (range.Start >= windowSourceEnd)
+      {
+        break;
+      }
       var start = Math.Clamp(
         map.SourceToVisual(range.Start, -1) - layoutStart,
         0,
@@ -380,8 +429,22 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       DrawDecorations(context, textLayout);
       textLayout.Draw(context, default);
     }
-    foreach (var range in focusActiveRanges.Concat(focusExemptRanges))
+    DrawFocusRanges(context, textLayout, focusActiveRanges);
+    DrawFocusRanges(context, textLayout, focusExemptRanges);
+  }
+
+  private void DrawFocusRanges(
+    DrawingContext context,
+    TextLayout textLayout,
+    IReadOnlyList<FsusMarkdownSourceRange> ranges)
+  {
+    if (map is null || ranges.Count == 0)
     {
+      return;
+    }
+    for (var i = 0; i < ranges.Count; i += 1)
+    {
+      var range = ranges[i];
       var start = Math.Clamp(
         map.SourceToVisual(range.Start, -1) - layoutStart,
         0,
@@ -413,9 +476,11 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     {
       return;
     }
-    foreach (var decoration in decorations)
+    var lineTopsArr = layoutLineTops;
+    var lineEndsArr = layoutLineEnds;
+    for (var i = 0; i < decorations.Count; i += 1)
     {
-      decoration.Draw(context, textLayout);
+      decorations[i].Draw(context, textLayout, lineTopsArr, lineEndsArr);
     }
   }
 
@@ -467,6 +532,20 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       FontFeatures,
       styleOverrides,
       null);
+    var tlCount = layout.TextLines.Count;
+    if (tlCount > 0)
+    {
+      layoutLineTops = new double[tlCount];
+      layoutLineEnds = new int[tlCount];
+      var top = 0d;
+      for (var i = 0; i < tlCount; i += 1)
+      {
+        var tl = layout.TextLines[i];
+        layoutLineTops[i] = top;
+        layoutLineEnds[i] = tl.FirstTextSourceIndex + tl.Length;
+        top += tl.Height;
+      }
+    }
   }
 
   private double EstimatedLineHeight => Math.Max(1, FontSize * 1.5);
@@ -521,14 +600,53 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
 
     var runs = new List<ValueSpan<TextRunProperties>>();
     var decorationsToDraw = new List<ProseDecoration>();
-    var headingLevels = BuildHeadingLevels(spans);
+    if (!ReferenceEquals(headingLevelsSpansSource, spans) || cachedHeadingLevels is null)
+    {
+      headingLevelsSpansSource = spans;
+      cachedHeadingLevels = BuildHeadingLevels(spans);
+    }
+    var headingLevels = cachedHeadingLevels;
     IBrush? linkBrush = ResolveBrush("FsusColorActionPrimaryBrush");
     IBrush? quietBrush = ResolveBrush("FsusThemeMutedTextBrush");
     IBrush? codeBackgroundBrush = ResolveBrush("FsusThemeSurfaceRaisedBrush");
+    var baseForeground = Foreground ?? Brushes.Black;
+    var baseTypeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
+    var boldTypeface = new Typeface(FontFamily, FontStyle, FontWeight.Bold, FontStretch);
     var monospace = new Typeface("monospace");
+    ProseTextRunProperties? strongProps = null;
+    ProseTextRunProperties? codeProps = null;
+    ProseTextRunProperties? linkProps = null;
+    ProseTextRunProperties? quoteProps = null;
+    ProseTextRunProperties? h1Props = null;
+    ProseTextRunProperties? h2Props = null;
+    ProseTextRunProperties? h3Props = null;
+    ProseTextRunProperties? h4Props = null;
 
-    foreach (var span in spans)
+    // Binary search visible span window by source coordinates (spans are strictly ordered by SourceRange).
+    var windowSourceStart = map.VisualToSource(Math.Clamp(windowStart, 0, text.Length), -1);
+    var windowSourceEnd = map.VisualToSource(Math.Clamp(windowEnd, 0, text.Length), 1);
+    var firstSpan = 0;
+    var hiSpan = spans.Count;
+    while (firstSpan < hiSpan)
     {
+      var mid = firstSpan + ((hiSpan - firstSpan) >> 1);
+      if (spans[mid].SourceRange.End <= windowSourceStart)
+      {
+        firstSpan = mid + 1;
+      }
+      else
+      {
+        hiSpan = mid;
+      }
+    }
+
+    for (var i = firstSpan; i < spans.Count; i += 1)
+    {
+      var span = spans[i];
+      if (span.SourceRange.Start > windowSourceEnd)
+      {
+        break;
+      }
       if (span.Kind == FsusMarkdownProjectionSpanKind.HiddenMarker ||
         span.Kind == FsusMarkdownProjectionSpanKind.SourceFallback ||
         span.SemanticKind is null)
@@ -551,53 +669,37 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       var kind = span.SemanticKind;
       if (kind == "strong")
       {
-        runs.Add(new(visualStart, visualEnd - visualStart, new ProseTextRunProperties(
-          new Typeface(FontFamily, FontStyle, FontWeight.Bold, FontStretch),
-          FontSize,
-          Foreground ?? Brushes.Black,
-          null)));
+        strongProps ??= new ProseTextRunProperties(boldTypeface, FontSize, baseForeground, null);
+        runs.Add(new(visualStart, visualEnd - visualStart, strongProps));
       }
       else if (kind == "code")
       {
-        runs.Add(new(visualStart, visualEnd - visualStart, new ProseTextRunProperties(
-          monospace,
-          Math.Max(8, FontSize * 0.9),
-          Foreground ?? Brushes.Black,
-          codeBackgroundBrush)));
+        codeProps ??= new ProseTextRunProperties(monospace, Math.Max(8, FontSize * 0.9), baseForeground, codeBackgroundBrush);
+        runs.Add(new(visualStart, visualEnd - visualStart, codeProps));
       }
       else if (kind == "link")
       {
-        runs.Add(new(visualStart, visualEnd - visualStart, new ProseTextRunProperties(
-          new Typeface(FontFamily, FontStyle, FontWeight, FontStretch),
-          FontSize,
-          linkBrush ?? Foreground ?? Brushes.Black,
-          null)));
+        linkProps ??= new ProseTextRunProperties(baseTypeface, FontSize, linkBrush ?? baseForeground, null);
+        runs.Add(new(visualStart, visualEnd - visualStart, linkProps));
       }
       else if (kind == "heading" &&
         headingLevels.TryGetValue(span.NodeId, out var level))
       {
         // prose.scss ladder: h1 base+16, h2 base+8, h3 base+4, h4-h6 inherit;
         // all heading levels share weight 700 and line-height 1.2.
-        var sizeDelta = level switch
+        var headingRun = level switch
         {
-          1 => 16,
-          2 => 8,
-          3 => 4,
-          _ => 0,
+          1 => h1Props ??= new ProseTextRunProperties(boldTypeface, FontSize + 16, baseForeground, null),
+          2 => h2Props ??= new ProseTextRunProperties(boldTypeface, FontSize + 8, baseForeground, null),
+          3 => h3Props ??= new ProseTextRunProperties(boldTypeface, FontSize + 4, baseForeground, null),
+          _ => h4Props ??= new ProseTextRunProperties(boldTypeface, FontSize, baseForeground, null),
         };
-        runs.Add(new(visualStart, visualEnd - visualStart, new ProseTextRunProperties(
-          new Typeface(FontFamily, FontStyle, FontWeight.Bold, FontStretch),
-          FontSize + sizeDelta,
-          Foreground ?? Brushes.Black,
-          null)));
+        runs.Add(new(visualStart, visualEnd - visualStart, headingRun));
       }
       else if (kind == "quote")
       {
-        runs.Add(new(visualStart, visualEnd - visualStart, new ProseTextRunProperties(
-          new Typeface(FontFamily, FontStyle, FontWeight, FontStretch),
-          FontSize,
-          quietBrush ?? Foreground ?? Brushes.Black,
-          null)));
+        quoteProps ??= new ProseTextRunProperties(baseTypeface, FontSize, quietBrush ?? baseForeground, null);
+        runs.Add(new(visualStart, visualEnd - visualStart, quoteProps));
         decorationsToDraw.Add(new QuoteBorderDecoration(visualStart, visualEnd, quietBrush));
       }
       else if (kind is "list" or "task")
@@ -646,16 +748,16 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     return levels;
   }
 
-  private void UpdateLineIndex(string previous, string current)
+  private bool UpdateLineIndex(string previous, string current)
   {
     if (previous.Length == 0 || lineStarts.Count == 0)
     {
       RebuildLineIndex(current);
-      return;
+      return false;
     }
     if (string.Equals(previous, current, StringComparison.Ordinal))
     {
-      return;
+      return true;
     }
 
     var prefix = previous.AsSpan().CommonPrefixLength(current.AsSpan());
@@ -683,42 +785,146 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       !previous.AsSpan(previousAnchor).SequenceEqual(current.AsSpan(currentAnchor)))
     {
       RebuildLineIndex(current);
-      return;
+      return false;
     }
 
-    var next = new List<int>(lineStarts.Count + 4);
-    for (var index = 0; index <= prefixLine && index < lineStarts.Count; index += 1)
+    // Fast path: single-line edit with no newline added or removed — update lineStarts and lineTops in place!
+    var expectedNextLine = prefixLine + 1;
+    var isSingleLineRange = suffixLine == expectedNextLine ||
+      (suffixLine == lineStarts.Count && prefixLine == lineStarts.Count - 1);
+    if (isSingleLineRange)
     {
-      next.Add(lineStarts[index]);
-    }
-    for (var index = rebuildStart; index < currentAnchor; index += 1)
-    {
-      if (current[index] == '\n' &&
-        index + 1 < currentAnchor &&
-        (next.Count == 0 || next[^1] != index + 1))
+      var middleSpan = current.AsSpan(rebuildStart, currentAnchor - rebuildStart);
+      var nlIdx = middleSpan.IndexOf('\n');
+      var hasEmbeddedLineBreak = nlIdx >= 0 && rebuildStart + nlIdx + 1 < currentAnchor;
+      if (!hasEmbeddedLineBreak)
       {
-        next.Add(index + 1);
+        if (delta != 0)
+        {
+          for (var i = suffixLine; i < lineStarts.Count; i += 1)
+          {
+            lineStarts[i] += delta;
+          }
+        }
+        incrementalIndexUpdateCount += 1;
+        if (!double.IsNaN(lineMetricsWidth) && lineTops.Count == lineStarts.Count + 1)
+        {
+          var newLineHeight = MeasureEstimatedLineHeight(current.AsSpan(), prefixLine, lineMetricsWidth);
+          var oldLineHeight = lineTops[prefixLine + 1] - lineTops[prefixLine];
+          var heightDelta = newLineHeight - oldLineHeight;
+          if (Math.Abs(heightDelta) > 0.001)
+          {
+            for (var i = prefixLine + 1; i < lineTops.Count; i += 1)
+            {
+              lineTops[i] += heightDelta;
+            }
+          }
+          return true;
+        }
+        lineMetricsWidth = double.NaN;
+        return false;
       }
     }
-    for (var index = suffixLine; index < lineStarts.Count; index += 1)
+
+    var middleStarts = new List<int>(4);
+    var lastAdded = lineStarts[prefixLine];
+    var scanPos = rebuildStart;
+    var scanSpan = current.AsSpan();
+    while (scanPos < currentAnchor)
     {
-      var shifted = lineStarts[index] + delta;
-      if (shifted >= 0 &&
-        shifted <= current.Length &&
-        (next.Count == 0 || next[^1] != shifted))
+      var rel = scanSpan.Slice(scanPos, currentAnchor - scanPos).IndexOf('\n');
+      if (rel < 0)
       {
-        next.Add(shifted);
+        break;
+      }
+      var nextStart = scanPos + rel + 1;
+      if (nextStart < currentAnchor && nextStart != lastAdded)
+      {
+        middleStarts.Add(nextStart);
+        lastAdded = nextStart;
+      }
+      scanPos = nextStart;
+    }
+
+    // Deduplicate boundary if first shifted suffix equals lastAdded
+    var effectiveSuffixLine = suffixLine;
+    while (effectiveSuffixLine < lineStarts.Count &&
+      lineStarts[effectiveSuffixLine] + delta == lastAdded)
+    {
+      effectiveSuffixLine += 1;
+    }
+
+    var removeStart = prefixLine + 1;
+    var removeCount = Math.Max(0, effectiveSuffixLine - removeStart);
+    if (delta != 0)
+    {
+      for (var i = effectiveSuffixLine; i < lineStarts.Count; i += 1)
+      {
+        lineStarts[i] += delta;
       }
     }
-    if (next.Count == 0 || next[0] != 0)
+    if (removeCount == middleStarts.Count)
+    {
+      for (var i = 0; i < middleStarts.Count; i += 1)
+      {
+        lineStarts[removeStart + i] = middleStarts[i];
+      }
+    }
+    else
+    {
+      if (removeCount > 0)
+      {
+        lineStarts.RemoveRange(removeStart, removeCount);
+      }
+      if (middleStarts.Count > 0)
+      {
+        lineStarts.InsertRange(removeStart, middleStarts);
+      }
+    }
+    if (lineStarts.Count == 0 || lineStarts[0] != 0)
     {
       RebuildLineIndex(current);
-      return;
+      return false;
     }
-    lineStarts.Clear();
-    lineStarts.AddRange(next);
     lineMetricsWidth = double.NaN;
     incrementalIndexUpdateCount += 1;
+    return false;
+  }
+
+  private double MeasureEstimatedLineHeight(ReadOnlySpan<char> textSpan, int line, double width)
+  {
+    var lineCount = lineStarts.Count;
+    var start = lineStarts[line];
+    var end = line + 1 < lineCount
+      ? Math.Max(start, lineStarts[line + 1] - 1)
+      : textSpan.Length;
+    var length = Math.Max(0, end - start);
+    var latinColumnWidth = Math.Max(1, FontSize * 0.56);
+    var cjkColumnWidth = Math.Max(latinColumnWidth, FontSize);
+    var invWidth = 1d / Math.Max(1, width);
+    double columns;
+    if (length == 0)
+    {
+      columns = 0d;
+    }
+    else
+    {
+      var lineSpan = textSpan.Slice(start, length);
+      if (Ascii.IsValid(lineSpan))
+      {
+        columns = length * latinColumnWidth;
+      }
+      else
+      {
+        columns = 0d;
+        foreach (var rune in lineSpan.EnumerateRunes())
+        {
+          columns += rune.Value >= 0x2E80 ? cjkColumnWidth : latinColumnWidth;
+        }
+      }
+    }
+    var wraps = Math.Max(1, (int)Math.Ceiling(columns * invWidth));
+    return wraps * EstimatedLineHeight;
   }
 
   private void RebuildLineIndex(string source)
@@ -876,7 +1082,7 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     protected readonly int VisualStart = visualStart;
     protected readonly int VisualEnd = visualEnd;
 
-    public abstract void Draw(DrawingContext context, TextLayout layout);
+    public abstract void Draw(DrawingContext context, TextLayout layout, double[] lineTops, int[] lineEnds);
   }
 
   private sealed class QuoteBorderDecoration(
@@ -884,14 +1090,14 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     int visualEnd,
     IBrush? brush) : ProseDecoration(visualStart, visualEnd)
   {
-    public override void Draw(DrawingContext context, TextLayout layout)
+    public override void Draw(DrawingContext context, TextLayout layout, double[] lineTops, int[] lineEnds)
     {
       if (brush is null || layout.TextLines.Count == 0)
       {
         return;
       }
-      var first = LineBounds(layout, VisualStart);
-      var last = LineBounds(layout, Math.Max(VisualStart, VisualEnd - 1));
+      var first = LineBounds(layout, VisualStart, lineTops, lineEnds);
+      var last = LineBounds(layout, Math.Max(VisualStart, VisualEnd - 1), lineTops, lineEnds);
       if (first is null)
       {
         return;
@@ -908,13 +1114,13 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     int visualStart,
     IBrush? brush) : ProseDecoration(visualStart, visualStart)
   {
-    public override void Draw(DrawingContext context, TextLayout layout)
+    public override void Draw(DrawingContext context, TextLayout layout, double[] lineTops, int[] lineEnds)
     {
       if (brush is null)
       {
         return;
       }
-      var line = LineBounds(layout, VisualStart);
+      var line = LineBounds(layout, VisualStart, lineTops, lineEnds);
       if (line is null)
       {
         return;
@@ -930,13 +1136,34 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     }
   }
 
-  private static Rect? LineBounds(TextLayout layout, int visualOffset)
+  private static Rect? LineBounds(TextLayout layout, int visualOffset, double[] lineTops, int[] lineEnds)
   {
-    if (layout.TextLines.Count == 0)
+    var count = layout.TextLines.Count;
+    if (count == 0)
     {
       return null;
     }
     var clamped = Math.Max(0, visualOffset);
+    if (lineTops.Length == count && lineEnds.Length == count)
+    {
+      // O(log L) binary search for first line where lineEnds[i] > clamped.
+      var lo = 0;
+      var hi = count - 1;
+      while (lo < hi)
+      {
+        var mid = lo + ((hi - lo) >> 1);
+        if (lineEnds[mid] <= clamped)
+        {
+          lo = mid + 1;
+        }
+        else
+        {
+          hi = mid;
+        }
+      }
+      var position = layout.HitTestTextPosition(clamped);
+      return new Rect(position.Left, lineTops[lo], Math.Max(position.Width, 1), layout.TextLines[lo].Height);
+    }
     var lineTop = 0d;
     foreach (var line in layout.TextLines)
     {

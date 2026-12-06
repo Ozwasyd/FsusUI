@@ -102,6 +102,13 @@ export const createMarkdownTableEntries = (
   )
 }
 
+const isPureAscii = (text: string): boolean => {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) > 0x7f) return false
+  }
+  return true
+}
+
 export const searchMarkdownStableProjection = (
   projection: MarkdownStableProjection,
   query: string,
@@ -112,22 +119,57 @@ export const searchMarkdownStableProjection = (
   }
   if (!query) return Object.freeze([])
 
-  const normalizedQuery = query.normalize('NFC')
-  return Object.freeze(
-    stable.nodes
-      .filter((node) =>
-        stable.normalizedSource
-          .slice(node.normalizedRange.start, node.normalizedRange.end)
-          .normalize('NFC')
-          .includes(normalizedQuery),
-      )
-      .map((node) =>
+  const source = stable.normalizedSource
+  const nodes = stable.nodes
+  const queryAscii = isPureAscii(query)
+  const normalizedQuery = queryAscii ? query : query.normalize('NFC')
+  const qLen = normalizedQuery.length
+
+  // Fast path: when source is pure ASCII (already in NFC), perform a single
+  // indexOf sweep over source instead of slicing + calling .normalize('NFC') per node!
+  if (queryAscii && isPureAscii(source)) {
+    const firstHit = source.indexOf(normalizedQuery)
+    if (firstHit === -1) return Object.freeze([])
+    const hits: MarkdownSearchHit[] = []
+    let nextHit = firstHit
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i]!
+      const start = node.normalizedRange.start
+      const end = node.normalizedRange.end
+      if (end - start < qLen) continue
+      if (nextHit < start) {
+        nextHit = source.indexOf(normalizedQuery, start)
+        if (nextHit === -1) break
+      }
+      if (nextHit + qLen <= end) {
+        hits.push(
+          Object.freeze({
+            ...entryFromNode(node, node.kind),
+            query: normalizedQuery,
+          }),
+        )
+      }
+    }
+    return Object.freeze(hits)
+  }
+
+  const hits: MarkdownSearchHit[] = []
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!
+    const slice = source.slice(node.normalizedRange.start, node.normalizedRange.end)
+    const matched = isPureAscii(slice)
+      ? slice.includes(normalizedQuery)
+      : slice.normalize('NFC').includes(normalizedQuery)
+    if (matched) {
+      hits.push(
         Object.freeze({
           ...entryFromNode(node, node.kind),
           query: normalizedQuery,
         }),
-      ),
-  )
+      )
+    }
+  }
+  return Object.freeze(hits)
 }
 
 export type MarkdownSearchMutationKind =

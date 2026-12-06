@@ -58,12 +58,22 @@ const remove = (id: number) => {
 const NotificationHost = defineComponent({
   name: 'FsusNotificationHost',
   setup() {
-    return () =>
-      h(
+    return () => {
+      const buckets: Record<FsusNotificationPosition, NotificationRecord[]> = {
+        'top-right': [],
+        'top-left': [],
+        'bottom-right': [],
+        'bottom-left': [],
+      }
+      for (let i = 0; i < items.length; i += 1) {
+        const n = items[i]!
+        buckets[n.position].push(n)
+      }
+      return h(
         'div',
         { class: 'fsus-notification-root' },
         positions.map((pos) => {
-          const group = items.filter((n) => n.position === pos)
+          const group = buckets[pos]
           if (group.length === 0) return null
           return h(
             'div',
@@ -92,6 +102,7 @@ const NotificationHost = defineComponent({
           )
         }),
       )
+    }
   },
 })
 
@@ -136,6 +147,13 @@ export const FsusNotification = Object.assign(show, {
   warning: createTone('warning'),
   danger: createTone('danger'),
   closeAll: () => {
-    for (const n of [...items]) remove(n.id)
+    if (items.length === 0) return
+    const snapshot = items.slice()
+    items.length = 0
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const n = snapshot[i]!
+      if (n.timer) clearTimeout(n.timer)
+      n.onClose?.()
+    }
   },
 })

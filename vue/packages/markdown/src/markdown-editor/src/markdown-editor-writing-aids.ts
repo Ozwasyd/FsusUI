@@ -245,21 +245,43 @@ export const resolveFocusState = (
       for (const a of ex.atomicNodeIds) addExempt(a)
     }
     if (ex.searchMatches) {
-      for (const sm of ex.searchMatches) {
+      const nLen = nodes.length
+      // Binary-search upper bound: first node with rawRange.start > target
+      const upperBoundNodeStart = (target: number) => {
+        let lo = 0
+        let hi = nLen
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1
+          if (nodes[mid]!.rawRange.start <= target) lo = mid + 1
+          else hi = mid
+        }
+        return lo
+      }
+      for (let m = 0; m < ex.searchMatches.length; m += 1) {
+        const sm = ex.searchMatches[m]!
         if (typeof sm === 'string') {
           addExempt(sm)
         } else if (typeof sm === 'number') {
-          const matchNode = nodes.find(
-            (n) => n.rawRange.start <= sm && sm <= n.rawRange.end,
-          )
-          if (matchNode) addExempt(matchNode.id)
+          const idx = upperBoundNodeStart(sm) - 1
+          if (idx >= 0) {
+            const n = nodes[idx]!
+            if (n.rawRange.start <= sm && sm <= n.rawRange.end) {
+              addExempt(n.id)
+            }
+          }
         } else if (Array.isArray(sm)) {
-          for (let i = 0; i < nodes.length; i += 1) {
+          const rStart = sm[0]
+          const rEnd = sm[1]
+          const upper = upperBoundNodeStart(rEnd)
+          for (let i = upper - 1; i >= 0; i -= 1) {
             const n = nodes[i]!
+            if (rStart === rEnd ? n.rawRange.end < rStart : n.rawRange.end <= rStart) {
+              break
+            }
             const hit =
-              sm[0] === sm[1]
-                ? n.rawRange.start <= sm[0] && sm[0] <= n.rawRange.end
-                : n.rawRange.end > sm[0] && n.rawRange.start < sm[1]
+              rStart === rEnd
+                ? n.rawRange.start <= rStart && rStart <= n.rawRange.end
+                : n.rawRange.end > rStart && n.rawRange.start < rEnd
             if (hit) addExempt(n.id)
           }
         }
@@ -481,12 +503,15 @@ export interface MarkdownEditorSourceAnchorLayoutInput {
   readonly source: string
 }
 
-const segmentText = (text: string, granularity: 'grapheme' | 'word') =>
+const writingAidsWordSegmenter =
   typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
-    ? [
-        ...new Intl.Segmenter(undefined, { granularity }).segment(text),
-      ].map(({ segment }) => segment)
-    : Array.from(text)
+    ? new Intl.Segmenter(undefined, { granularity: 'word' })
+    : null
+const writingAidsGraphemeSegmenter =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null
+const WHITESPACE_ONLY_RE = /^\s+$/u
 
 const wrappedSourceLineCount = (
   line: string,
@@ -494,23 +519,37 @@ const wrappedSourceLineCount = (
   measureTextWidth: (text: string) => number,
 ) => {
   if (!line) return 1
+  // Fast path: if the entire line fits on one row, skip word & grapheme segmentation completely!
+  if (measureTextWidth(line) <= inlineSize) return 1
   let lines = 1
   let occupied = 0
-  const append = (text: string) => {
-    const width = measureTextWidth(text)
+  const appendMeasured = (text: string, width: number) => {
     if (occupied > 0 && occupied + width > inlineSize) {
       lines += 1
-      occupied = /^\s+$/u.test(text) ? 0 : width
+      occupied = WHITESPACE_ONLY_RE.test(text) ? 0 : width
       return
     }
     occupied += width
   }
-  for (const word of segmentText(line, 'word')) {
-    if (measureTextWidth(word) <= inlineSize) {
-      append(word)
-      continue
+  const words = writingAidsWordSegmenter
+    ? writingAidsWordSegmenter.segment(line)
+    : null
+  if (words) {
+    for (const part of words) {
+      const word = part.segment
+      const wordWidth = measureTextWidth(word)
+      if (wordWidth <= inlineSize) {
+        appendMeasured(word, wordWidth)
+        continue
+      }
+      for (const g of writingAidsGraphemeSegmenter!.segment(word)) {
+        appendMeasured(g.segment, measureTextWidth(g.segment))
+      }
     }
-    for (const grapheme of segmentText(word, 'grapheme')) append(grapheme)
+  } else {
+    for (const ch of line) {
+      appendMeasured(ch, measureTextWidth(ch))
+    }
   }
   return lines
 }
@@ -519,19 +558,23 @@ export const calculateMarkdownSourceAnchorY = (
   input: MarkdownEditorSourceAnchorLayoutInput,
 ) => {
   const inlineSize = Math.max(1, input.inlineSize)
-  const sourceBeforeCaret = input.source.slice(
-    0,
-    Math.max(0, Math.min(input.caretSourceOffset, input.source.length)),
-  )
-  const logicalLines = sourceBeforeCaret.split('\n')
-  const visualLine = logicalLines.reduce((count, line, index) => {
+  const caretEnd = Math.max(0, Math.min(input.caretSourceOffset, input.source.length))
+  let visualLine = 0
+  let lineStart = 0
+  while (lineStart <= caretEnd) {
+    const nl = input.source.indexOf('\n', lineStart)
+    const isLast = nl === -1 || nl >= caretEnd
+    const lineEnd = isLast ? caretEnd : nl
+    const line = input.source.slice(lineStart, lineEnd)
     const wrapped = wrappedSourceLineCount(
       line,
       inlineSize,
       input.measureTextWidth,
     )
-    return count + (index === logicalLines.length - 1 ? wrapped - 1 : wrapped)
-  }, 0)
+    visualLine += isLast ? wrapped - 1 : wrapped
+    if (isLast) break
+    lineStart = nl + 1
+  }
   return (input.paddingBlockStart ?? 0) + visualLine * input.lineHeight
 }
 
@@ -546,8 +589,13 @@ export interface MarkdownEditorTypewriterScrollResult {
 export const calculateTypewriterScrollTarget = (
   input: MarkdownEditorTypewriterScrollInput,
 ): MarkdownEditorTypewriterScrollResult => {
-  const textBefore = input.source.slice(0, input.caretSourceOffset)
-  const caretLine = (textBefore.match(/\n/g) || []).length
+  const limit = Math.max(0, Math.min(input.caretSourceOffset, input.source.length))
+  let caretLine = 0
+  let pos = input.source.indexOf('\n')
+  while (pos !== -1 && pos < limit) {
+    caretLine += 1
+    pos = input.source.indexOf('\n', pos + 1)
+  }
   const caretY = input.sourceAnchorY ?? caretLine * input.lineHeight
 
   const effectiveViewportHeight =

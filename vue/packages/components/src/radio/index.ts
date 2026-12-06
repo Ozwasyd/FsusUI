@@ -14,14 +14,14 @@ import { FSUS_FORM_ITEM_KEY } from '../form/context'
 export type FsusRadioValue = string | number | boolean
 
 interface RadioGroupContext {
-  name: string
-  modelValue: FsusRadioValue | undefined
-  disabled: boolean
-  size: FsusSize
+  name: ComputedRef<string>
+  modelValue: ComputedRef<FsusRadioValue | undefined>
+  disabled: ComputedRef<boolean>
+  size: ComputedRef<FsusSize>
   select: (val: FsusRadioValue) => void
 }
 
-const RADIO_GROUP_KEY: InjectionKey<ComputedRef<RadioGroupContext>> = Symbol('fsus-radio-group')
+const RADIO_GROUP_KEY: InjectionKey<RadioGroupContext> = Symbol('fsus-radio-group')
 
 export const FsusRadioGroup = defineComponent({
   name: 'FsusRadioGroup',
@@ -46,16 +46,13 @@ export const FsusRadioGroup = defineComponent({
       formItem?.value.notifyTrigger('change')
     }
 
-    provide(
-      RADIO_GROUP_KEY,
-      computed(() => ({
-        name: props.name ?? fallbackName,
-        modelValue: props.modelValue,
-        disabled: props.disabled || Boolean(formItem?.value.disabled),
-        size: resolvedSize.value,
-        select,
-      })),
-    )
+    provide(RADIO_GROUP_KEY, {
+      name: computed(() => props.name ?? fallbackName),
+      modelValue: computed(() => props.modelValue),
+      disabled: computed(() => props.disabled || Boolean(formItem?.value.disabled)),
+      size: resolvedSize,
+      select,
+    })
 
     return () =>
       h('div', { class: 'fsus-radio-group', role: 'radiogroup', 'data-size': resolvedSize.value }, slots.default?.())
@@ -77,19 +74,19 @@ export const FsusRadio = defineComponent({
     const formItem = inject(FSUS_FORM_ITEM_KEY, undefined)
     const resolvedSize = useFsusSize(
       computed(() => props.size),
-      computed(() => group?.value.size ?? formItem?.value.size),
+      computed(() => group?.size.value ?? formItem?.value.size),
     )
     const isChecked = computed(() =>
-      group ? group.value.modelValue === props.value : props.modelValue === props.value,
+      group ? group.modelValue.value === props.value : props.modelValue === props.value,
     )
     const isDisabled = computed(
-      () => props.disabled || Boolean(group?.value.disabled) || Boolean(formItem?.value.disabled),
+      () => props.disabled || Boolean(group?.disabled.value) || Boolean(formItem?.value.disabled),
     )
 
     const onChange = () => {
       if (isDisabled.value) return
       if (group) {
-        group.value.select(props.value)
+        group.select(props.value)
         return
       }
       emit('update:modelValue', props.value)
@@ -110,7 +107,7 @@ export const FsusRadio = defineComponent({
           h('input', {
             type: 'radio',
             class: 'fsus-radio__native',
-            name: group?.value.name,
+            name: group?.name.value,
             checked: isChecked.value,
             disabled: isDisabled.value,
             onChange,
@@ -135,11 +132,11 @@ export const FsusRadioButton = defineComponent({
     const formItem = inject(FSUS_FORM_ITEM_KEY, undefined)
     const resolvedSize = useFsusSize(
       computed(() => props.size),
-      computed(() => group?.value.size ?? formItem?.value.size),
+      computed(() => group?.size.value ?? formItem?.value.size),
     )
-    const isChecked = computed(() => group?.value.modelValue === props.value)
+    const isChecked = computed(() => group?.modelValue.value === props.value)
     const isDisabled = computed(
-      () => props.disabled || Boolean(group?.value.disabled) || Boolean(formItem?.value.disabled),
+      () => props.disabled || Boolean(group?.disabled.value) || Boolean(formItem?.value.disabled),
     )
     return () =>
       h(
@@ -153,7 +150,7 @@ export const FsusRadioButton = defineComponent({
           'data-disabled': isDisabled.value ? '' : undefined,
           'data-size': resolvedSize.value,
           disabled: isDisabled.value,
-          onClick: () => !isDisabled.value && group?.value.select(props.value),
+          onClick: () => !isDisabled.value && group?.select(props.value),
         },
         slots.default ? slots.default() : (props.label ?? String(props.value)),
       )

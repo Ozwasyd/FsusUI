@@ -60,14 +60,22 @@ public class FsusInput : TextBox
   private bool isSyncingInnerContent;
   private bool suppressTextValueChanged;
   private string? lastCommittedText;
+  private Button? cachedClearButton;
+  private object? lastSuffixContent;
+  private bool lastHasClearButton;
 
   public FsusInput()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-input");
     ClearCommand = new RelayCommand(_ => ClearText(), _ => CanClearText());
+    AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
+    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Edit);
     SyncClasses();
-    SyncInnerContent();
-    SyncAutomation();
+    if (this is not FsusInputNumber)
+    {
+      SyncInnerContent();
+      SyncAutomation();
+    }
   }
 
   public event EventHandler<FsusInputValueChangedEventArgs>? ValueChanged;
@@ -188,7 +196,7 @@ public class FsusInput : TextBox
       change.Property == SuffixContentProperty ||
       change.Property == IsReadOnlyProperty ||
       change.Property == IsEnabledProperty ||
-      change.Property == TextProperty))
+      (change.Property == TextProperty && IsClearable)))
     {
       SyncInnerContent();
     }
@@ -206,8 +214,6 @@ public class FsusInput : TextBox
       {
         EmitValueChanged(lastCommittedText, Text);
       }
-
-      SyncClasses();
     }
   }
 
@@ -227,8 +233,50 @@ public class FsusInput : TextBox
   protected virtual void SyncInnerContent()
   {
     isSyncingInnerContent = true;
-    InnerLeftContent = PrefixContent;
-    InnerRightContent = BuildRightContent(IsClearable ? BuildClearButton() : null);
+    var prefix = PrefixContent;
+    if (!ReferenceEquals(InnerLeftContent, prefix))
+    {
+      InnerLeftContent = prefix;
+    }
+    var clearable = IsClearable;
+    var suffix = SuffixContent;
+    if (clearable && cachedClearButton is not null && lastHasClearButton && ReferenceEquals(lastSuffixContent, suffix))
+    {
+      var canClear = CanClearText();
+      if (cachedClearButton.IsEnabled != canClear)
+      {
+        cachedClearButton.IsEnabled = canClear;
+      }
+      isSyncingInnerContent = false;
+      return;
+    }
+    if (!clearable && !lastHasClearButton && ReferenceEquals(lastSuffixContent, suffix) && InnerRightContent is not null == (suffix is not null))
+    {
+      isSyncingInnerContent = false;
+      return;
+    }
+    lastHasClearButton = clearable;
+    lastSuffixContent = suffix;
+    if (clearable)
+    {
+      if (cachedClearButton is null)
+      {
+        cachedClearButton = BuildClearButton();
+      }
+      else
+      {
+        if (cachedClearButton.Parent is Panel oldPanel)
+        {
+          oldPanel.Children.Remove(cachedClearButton);
+        }
+        cachedClearButton.IsEnabled = CanClearText();
+      }
+      InnerRightContent = BuildRightContent(cachedClearButton);
+    }
+    else
+    {
+      InnerRightContent = BuildRightContent();
+    }
     isSyncingInnerContent = false;
   }
 
@@ -239,11 +287,9 @@ public class FsusInput : TextBox
       AutomationProperties.SetName(this, AccessibleName!);
     }
 
-    AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Edit);
     AutomationProperties.SetItemStatus(
       this,
-      $"invalid={IsInvalid.ToString(CultureInfo.InvariantCulture).ToLowerInvariant()}");
+      IsInvalid ? "invalid=true" : "invalid=false");
   }
 
   protected virtual void EmitValueChanged(string? oldValue, string? newValue)
@@ -280,19 +326,26 @@ public class FsusInput : TextBox
 
   protected object? BuildRightContent(params object?[] controls)
   {
-    var items = controls
-      .Prepend(SuffixContent)
-      .Where(item => item is not null)
-      .ToArray();
+    var suffix = SuffixContent;
+    var nonNullCount = suffix is not null ? 1 : 0;
+    object? singleItem = suffix;
+    for (var i = 0; i < controls.Length; i += 1)
+    {
+      if (controls[i] is not null)
+      {
+        nonNullCount += 1;
+        singleItem ??= controls[i];
+      }
+    }
 
-    if (items.Length == 0)
+    if (nonNullCount == 0)
     {
       return null;
     }
 
-    if (items.Length == 1)
+    if (nonNullCount == 1)
     {
-      return items[0];
+      return singleItem;
     }
 
     var panel = new StackPanel
@@ -302,23 +355,39 @@ public class FsusInput : TextBox
     };
     panel.Classes.Add("fsus-input-affordances");
 
-    foreach (var item in items)
+    if (suffix is not null)
     {
-      if (item is Control control)
+      AddRightItem(panel, suffix);
+    }
+    for (var i = 0; i < controls.Length; i += 1)
+    {
+      if (controls[i] is { } item)
       {
-        panel.Children.Add(control);
-      }
-      else
-      {
-        panel.Children.Add(new TextBlock
-        {
-          Text = Convert.ToString(item, CultureInfo.InvariantCulture) ?? string.Empty,
-          VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
-        });
+        AddRightItem(panel, item);
       }
     }
 
     return panel;
+  }
+
+  private static void AddRightItem(StackPanel panel, object item)
+  {
+    if (item is Control control)
+    {
+      if (control.Parent is Panel oldParent && !ReferenceEquals(oldParent, panel))
+      {
+        oldParent.Children.Remove(control);
+      }
+      panel.Children.Add(control);
+    }
+    else
+    {
+      panel.Children.Add(new TextBlock
+      {
+        Text = Convert.ToString(item, CultureInfo.InvariantCulture) ?? string.Empty,
+        VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
+      });
+    }
   }
 
   private sealed class RelayCommand(
@@ -360,11 +429,16 @@ public class FsusInputNumber : FsusInput
 
   private bool syncTextFromNumber;
   private decimal? lastValue;
+  private Button? cachedIncreaseButton;
+  private Button? cachedDecreaseButton;
+  private object? lastSpinSuffix;
+  private bool spinControlsMounted;
 
   public FsusInputNumber()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-input-number");
     SyncNumberClasses();
+    SyncInnerContent();
     SyncNumberAutomation();
   }
 
@@ -436,8 +510,7 @@ public class FsusInputNumber : FsusInput
     if (
       change.Property == ShowSpinControlsProperty ||
       change.Property == IsEnabledProperty ||
-      change.Property == IsReadOnlyProperty ||
-      change.Property == TextProperty)
+      change.Property == IsReadOnlyProperty)
     {
       SyncNumberClasses();
       SyncInnerContent();
@@ -523,12 +596,35 @@ public class FsusInputNumber : FsusInput
   {
     if (!ShowSpinControls)
     {
+      spinControlsMounted = false;
       base.SyncInnerContent();
       return;
     }
 
-    InnerLeftContent = PrefixContent;
-    InnerRightContent = BuildRightContent(BuildSpinButton("+", Increment), BuildSpinButton("-", Decrement));
+    var prefix = PrefixContent;
+    if (!ReferenceEquals(InnerLeftContent, prefix))
+    {
+      InnerLeftContent = prefix;
+    }
+    var canSpin = IsEnabled && !IsReadOnly;
+    var suffix = SuffixContent;
+    if (spinControlsMounted &&
+      cachedIncreaseButton is not null &&
+      cachedDecreaseButton is not null &&
+      ReferenceEquals(lastSpinSuffix, suffix))
+    {
+      if (cachedIncreaseButton.IsEnabled != canSpin) cachedIncreaseButton.IsEnabled = canSpin;
+      if (cachedDecreaseButton.IsEnabled != canSpin) cachedDecreaseButton.IsEnabled = canSpin;
+      return;
+    }
+
+    cachedIncreaseButton ??= BuildSpinButton("+", Increment);
+    cachedDecreaseButton ??= BuildSpinButton("-", Decrement);
+    cachedIncreaseButton.IsEnabled = canSpin;
+    cachedDecreaseButton.IsEnabled = canSpin;
+    lastSpinSuffix = suffix;
+    spinControlsMounted = true;
+    InnerRightContent = BuildRightContent(cachedIncreaseButton, cachedDecreaseButton);
   }
 
   private Button BuildSpinButton(string label, Action action)
