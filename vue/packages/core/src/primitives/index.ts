@@ -45,30 +45,37 @@ export const useFloating = (
   })
 
   let cleanupAutoUpdate: (() => void) | undefined
+  let updateRunId = 0
 
   const update = async () => {
     const refNode = referenceEl.value
     const floatNode = floatingEl.value
     if (!refNode || !floatNode) return
+    const runId = ++updateRunId
 
+    const pad = options.padding ?? 8
     const middleware: Middleware[] = [
       offset(unref(options.offsetPx) ?? 8),
-      flip({ padding: options.padding ?? 8 }),
-      shift({ padding: options.padding ?? 8 }),
+      flip({ padding: pad }),
+      shift({ padding: pad }),
     ]
 
     if (unref(options.matchWidth)) {
       middleware.push(
         size({
           apply({ rects, elements }) {
-            elements.floating.style.minWidth = `${rects.reference.width}px`
+            const nextMinWidth = `${rects.reference.width}px`
+            if (elements.floating.style.minWidth !== nextMinWidth) {
+              elements.floating.style.minWidth = nextMinWidth
+            }
           },
         }),
       )
     }
 
-    if (options.arrowEl?.value) {
-      middleware.push(floatingArrow({ element: options.arrowEl.value, padding: 6 }))
+    const arrowNode = options.arrowEl?.value
+    if (arrowNode) {
+      middleware.push(floatingArrow({ element: arrowNode, padding: 6 }))
     }
 
     const pos = await computePosition(refNode, floatNode, {
@@ -77,16 +84,30 @@ export const useFloating = (
       middleware,
     })
 
-    x.value = pos.x
-    y.value = pos.y
-    placement.value = pos.placement
-    strategy.value = pos.strategy
-    arrowX.value = pos.middlewareData.arrow?.x
-    arrowY.value = pos.middlewareData.arrow?.y
-    floatingStyle.value = {
-      position: pos.strategy,
-      left: `${Math.round(pos.x)}px`,
-      top: `${Math.round(pos.y)}px`,
+    if (runId !== updateRunId) return
+
+    if (x.value !== pos.x) x.value = pos.x
+    if (y.value !== pos.y) y.value = pos.y
+    if (placement.value !== pos.placement) placement.value = pos.placement
+    if (strategy.value !== pos.strategy) strategy.value = pos.strategy
+    const nextArrowX = pos.middlewareData.arrow?.x
+    const nextArrowY = pos.middlewareData.arrow?.y
+    if (arrowX.value !== nextArrowX) arrowX.value = nextArrowX
+    if (arrowY.value !== nextArrowY) arrowY.value = nextArrowY
+
+    const nextLeft = `${Math.round(pos.x)}px`
+    const nextTop = `${Math.round(pos.y)}px`
+    const prevStyle = floatingStyle.value
+    if (
+      prevStyle.position !== pos.strategy ||
+      prevStyle.left !== nextLeft ||
+      prevStyle.top !== nextTop
+    ) {
+      floatingStyle.value = {
+        position: pos.strategy,
+        left: nextLeft,
+        top: nextTop,
+      }
     }
   }
 
@@ -129,23 +150,69 @@ export const useFloating = (
   }
 }
 
+interface ClickOutsideSubscriber {
+  readonly check: (event: PointerEvent, path: EventTarget[]) => void
+}
+
+const clickOutsideSubscribers = new Set<ClickOutsideSubscriber>()
+let clickOutsideListenerAttached = false
+
+const dispatchClickOutside = (event: PointerEvent) => {
+  if (clickOutsideSubscribers.size === 0) return
+  const path = event.composedPath()
+  // Snapshot array only if mutated re-entrantly; Set iteration in JS handles deletes safely
+  for (const subscriber of clickOutsideSubscribers) {
+    subscriber.check(event, path)
+  }
+}
+
+const syncClickOutsideListener = () => {
+  if (!isClient) return
+  if (clickOutsideSubscribers.size > 0 && !clickOutsideListenerAttached) {
+    document.addEventListener('pointerdown', dispatchClickOutside, true)
+    clickOutsideListenerAttached = true
+  } else if (clickOutsideSubscribers.size === 0 && clickOutsideListenerAttached) {
+    document.removeEventListener('pointerdown', dispatchClickOutside, true)
+    clickOutsideListenerAttached = false
+  }
+}
+
 export const useClickOutside = (
   targets: MaybeRef<Array<HTMLElement | null | undefined>>,
   handler: (event: PointerEvent) => void,
   enabled: MaybeRef<boolean> = true,
 ) => {
   if (!isClient) return
-  const listener = (event: PointerEvent) => {
-    if (!unref(enabled)) return
-    const path = event.composedPath()
-    const nodes = unref(targets)
-    for (const node of nodes) {
-      if (node && (node === event.target || path.includes(node))) return
-    }
-    handler(event)
+  const subscriber: ClickOutsideSubscriber = {
+    check(event, path) {
+      if (!unref(enabled)) return
+      const nodes = unref(targets)
+      for (let i = 0; i < nodes.length; i += 1) {
+        const node = nodes[i]
+        if (node && (node === event.target || path.includes(node))) return
+      }
+      handler(event)
+    },
   }
-  onMounted(() => document.addEventListener('pointerdown', listener, true))
-  onBeforeUnmount(() => document.removeEventListener('pointerdown', listener, true))
+  let mounted = false
+  const sync = () => {
+    if (mounted && unref(enabled)) {
+      clickOutsideSubscribers.add(subscriber)
+    } else {
+      clickOutsideSubscribers.delete(subscriber)
+    }
+    syncClickOutsideListener()
+  }
+  onMounted(() => {
+    mounted = true
+    sync()
+  })
+  watch(() => Boolean(unref(enabled)), sync)
+  onBeforeUnmount(() => {
+    mounted = false
+    clickOutsideSubscribers.delete(subscriber)
+    syncClickOutsideListener()
+  })
 }
 
 interface EscapeStackEntry {
@@ -252,6 +319,23 @@ interface FocusTrapEntry {
 }
 
 const focusTrapStack: FocusTrapEntry[] = []
+let focusTrapListenerAttached = false
+
+const dispatchTopFocusTrap = (event: KeyboardEvent) => {
+  if (event.key !== FSUS_KEY.TAB || focusTrapStack.length === 0) return
+  focusTrapStack[focusTrapStack.length - 1]?.onKeydown(event)
+}
+
+const syncFocusTrapListener = () => {
+  if (!isClient) return
+  if (focusTrapStack.length > 0 && !focusTrapListenerAttached) {
+    document.addEventListener('keydown', dispatchTopFocusTrap)
+    focusTrapListenerAttached = true
+  } else if (focusTrapStack.length === 0 && focusTrapListenerAttached) {
+    document.removeEventListener('keydown', dispatchTopFocusTrap)
+    focusTrapListenerAttached = false
+  }
+}
 
 export const useFocusTrap = (
   container: Ref<HTMLElement | null | undefined>,
@@ -260,7 +344,6 @@ export const useFocusTrap = (
   let previousFocused: HTMLElement | null = null
 
   const onKeydown = (event: KeyboardEvent) => {
-    if (focusTrapStack[focusTrapStack.length - 1] !== entry) return
     if (!unref(active) || event.key !== FSUS_KEY.TAB || !container.value) return
     const focusables = getFocusableElements(container.value)
     if (focusables.length === 0) {
@@ -283,7 +366,10 @@ export const useFocusTrap = (
 
   const removeFromStack = () => {
     const idx = focusTrapStack.indexOf(entry)
-    if (idx !== -1) focusTrapStack.splice(idx, 1)
+    if (idx !== -1) {
+      focusTrapStack.splice(idx, 1)
+      syncFocusTrapListener()
+    }
   }
 
   watch(
@@ -292,9 +378,10 @@ export const useFocusTrap = (
       if (!isClient) return
       if (isActive) {
         previousFocused = document.activeElement as HTMLElement | null
-        removeFromStack()
+        const idx = focusTrapStack.indexOf(entry)
+        if (idx !== -1) focusTrapStack.splice(idx, 1)
         focusTrapStack.push(entry)
-        document.addEventListener('keydown', onKeydown)
+        syncFocusTrapListener()
         queueMicrotask(() => {
           if (focusTrapStack[focusTrapStack.length - 1] !== entry) return
           const el = container.value
@@ -304,7 +391,6 @@ export const useFocusTrap = (
         })
       } else {
         removeFromStack()
-        document.removeEventListener('keydown', onKeydown)
         if (previousFocused?.isConnected) {
           previousFocused.focus?.({ preventScroll: true })
         }
@@ -317,7 +403,6 @@ export const useFocusTrap = (
   onBeforeUnmount(() => {
     if (!isClient) return
     removeFromStack()
-    document.removeEventListener('keydown', onKeydown)
   })
 }
 
@@ -350,24 +435,63 @@ export const useDelayedToggle = (options: {
   return { onOpen, onClose, clear }
 }
 
+let sharedResizeObserver: ResizeObserver | null = null
+const resizeCallbacks = new WeakMap<Element, Set<(entry: ResizeObserverEntry) => void>>()
+let observedResizeElements = 0
+
+const getSharedResizeObserver = (): ResizeObserver | null => {
+  if (typeof ResizeObserver === 'undefined') return null
+  if (!sharedResizeObserver) {
+    sharedResizeObserver = new ResizeObserver((entries) => {
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!
+        const set = resizeCallbacks.get(entry.target)
+        if (!set) continue
+        for (const cb of set) cb(entry)
+      }
+    })
+  }
+  return sharedResizeObserver
+}
+
 export const useResizeObserver = (
   target: Ref<HTMLElement | null | undefined>,
   callback: (entry: ResizeObserverEntry) => void,
 ) => {
-  let observer: ResizeObserver | undefined
+  let observedEl: HTMLElement | null = null
   const stop = () => {
-    observer?.disconnect()
-    observer = undefined
+    if (!observedEl) return
+    const set = resizeCallbacks.get(observedEl)
+    if (set) {
+      set.delete(callback)
+      if (set.size === 0) {
+        resizeCallbacks.delete(observedEl)
+        sharedResizeObserver?.unobserve(observedEl)
+        observedResizeElements = Math.max(0, observedResizeElements - 1)
+        if (observedResizeElements === 0 && sharedResizeObserver) {
+          sharedResizeObserver.disconnect()
+          sharedResizeObserver = null
+        }
+      }
+    }
+    observedEl = null
   }
   watch(
     target,
     (el) => {
       stop()
-      if (!el || typeof ResizeObserver === 'undefined') return
-      observer = new ResizeObserver((entries) => {
-        if (entries[0]) callback(entries[0])
-      })
-      observer.observe(el)
+      if (!el) return
+      const observer = getSharedResizeObserver()
+      if (!observer) return
+      let set = resizeCallbacks.get(el)
+      if (!set) {
+        set = new Set()
+        resizeCallbacks.set(el, set)
+        observer.observe(el)
+        observedResizeElements += 1
+      }
+      set.add(callback)
+      observedEl = el
     },
     { immediate: true },
   )
@@ -381,62 +505,90 @@ export const useRovingFocus = (
   orientation: MaybeRef<'horizontal' | 'vertical' | 'both'> = 'vertical',
 ) => {
   const onKeydown = (event: KeyboardEvent) => {
+    const key = event.key
+    const dir = unref(orientation)
+    const isNext =
+      dir === 'horizontal'
+        ? key === FSUS_KEY.ARROW_RIGHT
+        : dir === 'vertical'
+          ? key === FSUS_KEY.ARROW_DOWN
+          : key === FSUS_KEY.ARROW_DOWN || key === FSUS_KEY.ARROW_RIGHT
+    const isPrev =
+      !isNext &&
+      (dir === 'horizontal'
+        ? key === FSUS_KEY.ARROW_LEFT
+        : dir === 'vertical'
+          ? key === FSUS_KEY.ARROW_UP
+          : key === FSUS_KEY.ARROW_UP || key === FSUS_KEY.ARROW_LEFT)
+    const isHome = !isNext && !isPrev && key === FSUS_KEY.HOME
+    const isEnd = !isNext && !isPrev && !isHome && key === FSUS_KEY.END
+    // Shortest path: bail out before touching DOM querySelectorAll on unrelated keys!
+    if (!isNext && !isPrev && !isHome && !isEnd) return
+
     const el = container.value
     if (!el) return
-    const items = Array.from(el.querySelectorAll<HTMLElement>(selector)).filter(
-      (item) => !item.hasAttribute('disabled') && item.getAttribute('aria-disabled') !== 'true',
-    )
+    const rawItems = el.querySelectorAll<HTMLElement>(selector)
+    const items: HTMLElement[] = []
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const item = rawItems[i]!
+      if (!item.hasAttribute('disabled') && item.getAttribute('aria-disabled') !== 'true') {
+        items.push(item)
+      }
+    }
     if (items.length === 0) return
-    const idx = items.indexOf(document.activeElement as HTMLElement)
-    const dir = unref(orientation)
-    const nextKeys =
-      dir === 'horizontal'
-        ? [FSUS_KEY.ARROW_RIGHT]
-        : dir === 'vertical'
-          ? [FSUS_KEY.ARROW_DOWN]
-          : [FSUS_KEY.ARROW_DOWN, FSUS_KEY.ARROW_RIGHT]
-    const prevKeys =
-      dir === 'horizontal'
-        ? [FSUS_KEY.ARROW_LEFT]
-        : dir === 'vertical'
-          ? [FSUS_KEY.ARROW_UP]
-          : [FSUS_KEY.ARROW_UP, FSUS_KEY.ARROW_LEFT]
 
-    let nextIdx = -1
-    if (nextKeys.includes(event.key as any)) {
-      nextIdx = idx < 0 ? 0 : (idx + 1) % items.length
-    } else if (prevKeys.includes(event.key as any)) {
-      nextIdx = idx <= 0 ? items.length - 1 : idx - 1
-    } else if (event.key === FSUS_KEY.HOME) {
+    let nextIdx: number
+    if (isHome) {
       nextIdx = 0
-    } else if (event.key === FSUS_KEY.END) {
+    } else if (isEnd) {
       nextIdx = items.length - 1
+    } else {
+      const idx = items.indexOf(document.activeElement as HTMLElement)
+      nextIdx = isNext
+        ? idx < 0
+          ? 0
+          : (idx + 1) % items.length
+        : idx <= 0
+          ? items.length - 1
+          : idx - 1
     }
-    if (nextIdx >= 0) {
-      event.preventDefault()
-      items[nextIdx]!.focus()
-    }
+    event.preventDefault()
+    items[nextIdx]!.focus()
   }
   return { onKeydown }
 }
 
-const clickOutsideHandlers = new WeakMap<HTMLElement, (e: PointerEvent) => void>()
+const directiveClickOutsideSubscribers = new WeakMap<
+  HTMLElement,
+  { subscriber: ClickOutsideSubscriber; handler: (e: PointerEvent) => void }
+>()
 
 export const vClickOutside: Directive<HTMLElement, (e: PointerEvent) => void> = {
   mounted(el, binding) {
-    const handler = (event: PointerEvent) => {
-      if (!event.composedPath().includes(el)) {
-        binding.value?.(event)
-      }
+    const entry = {
+      handler: binding.value,
+      subscriber: {
+        check(event: PointerEvent, path: EventTarget[]) {
+          if (el !== event.target && !path.includes(el)) {
+            entry.handler?.(event)
+          }
+        },
+      },
     }
-    clickOutsideHandlers.set(el, handler)
-    document.addEventListener('pointerdown', handler, true)
+    directiveClickOutsideSubscribers.set(el, entry)
+    clickOutsideSubscribers.add(entry.subscriber)
+    syncClickOutsideListener()
+  },
+  updated(el, binding) {
+    const entry = directiveClickOutsideSubscribers.get(el)
+    if (entry) entry.handler = binding.value
   },
   unmounted(el) {
-    const handler = clickOutsideHandlers.get(el)
-    if (handler) {
-      document.removeEventListener('pointerdown', handler, true)
-      clickOutsideHandlers.delete(el)
+    const entry = directiveClickOutsideSubscribers.get(el)
+    if (entry) {
+      clickOutsideSubscribers.delete(entry.subscriber)
+      directiveClickOutsideSubscribers.delete(el)
+      syncClickOutsideListener()
     }
   },
 }

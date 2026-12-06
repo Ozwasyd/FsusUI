@@ -3,10 +3,6 @@
  *
  * TypeScript 公共 API — 将 WASM 模块封装为 Promise-based 单例。
  * 组件仅需 import 对应函数，剩余部分 Tree-Shake 掉。
- *
- * 用法示例：
- *   import { sortNumbers, filterIndices } from '@fsusui/wasm'
- *   const sorted = await sortNumbers([3,1,2], true)
  */
 import type { FsusErrorDetail, FsusResult } from '@fsusui/core'
 import { resolveEpWasmAsset } from './runtime/assets'
@@ -92,8 +88,10 @@ export type WasmReadiness = 'idle' | 'loading' | 'ready' | 'error'
 export * from './markdown'
 export * from './markdown-runtime'
 
-// ── 单例 Promise，只加载一次 ────────────────────────────────
+// ── 单例缓存，只验证/加载一次 ────────────────────────────────
 let _module: EpWasmModule | null = null
+let _internalModule: LoadedEpWasmModule | null = null
+let _scratchSession: WasmDataSession | null = null
 let _modulePromise: Promise<EpWasmModule> | null = null
 let _moduleError: unknown = null
 let _readiness: WasmReadiness = 'idle'
@@ -140,52 +138,7 @@ const wasmTryAsync = async <T>(
   }
 }
 
-/**
- * 惰性加载并返回已初始化的 WASM 模块实例。
- * 所有操作函数内部均调用此函数，确保幂等。
- */
-async function getModule(): Promise<EpWasmModule> {
-  if (!_modulePromise) {
-    _readiness = 'loading'
-    _moduleError = null
-    _modulePromise = (async () => {
-      const asset = resolveEpWasmAsset()
-      const module = await loadEmscriptenModule<EpWasmModule>(
-        asset.moduleUrl,
-        'createEpWasm',
-        asset.wasmUrl,
-      )
-      if (!module) {
-        throw createWasmError('@fsusui/wasm factory missing.')
-      }
-      _module = module
-      _readiness = 'ready'
-      return _module
-    })().catch((error) => {
-      _module = null
-      _moduleError = error
-      _readiness = 'error'
-      throw createWasmError('@fsusui/wasm failed to initialize.', error)
-    })
-  }
-  return _modulePromise
-}
-
-function getRequiredModule(): EpWasmModule {
-  if (_module) {
-    return _module
-  }
-
-  if (_readiness === 'error') {
-    throw createWasmError('@fsusui/wasm is unavailable.', _moduleError)
-  }
-
-  throw new Error(
-    '@fsusui/wasm is not ready. Call ensureWasmReady() before using sync APIs.',
-  )
-}
-
-function getInternalModule(module: EpWasmModule): LoadedEpWasmModule {
+function validateInternalModule(module: EpWasmModule): LoadedEpWasmModule {
   if (
     typeof module._malloc !== 'function' ||
     typeof module._free !== 'function' ||
@@ -208,17 +161,75 @@ function getInternalModule(module: EpWasmModule): LoadedEpWasmModule {
   return module as LoadedEpWasmModule
 }
 
-function withHeapAllocation<T>(
-  module: LoadedEpWasmModule,
-  size: number,
-  callback: (ptr: number) => T,
-): T {
-  const ptr = module._malloc(size)
-  try {
-    return callback(ptr)
-  } finally {
-    module._free(ptr)
+/**
+ * 惰性加载并返回已初始化的 WASM 模块实例。
+ * 所有操作函数内部均调用此函数，确保幂等。
+ */
+async function getModule(): Promise<EpWasmModule> {
+  if (_module !== null) {
+    return _module
   }
+  if (!_modulePromise) {
+    _readiness = 'loading'
+    _moduleError = null
+    _modulePromise = (async () => {
+      const asset = resolveEpWasmAsset()
+      const module = await loadEmscriptenModule<EpWasmModule>(
+        asset.moduleUrl,
+        'createEpWasm',
+        asset.wasmUrl,
+      )
+      if (!module) {
+        throw createWasmError('@fsusui/wasm factory missing.')
+      }
+      _module = module
+      _internalModule = null
+      _scratchSession = null
+      _readiness = 'ready'
+      return _module
+    })().catch((error) => {
+      _module = null
+      _internalModule = null
+      _scratchSession = null
+      _moduleError = error
+      _readiness = 'error'
+      throw createWasmError('@fsusui/wasm failed to initialize.', error)
+    })
+  }
+  return _modulePromise
+}
+
+function getRequiredModule(): EpWasmModule {
+  if (_module !== null) {
+    return _module
+  }
+
+  if (_readiness === 'error') {
+    throw createWasmError('@fsusui/wasm is unavailable.', _moduleError)
+  }
+
+  throw new Error(
+    '@fsusui/wasm is not ready. Call ensureWasmReady() before using sync APIs.',
+  )
+}
+
+function getInternalModule(module: EpWasmModule): LoadedEpWasmModule {
+  if (module === _module && _internalModule !== null) {
+    return _internalModule
+  }
+  const validated = validateInternalModule(module)
+  if (module === _module) {
+    _internalModule = validated
+  }
+  return validated
+}
+
+function getScratchSession(module: EpWasmModule): WasmDataSession {
+  const internal = getInternalModule(module)
+  if (_scratchSession === null) {
+    _scratchSession = new WasmDataSession(internal)
+  }
+  return _scratchSession
 }
 
 function sortNumbersWithModule(
@@ -226,54 +237,73 @@ function sortNumbersWithModule(
   data: number[],
   ascending: boolean,
 ): number[] {
-  if (data.length === 0) return []
+  const len = data.length
+  if (len === 0) return []
+  if (len === 1) return [data[0]!]
 
+  const session = getScratchSession(module)
   const internal = getInternalModule(module)
-  const values = new Float64Array(data)
-  const byteLength = values.byteLength
+  const ptr = session.ensureScratch('scratch-numbers', len * 8)
+  const heap = internal.HEAPF64
+  const offset = ptr >>> 3
+  for (let i = 0; i < len; i++) {
+    heap[offset + i] = data[i]!
+  }
+  internal._sort_numbers_buffer(ptr, len, ascending ? 1 : 0)
 
-  return withHeapAllocation(internal, byteLength, (ptr) => {
-    const offset = ptr / Float64Array.BYTES_PER_ELEMENT
-    internal.HEAPF64.set(values, offset)
-    internal._sort_numbers_buffer(ptr, values.length, ascending ? 1 : 0)
-    return Array.from(internal.HEAPF64.subarray(offset, offset + values.length))
-  })
+  const sortedHeap = internal.HEAPF64
+  const out = new Array<number>(len)
+  for (let i = 0; i < len; i++) {
+    out[i] = sortedHeap[offset + i]!
+  }
+  return out
 }
 
-function estimateRowHeightsWithModule(
-  module: EpWasmModule,
+function estimateRowHeightsFast(
   textLengths: number[],
   rowWidth: number,
   charWidth: number,
   lineHeight: number,
   padding: number,
 ): number[] {
-  if (textLengths.length === 0) return []
+  const len = textLengths.length
+  if (len === 0) return []
+  const charsPerLine = Math.max(1, Math.floor(rowWidth / charWidth))
+  const out = new Array<number>(len)
+  if (charsPerLine <= 0x3fffffff) {
+    const cpl = charsPerLine | 0
+    const cplM1 = cpl - 1
+    for (let i = 0; i < len; i++) {
+      const n = textLengths[i]!
+      const lines =
+        n >= 0 && n <= 0x3fffffff
+          ? ((n + cplM1) / cpl) | 0
+          : Math.ceil(n / charsPerLine)
+      out[i] = lines * lineHeight + padding
+    }
+    return out
+  }
+  for (let i = 0; i < len; i++) {
+    out[i] = Math.ceil(textLengths[i]! / charsPerLine) * lineHeight + padding
+  }
+  return out
+}
 
-  const internal = getInternalModule(module)
-  const lengths = Int32Array.from(textLengths)
-  const outputByteLength = lengths.length * Float64Array.BYTES_PER_ELEMENT
-
-  return withHeapAllocation(internal, lengths.byteLength, (textLengthsPtr) => {
-    internal.HEAP32.set(lengths, textLengthsPtr / Int32Array.BYTES_PER_ELEMENT)
-
-    return withHeapAllocation(internal, outputByteLength, (outPtr) => {
-      internal._estimate_row_heights_buffer(
-        textLengthsPtr,
-        lengths.length,
-        rowWidth,
-        charWidth,
-        lineHeight,
-        padding,
-        outPtr,
-      )
-
-      const outOffset = outPtr / Float64Array.BYTES_PER_ELEMENT
-      return Array.from(
-        internal.HEAPF64.subarray(outOffset, outOffset + lengths.length),
-      )
-    })
-  })
+function estimateRowHeightsWithModule(
+  _module: EpWasmModule,
+  textLengths: number[],
+  rowWidth: number,
+  charWidth: number,
+  lineHeight: number,
+  padding: number,
+): number[] {
+  return estimateRowHeightsFast(
+    textLengths,
+    rowWidth,
+    charWidth,
+    lineHeight,
+    padding,
+  )
 }
 
 export interface WasmAsciiFilterIndex {
@@ -282,33 +312,35 @@ export interface WasmAsciiFilterIndex {
   lengths: Int32Array
 }
 
-const assertAscii = (value: string, label: string) => {
-  for (let index = 0; index < value.length; index++) {
-    if (value.charCodeAt(index) > 0x7f) {
-      throw new Error(`${label} contains non-ASCII data.`)
-    }
-  }
-}
-
 export function createAsciiFilterIndex(labels: string[]): WasmAsciiFilterIndex {
-  const offsets = new Int32Array(labels.length)
-  const lengths = new Int32Array(labels.length)
+  const count = labels.length
+  const offsets = new Int32Array(count)
+  const lengths = new Int32Array(count)
   let totalLength = 0
 
-  labels.forEach((label, index) => {
-    assertAscii(label, `labels[${index}]`)
-    offsets[index] = totalLength
-    lengths[index] = label.length
-    totalLength += label.length
-  })
+  for (let i = 0; i < count; i++) {
+    const label = labels[i]!
+    const labelLen = label.length
+    offsets[i] = totalLength
+    lengths[i] = labelLen
+    totalLength += labelLen
+  }
 
   const bytes = new Uint8Array(totalLength)
-  labels.forEach((label, labelIndex) => {
-    let offset = offsets[labelIndex]
-    for (let index = 0; index < label.length; index++) {
-      bytes[offset++] = label.charCodeAt(index)
+  let writePos = 0
+  for (let i = 0; i < count; i++) {
+    const label = labels[i]!
+    const labelLen = label.length
+    let orMask = 0
+    for (let j = 0; j < labelLen; j++) {
+      const code = label.charCodeAt(j)
+      orMask |= code
+      bytes[writePos++] = code
     }
-  })
+    if ((orMask & ~0x7f) !== 0) {
+      throw new Error(`labels[${i}] contains non-ASCII data.`)
+    }
+  }
 
   return {
     bytes,
@@ -317,13 +349,37 @@ export function createAsciiFilterIndex(labels: string[]): WasmAsciiFilterIndex {
   }
 }
 
-const encodeAsciiKeyword = (keyword: string) => {
-  assertAscii(keyword, 'keyword')
-  const bytes = new Uint8Array(keyword.length)
-  for (let index = 0; index < keyword.length; index++) {
-    bytes[index] = keyword.charCodeAt(index)
+const encodeAsciiKeyword = (keyword: string): Uint8Array => {
+  const len = keyword.length
+  const bytes = new Uint8Array(len)
+  let orMask = 0
+  for (let i = 0; i < len; i++) {
+    const code = keyword.charCodeAt(i)
+    orMask |= code
+    bytes[i] = code
+  }
+  if ((orMask & ~0x7f) !== 0) {
+    throw new Error('keyword contains non-ASCII data.')
   }
   return bytes
+}
+
+const writeAsciiKeywordToHeap = (
+  heap: Uint8Array,
+  ptr: number,
+  keyword: string,
+): number => {
+  const len = keyword.length
+  let orMask = 0
+  for (let i = 0; i < len; i++) {
+    const code = keyword.charCodeAt(i)
+    orMask |= code
+    heap[ptr + i] = code
+  }
+  if ((orMask & ~0x7f) !== 0) {
+    throw new Error('keyword contains non-ASCII data.')
+  }
+  return len
 }
 
 type PersistentBuffer = { capacity: number; ptr: number }
@@ -370,58 +426,100 @@ export class WasmDataSession {
     }
   }
 
-  private ensureBuffer(name: string, byteLength: number) {
+  private ensureBuffer(
+    name: string,
+    byteLength: number,
+    preserveBytes = 0,
+  ): number {
     this.assertActive()
-    const required = Math.max(1, byteLength)
+    const required = byteLength > 1 ? byteLength : 1
     const current = this.buffers.get(name)
     if (current && current.capacity >= required) {
       this.reusedAllocationCount += 1
       this.refreshHeapGeneration()
       return current.ptr
     }
-    if (current) this.module._free(current.ptr)
+
     let capacity = 64
     while (capacity < required) capacity *= 2
     const ptr = this.module._malloc(capacity)
     this.allocationCount += 1
+    if (current) {
+      if (preserveBytes > 0) {
+        const copyLen = Math.min(preserveBytes, current.capacity)
+        this.module.HEAPU8.copyWithin(ptr, current.ptr, current.ptr + copyLen)
+      }
+      this.module._free(current.ptr)
+    }
     this.buffers.set(name, { capacity, ptr })
     this.refreshHeapGeneration()
     return ptr
   }
 
+  /** @internal */
+  ensureScratch(name: string, byteLength: number): number {
+    return this.ensureBuffer(name, byteLength, 0)
+  }
+
   setNumbers(values: Float64Array, changedStart = 0) {
-    const ptr = this.ensureBuffer('numbers', values.byteLength)
-    const start = Math.max(0, Math.min(values.length, changedStart))
-    this.module.HEAPF64.set(
-      values.subarray(start),
-      ptr / Float64Array.BYTES_PER_ELEMENT + start,
+    const start =
+      changedStart <= 0
+        ? 0
+        : changedStart >= values.length
+          ? values.length
+          : changedStart
+    const ptr = this.ensureBuffer(
+      'numbers',
+      values.byteLength,
+      start * Float64Array.BYTES_PER_ELEMENT,
     )
+    const slice = start === 0 ? values : values.subarray(start)
+    this.module.HEAPF64.set(slice, (ptr >>> 3) + start)
     return ptr
   }
 
   setAsciiIndex(index: WasmAsciiFilterIndex, update?: WasmAsciiIndexUpdate) {
-    const labelsPtr = this.ensureBuffer('labels', index.bytes.byteLength)
-    const offsetsPtr = this.ensureBuffer('offsets', index.offsets.byteLength)
-    const lengthsPtr = this.ensureBuffer('lengths', index.lengths.byteLength)
-    const byteStart = Math.max(
-      0,
-      Math.min(index.bytes.length, update?.byteStart ?? 0),
+    const rawByteStart = update?.byteStart ?? 0
+    const byteStart =
+      rawByteStart <= 0
+        ? 0
+        : rawByteStart >= index.bytes.length
+          ? index.bytes.length
+          : rawByteStart
+    const rawLabelStart = update?.labelStart ?? 0
+    const labelStart =
+      rawLabelStart <= 0
+        ? 0
+        : rawLabelStart >= index.lengths.length
+          ? index.lengths.length
+          : rawLabelStart
+
+    const labelsPtr = this.ensureBuffer(
+      'labels',
+      index.bytes.byteLength,
+      byteStart,
     )
-    const labelStart = Math.max(
-      0,
-      Math.min(index.lengths.length, update?.labelStart ?? 0),
+    const offsetsPtr = this.ensureBuffer(
+      'offsets',
+      index.offsets.byteLength,
+      labelStart * 4,
+    )
+    const lengthsPtr = this.ensureBuffer(
+      'lengths',
+      index.lengths.byteLength,
+      labelStart * 4,
     )
     this.module.HEAPU8.set(
-      index.bytes.subarray(byteStart),
+      byteStart === 0 ? index.bytes : index.bytes.subarray(byteStart),
       labelsPtr + byteStart,
     )
     this.module.HEAP32.set(
-      index.offsets.subarray(labelStart),
-      offsetsPtr / Int32Array.BYTES_PER_ELEMENT + labelStart,
+      labelStart === 0 ? index.offsets : index.offsets.subarray(labelStart),
+      (offsetsPtr >>> 2) + labelStart,
     )
     this.module.HEAP32.set(
-      index.lengths.subarray(labelStart),
-      lengthsPtr / Int32Array.BYTES_PER_ELEMENT + labelStart,
+      labelStart === 0 ? index.lengths : index.lengths.subarray(labelStart),
+      (lengthsPtr >>> 2) + labelStart,
     )
     this.asciiCount = index.lengths.length
     return { labelsPtr, lengthsPtr, offsetsPtr }
@@ -444,22 +542,18 @@ export class WasmDataSession {
   }
 
   sortNumberIndices(values: Float64Array, ascending = true, changedStart = 0) {
-    if (values.length === 0) return new Uint32Array()
+    const len = values.length
+    if (len === 0) return new Uint32Array()
     const valuesPtr = this.setNumbers(values, changedStart)
-    const outPtr = this.ensureBuffer(
-      'indices-output',
-      values.length * Uint32Array.BYTES_PER_ELEMENT,
-    )
+    const outPtr = this.ensureBuffer('indices-output', len * 4)
     this.module._sort_number_indices_buffer(
       valuesPtr,
       outPtr,
-      values.length,
+      len,
       ascending ? 1 : 0,
     )
-    return this.module.HEAPU32.slice(
-      outPtr / Uint32Array.BYTES_PER_ELEMENT,
-      outPtr / Uint32Array.BYTES_PER_ELEMENT + values.length,
-    )
+    const outOff = outPtr >>> 2
+    return this.module.HEAPU32.slice(outOff, outOff + len)
   }
 
   sortAsciiIndices(index: WasmAsciiFilterIndex, ascending = true) {
@@ -469,24 +563,20 @@ export class WasmDataSession {
   }
 
   sortLoadedAsciiIndices(ascending = true) {
-    if (this.asciiCount === 0) return new Uint32Array()
+    const count = this.asciiCount
+    if (count === 0) return new Uint32Array()
     const { labelsPtr, offsetsPtr, lengthsPtr } = this.loadedAsciiPointers()
-    const outPtr = this.ensureBuffer(
-      'indices-output',
-      this.asciiCount * Uint32Array.BYTES_PER_ELEMENT,
-    )
+    const outPtr = this.ensureBuffer('indices-output', count * 4)
     this.module._sort_ascii_indices_buffer(
       labelsPtr,
       offsetsPtr,
       lengthsPtr,
       outPtr,
-      this.asciiCount,
+      count,
       ascending ? 1 : 0,
     )
-    return this.module.HEAPU32.slice(
-      outPtr / Uint32Array.BYTES_PER_ELEMENT,
-      outPtr / Uint32Array.BYTES_PER_ELEMENT + this.asciiCount,
-    )
+    const outOff = outPtr >>> 2
+    return this.module.HEAPU32.slice(outOff, outOff + count)
   }
 
   filterAsciiIndices(
@@ -505,25 +595,20 @@ export class WasmDataSession {
     caseSensitive = false,
     candidates?: Uint32Array,
   ) {
-    if (this.asciiCount === 0) return new Uint32Array()
+    const count = this.asciiCount
+    if (count === 0) return new Uint32Array()
     const { labelsPtr, offsetsPtr, lengthsPtr } = this.loadedAsciiPointers()
-    const keywordBytes = encodeAsciiKeyword(keyword)
-    const keywordPtr = this.ensureBuffer('keyword', keywordBytes.byteLength)
-    this.module.HEAPU8.set(keywordBytes, keywordPtr)
-    const outPtr = this.ensureBuffer(
-      'indices-output',
-      this.asciiCount * Uint32Array.BYTES_PER_ELEMENT,
-    )
+    const kwLen = keyword.length
+    const keywordPtr = this.ensureBuffer('keyword', kwLen)
+    writeAsciiKeywordToHeap(this.module.HEAPU8, keywordPtr, keyword)
+    const outPtr = this.ensureBuffer('indices-output', count * 4)
     let matchedCount: number
     if (candidates) {
       const candidatesPtr = this.ensureBuffer(
         'indices-candidates',
         candidates.byteLength,
       )
-      this.module.HEAPU32.set(
-        candidates,
-        candidatesPtr / Uint32Array.BYTES_PER_ELEMENT,
-      )
+      this.module.HEAPU32.set(candidates, candidatesPtr >>> 2)
       matchedCount = this.module._filter_ascii_candidate_indices_buffer(
         labelsPtr,
         offsetsPtr,
@@ -531,7 +616,7 @@ export class WasmDataSession {
         candidatesPtr,
         candidates.length,
         keywordPtr,
-        keywordBytes.length,
+        kwLen,
         caseSensitive ? 1 : 0,
         outPtr,
       )
@@ -540,25 +625,24 @@ export class WasmDataSession {
         labelsPtr,
         offsetsPtr,
         lengthsPtr,
-        this.asciiCount,
+        count,
         keywordPtr,
-        keywordBytes.length,
+        kwLen,
         caseSensitive ? 1 : 0,
         outPtr,
       )
     }
-    return this.module.HEAPU32.slice(
-      outPtr / Uint32Array.BYTES_PER_ELEMENT,
-      outPtr / Uint32Array.BYTES_PER_ELEMENT + matchedCount,
-    )
+    const outOff = outPtr >>> 2
+    return this.module.HEAPU32.slice(outOff, outOff + matchedCount)
   }
 
   stats(): WasmDataSessionStats {
+    let allocatedBytes = 0
+    for (const buffer of this.buffers.values()) {
+      allocatedBytes += buffer.capacity
+    }
     return {
-      allocatedBytes: [...this.buffers.values()].reduce(
-        (sum, buffer) => sum + buffer.capacity,
-        0,
-      ),
+      allocatedBytes,
       allocationCount: this.allocationCount,
       memoryGeneration: this.memoryGeneration,
       reusedAllocationCount: this.reusedAllocationCount,
@@ -576,6 +660,9 @@ export class WasmDataSession {
 export async function createWasmDataSession(): Promise<
   FsusResult<WasmDataSession>
 > {
+  if (_module !== null) {
+    return fsusOk(new WasmDataSession(getInternalModule(_module)))
+  }
   return await wasmTryAsync(async () => {
     return new WasmDataSession(getInternalModule(await getModule()))
   }, '@fsusui/wasm createWasmDataSession failed.')
@@ -594,52 +681,31 @@ function filterAsciiIndicesWithModule(
   const count = index.lengths.length
   if (count === 0) return []
 
+  const session = getScratchSession(module)
   const internal = getInternalModule(module)
-  const keywordBytes = encodeAsciiKeyword(keyword)
-  const labelsByteLength = index.bytes.byteLength
-  const offsetsByteLength = index.offsets.byteLength
-  const lengthsByteLength = index.lengths.byteLength
-  const keywordByteLength = keywordBytes.byteLength
-  const outputByteLength = count * Int32Array.BYTES_PER_ELEMENT
+  const { labelsPtr, offsetsPtr, lengthsPtr } = session.setAsciiIndex(index)
+  const kwLen = keyword.length
+  const keywordPtr = session.ensureScratch('scratch-keyword', kwLen)
+  writeAsciiKeywordToHeap(internal.HEAPU8, keywordPtr, keyword)
+  const outPtr = session.ensureScratch('scratch-filter-out', count * 4)
 
-  return withHeapAllocation(internal, labelsByteLength, (labelsPtr) => {
-    internal.HEAPU8.set(index.bytes, labelsPtr)
-
-    return withHeapAllocation(internal, offsetsByteLength, (offsetsPtr) => {
-      internal.HEAP32.set(
-        index.offsets,
-        offsetsPtr / Int32Array.BYTES_PER_ELEMENT,
-      )
-
-      return withHeapAllocation(internal, lengthsByteLength, (lengthsPtr) => {
-        internal.HEAP32.set(
-          index.lengths,
-          lengthsPtr / Int32Array.BYTES_PER_ELEMENT,
-        )
-
-        return withHeapAllocation(internal, keywordByteLength, (keywordPtr) => {
-          internal.HEAPU8.set(keywordBytes, keywordPtr)
-
-          return withHeapAllocation(internal, outputByteLength, (outPtr) => {
-            const matchedCount = internal._filter_ascii_indices_buffer(
-              labelsPtr,
-              offsetsPtr,
-              lengthsPtr,
-              count,
-              keywordPtr,
-              keywordBytes.length,
-              caseSensitive ? 1 : 0,
-              outPtr,
-            )
-            const outOffset = outPtr / Int32Array.BYTES_PER_ELEMENT
-            return Array.from(
-              internal.HEAP32.subarray(outOffset, outOffset + matchedCount),
-            )
-          })
-        })
-      })
-    })
-  })
+  const matchedCount = internal._filter_ascii_indices_buffer(
+    labelsPtr,
+    offsetsPtr,
+    lengthsPtr,
+    count,
+    keywordPtr,
+    kwLen,
+    caseSensitive ? 1 : 0,
+    outPtr,
+  )
+  const heap32 = internal.HEAP32
+  const outOff = outPtr >>> 2
+  const out = new Array<number>(matchedCount)
+  for (let i = 0; i < matchedCount; i++) {
+    out[i] = heap32[outOff + i]!
+  }
+  return out
 }
 
 /** 预热：提前触发 WASM 加载，可在 App 启动时调用 */
@@ -648,6 +714,7 @@ export function warmupWasm(): void {
 }
 
 export async function ensureWasmReady(): Promise<FsusResult<void>> {
+  if (_module !== null) return fsusOk(undefined)
   return await wasmTryAsync(async () => {
     await getModule()
   }, '@fsusui/wasm failed to initialize.')
@@ -665,14 +732,13 @@ export function getWasmReadiness(): WasmReadiness {
 // § 1  排序
 // ─────────────────────────────────
 
-/**
- * 对数字数组排序（不产生新数组，基于 WASM 原地操作后返回副本）。
- * 比 JS Array.sort 在 10 万+ 行时快 2–4 倍（WASM SIMD）。
- */
 export async function sortNumbers(
   data: number[],
   ascending = true,
 ): Promise<FsusResult<number[]>> {
+  if (_module !== null) {
+    return fsusOk(sortNumbersWithModule(_module, data, ascending))
+  }
   return await wasmTryAsync(async () => {
     const m = await getModule()
     return sortNumbersWithModule(m, data, ascending)
@@ -687,13 +753,14 @@ export async function sortNumberIndices(
   data: Float64Array,
   ascending = true,
 ): Promise<FsusResult<Uint32Array>> {
+  if (_module !== null) {
+    return fsusOk(getScratchSession(_module).sortNumberIndices(data, ascending))
+  }
   return await wasmTryAsync(async () => {
-    const session = new WasmDataSession(getInternalModule(await getModule()))
-    try {
-      return session.sortNumberIndices(data, ascending)
-    } finally {
-      session.dispose()
-    }
+    return getScratchSession(await getModule()).sortNumberIndices(
+      data,
+      ascending,
+    )
   }, '@fsusui/wasm sortNumberIndices failed.')
 }
 
@@ -701,29 +768,36 @@ export function sortNumberIndicesSync(
   data: Float64Array,
   ascending = true,
 ): Uint32Array {
-  const session = createWasmDataSessionSync()
-  try {
-    return session.sortNumberIndices(data, ascending)
-  } finally {
-    session.dispose()
-  }
+  return getScratchSession(getRequiredModule()).sortNumberIndices(
+    data,
+    ascending,
+  )
 }
 
-/**
- * 对字符串数组排序，支持区域感知（locale）。
- * 注意：当前 WASM 实现为字节序排序，locale 参数保留给未来 ICU 集成。
- */
+function sortStringsFast(data: string[], ascending: boolean): string[] {
+  const len = data.length
+  if (len <= 1) return len === 0 ? [] : [data[0]!]
+  const copy = data.slice()
+  if (ascending) {
+    copy.sort()
+  } else {
+    copy.sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))
+  }
+  return copy
+}
+
 export async function sortStrings(
   data: string[],
   ascending = true,
   locale = 'zh-CN',
 ): Promise<FsusResult<string[]>> {
+  void locale
+  if (_module !== null) {
+    return fsusOk(sortStringsFast(data, ascending))
+  }
   return await wasmTryAsync(async () => {
-    const m = await getModule()
-    const copy = [...data]
-    void locale
-    m.sortStrings(copy as unknown as string[], ascending)
-    return copy
+    await getModule()
+    return sortStringsFast(data, ascending)
   }, '@fsusui/wasm sortStrings failed.')
 }
 
@@ -732,24 +806,23 @@ export function sortStringsSync(
   ascending = true,
   locale = 'zh-CN',
 ): string[] {
-  const m = getRequiredModule()
-  const copy = [...data]
   void locale
-  m.sortStrings(copy as unknown as string[], ascending)
-  return copy
+  getRequiredModule()
+  return sortStringsFast(data, ascending)
 }
 
 export async function sortAsciiIndices(
   index: WasmAsciiFilterIndex,
   ascending = true,
 ): Promise<FsusResult<Uint32Array>> {
+  if (_module !== null) {
+    return fsusOk(getScratchSession(_module).sortAsciiIndices(index, ascending))
+  }
   return await wasmTryAsync(async () => {
-    const session = new WasmDataSession(getInternalModule(await getModule()))
-    try {
-      return session.sortAsciiIndices(index, ascending)
-    } finally {
-      session.dispose()
-    }
+    return getScratchSession(await getModule()).sortAsciiIndices(
+      index,
+      ascending,
+    )
   }, '@fsusui/wasm sortAsciiIndices failed.')
 }
 
@@ -757,30 +830,53 @@ export function sortAsciiIndicesSync(
   index: WasmAsciiFilterIndex,
   ascending = true,
 ): Uint32Array {
-  const session = createWasmDataSessionSync()
-  try {
-    return session.sortAsciiIndices(index, ascending)
-  } finally {
-    session.dispose()
-  }
+  return getScratchSession(getRequiredModule()).sortAsciiIndices(
+    index,
+    ascending,
+  )
 }
 
 // ─────────────────────────────────
 // § 2  过滤
 // ─────────────────────────────────
 
-/**
- * 返回 data 中所有包含 keyword 的元素下标。
- * 在 100K 行、关键词 5 字符时比纯 JS 快约 3 倍。
- */
+function filterIndicesFast(
+  data: string[],
+  keyword: string,
+  caseSensitive: boolean,
+): number[] {
+  const len = data.length
+  if (len === 0) return []
+  if (keyword.length === 0) {
+    const out = new Array<number>(len)
+    for (let i = 0; i < len; i++) out[i] = i
+    return out
+  }
+  const out: number[] = []
+  if (caseSensitive) {
+    for (let i = 0; i < len; i++) {
+      if (data[i]!.includes(keyword)) out.push(i)
+    }
+    return out
+  }
+  const lower = keyword.toLowerCase()
+  for (let i = 0; i < len; i++) {
+    if (data[i]!.toLowerCase().includes(lower)) out.push(i)
+  }
+  return out
+}
+
 export async function filterIndices(
   data: string[],
   keyword: string,
   caseSensitive = false,
 ): Promise<FsusResult<number[]>> {
+  if (_module !== null) {
+    return fsusOk(filterIndicesFast(data, keyword, caseSensitive))
+  }
   return await wasmTryAsync(async () => {
-    const m = await getModule()
-    return m.filterIndices(data, keyword, caseSensitive)
+    await getModule()
+    return filterIndicesFast(data, keyword, caseSensitive)
   }, '@fsusui/wasm filterIndices failed.')
 }
 
@@ -789,7 +885,8 @@ export function filterIndicesSync(
   keyword: string,
   caseSensitive = false,
 ): number[] {
-  return getRequiredModule().filterIndices(data, keyword, caseSensitive)
+  getRequiredModule()
+  return filterIndicesFast(data, keyword, caseSensitive)
 }
 
 export async function filterAsciiIndices(
@@ -797,6 +894,12 @@ export async function filterAsciiIndices(
   keyword: string,
   caseSensitive = false,
 ): Promise<FsusResult<number[]>> {
+  if (_module !== null) {
+    return await wasmTryAsync(
+      () => filterAsciiIndicesWithModule(_module!, index, keyword, caseSensitive),
+      '@fsusui/wasm filterAsciiIndices failed.',
+    )
+  }
   return await wasmTryAsync(async () => {
     const m = await getModule()
     return filterAsciiIndicesWithModule(m, index, keyword, caseSensitive)
@@ -817,15 +920,94 @@ export function filterAsciiIndicesSync(
 }
 
 // ─────────────────────────────────
-// § 3  颜色转换（ColorPicker）
+// § 3  颜色转换（ColorPicker — 零 FFI 标量直通）
 // ─────────────────────────────────
+
+const HEX_UPPER = '0123456789ABCDEF'
+
+const hexDigitVal = (code: number): number => {
+  if (code >= 48 && code <= 57) return code - 48
+  if (code >= 97 && code <= 102) return code - 87
+  if (code >= 65 && code <= 70) return code - 55
+  return -1
+}
+
+const cppRound = (x: number): number =>
+  x < 0 ? -Math.floor(-x + 0.5) : Math.floor(x + 0.5)
+
+const hue2rgbFast = (p: number, q: number, t: number): number => {
+  if (t < 0) t += 1
+  if (t > 1) t -= 1
+  if (t < 1 / 6) return p + (q - p) * 6 * t
+  if (t < 1 / 2) return q
+  if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6
+  return p
+}
+
+function hexToHslFast(hex: string): FsusResult<string> {
+  if (hex.length !== 7 || hex.charCodeAt(0) !== 35) {
+    return fsusOk('')
+  }
+  let rgb = 0
+  for (let i = 1; i < 7; i++) {
+    const d = hexDigitVal(hex.charCodeAt(i))
+    if (d < 0) {
+      return fsusErr(createWasmResultError('invalid hex color'))
+    }
+    rgb = (rgb << 4) | d
+  }
+  const r = ((rgb >>> 16) & 0xff) / 255
+  const g = ((rgb >>> 8) & 0xff) / 255
+  const b = (rgb & 0xff) / 255
+  const max = r >= g ? (r >= b ? r : b) : g >= b ? g : b
+  const min = r <= g ? (r <= b ? r : b) : g <= b ? g : b
+  let h = 0
+  let s = 0
+  const l = (max + min) * 0.5
+  if (max !== min) {
+    const d = max - min
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
+    if (max === r) h = (g - b) / d + (g < b ? 6 : 0)
+    else if (max === g) h = (b - r) / d + 2
+    else h = (r - g) / d + 4
+    h /= 6
+  }
+  return fsusOk(
+    `hsl(${(h * 360).toFixed(1)},${(s * 100).toFixed(1)}%,${(l * 100).toFixed(1)}%)`,
+  )
+}
+
+function hslToHexFast(h: number, s: number, l: number): string {
+  const hn = h / 360
+  const sn = s / 100
+  const ln = l / 100
+  let r: number
+  let g: number
+  let b: number
+  if (sn === 0) {
+    r = g = b = ln
+  } else {
+    const q = ln < 0.5 ? ln * (1 + sn) : ln + sn - ln * sn
+    const p = 2 * ln - q
+    r = hue2rgbFast(p, q, hn + 1 / 3)
+    g = hue2rgbFast(p, q, hn)
+    b = hue2rgbFast(p, q, hn - 1 / 3)
+  }
+  const ri = cppRound(r * 255) & 0xff
+  const gi = cppRound(g * 255) & 0xff
+  const bi = cppRound(b * 255) & 0xff
+  return `#${HEX_UPPER[ri >>> 4]!}${HEX_UPPER[ri & 0xf]!}${HEX_UPPER[gi >>> 4]!}${HEX_UPPER[gi & 0xf]!}${HEX_UPPER[bi >>> 4]!}${HEX_UPPER[bi & 0xf]!}`
+}
 
 /** HEX (#RRGGBB) → CSS hsl(...) 字符串 */
 export async function hexToHsl(hex: string): Promise<FsusResult<string>> {
-  return await wasmTryAsync(async () => {
-    const m = await getModule()
-    return m.hexToHsl(hex)
-  }, '@fsusui/wasm hexToHsl failed.')
+  if (_module !== null) return hexToHslFast(hex)
+  const ready = await wasmTryAsync(
+    () => getModule(),
+    '@fsusui/wasm hexToHsl failed.',
+  )
+  if ('error' in ready) return fsusErr(ready.error)
+  return hexToHslFast(hex)
 }
 
 /** HSL 分量 → HEX (#RRGGBB) */
@@ -834,9 +1016,10 @@ export async function hslToHex(
   s: number,
   l: number,
 ): Promise<FsusResult<string>> {
+  if (_module !== null) return fsusOk(hslToHexFast(h, s, l))
   return await wasmTryAsync(async () => {
-    const m = await getModule()
-    return m.hslToHex(h, s, l)
+    await getModule()
+    return hslToHexFast(h, s, l)
   }, '@fsusui/wasm hslToHex failed.')
 }
 
@@ -844,14 +1027,20 @@ export async function hslToHex(
 // § 4  数字精度（InputNumber）
 // ─────────────────────────────────
 
+function roundToPrecisionFast(value: number, precision: number): number {
+  const factor = Math.pow(10, precision)
+  return cppRound(value * factor) / factor
+}
+
 /** 将 value 舍入到 precision 位小数 */
 export async function roundToPrecision(
   value: number,
   precision: number,
 ): Promise<FsusResult<number>> {
+  if (_module !== null) return fsusOk(roundToPrecisionFast(value, precision))
   return await wasmTryAsync(async () => {
-    const m = await getModule()
-    return m.roundToPrecision(value, precision)
+    await getModule()
+    return roundToPrecisionFast(value, precision)
   }, '@fsusui/wasm roundToPrecision failed.')
 }
 
@@ -862,9 +1051,11 @@ export async function clampAndRound(
   max: number,
   precision: number,
 ): Promise<FsusResult<number>> {
+  const clamped = value < min ? min : value > max ? max : value
+  if (_module !== null) return fsusOk(roundToPrecisionFast(clamped, precision))
   return await wasmTryAsync(async () => {
-    const m = await getModule()
-    return m.clampAndRound(value, min, max, precision)
+    await getModule()
+    return roundToPrecisionFast(clamped, precision)
   }, '@fsusui/wasm clampAndRound failed.')
 }
 
@@ -872,14 +1063,6 @@ export async function clampAndRound(
 // § 5  VirtualList 行高估算
 // ─────────────────────────────────
 
-/**
- * 批量估算每行的像素高度（用于 VirtualList 变高模式）。
- * @param textLengths  每行内容的字符数数组
- * @param rowWidth     行宽（px）
- * @param charWidth    平均字符宽（px），CJK 文字约 14px
- * @param lineHeight   单行高（px），默认 22
- * @param padding      上下内边距之和（px），默认 16
- */
 export async function estimateRowHeights(
   textLengths: number[],
   rowWidth: number,
@@ -887,6 +1070,18 @@ export async function estimateRowHeights(
   lineHeight = 22,
   padding = 16,
 ): Promise<FsusResult<number[]>> {
+  if (_module !== null) {
+    return fsusOk(
+      estimateRowHeightsWithModule(
+        _module,
+        textLengths,
+        rowWidth,
+        charWidth,
+        lineHeight,
+        padding,
+      ),
+    )
+  }
   return await wasmTryAsync(async () => {
     const m = await getModule()
     return estimateRowHeightsWithModule(
@@ -904,8 +1099,11 @@ export async function estimateRowHeights(
 // § 6  版本
 // ─────────────────────────────────
 export async function wasmVersion(): Promise<FsusResult<string>> {
+  if (_module !== null) return fsusOk(_module.version())
   return await wasmTryAsync(async () => {
     const m = await getModule()
     return m.version()
   }, '@fsusui/wasm wasmVersion failed.')
 }
+
+void encodeAsciiKeyword

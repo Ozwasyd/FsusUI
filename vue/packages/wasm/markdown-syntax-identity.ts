@@ -91,24 +91,36 @@ export const createMarkdownSyntaxIdentityResolver = (
   documentIdentity: MarkdownDocumentIdentity,
   nodes: readonly MarkdownStableSyntaxNode[],
 ): MarkdownStableProjection['resolve'] => {
-  const byId = new Map(nodes.map((node) => [node.id, node]))
+  const byId = new Map<string, MarkdownStableSyntaxNode>()
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!
+    byId.set(node.id, node)
+  }
+  const expectedPrefix = `syn:${documentIdentity.id}:`
+  const expectedPrefixLen = expectedPrefix.length
   return (id: string) => {
-    if (!id.startsWith('syn:')) return { status: 'invalid' as const }
-    const parts = id.split(':')
-    // Only the final epoch/kind/ordinal fields have fixed positions. The
-    // document ID is opaque and may itself contain any number of separators.
-    if (
-      parts.length < 5 ||
-      parts.slice(1, -3).join(':') !== documentIdentity.id
-    ) {
+    const hit = byId.get(id)
+    if (hit !== undefined) {
+      return { status: 'current' as const, node: hit }
+    }
+    if (!id.startsWith(expectedPrefix)) {
       return { status: 'invalid' as const }
     }
-    if (Number(parts[parts.length - 3]) !== documentIdentity.epoch) {
+    const lastColon = id.lastIndexOf(':')
+    if (lastColon <= expectedPrefixLen) return { status: 'invalid' as const }
+    const secondLastColon = id.lastIndexOf(':', lastColon - 1)
+    if (secondLastColon <= expectedPrefixLen) return { status: 'invalid' as const }
+    // Verify opaque documentId match: id.slice(4, thirdLastColon) === documentIdentity.id
+    // Since id starts with `syn:${documentIdentity.id}:`, the third-last colon must sit at expectedPrefixLen - 1.
+    const thirdLastColon = id.lastIndexOf(':', secondLastColon - 1)
+    if (thirdLastColon !== expectedPrefixLen - 1) {
+      return { status: 'invalid' as const }
+    }
+    const epochStr = id.slice(expectedPrefixLen, secondLastColon)
+    if (Number(epochStr) !== documentIdentity.epoch) {
       return { status: 'deleted' as const }
     }
-    const node = byId.get(id)
-    if (!node) return { status: 'deleted' as const }
-    return { status: 'current' as const, node }
+    return { status: 'deleted' as const }
   }
 }
 
@@ -123,35 +135,32 @@ const sameDocument = (
   right: MarkdownDocumentIdentity,
 ) => left.id === right.id && left.epoch === right.epoch
 
-const ordinalFromIdentity = (id: string) => {
-  const parts = id.split(':')
-  return Number(parts[parts.length - 1])
-}
-
-const kindFromIdentity = (id: string) => {
-  const parts = id.split(':')
-  return parts[parts.length - 2]
-}
-
 const identityStateFrom = (
   previous: MarkdownStableProjection | undefined,
 ): Map<string, number> => {
   const nextOrdinalByKind = new Map<string, number>()
-  for (const [kind, ordinal] of Object.entries(
-    previous?.identityState?.nextOrdinalByKind ?? {},
-  )) {
-    if (Number.isInteger(ordinal) && ordinal >= 0) {
-      nextOrdinalByKind.set(kind, ordinal)
+  const existing = previous?.identityState?.nextOrdinalByKind
+  if (existing) {
+    for (const [kind, ordinal] of Object.entries(existing)) {
+      if (Number.isInteger(ordinal) && ordinal >= 0) {
+        nextOrdinalByKind.set(kind, ordinal)
+      }
     }
   }
-  for (const node of previous?.nodes ?? []) {
-    const kind = kindFromIdentity(node.id)
-    const ordinal = ordinalFromIdentity(node.id)
-    if (!kind || !Number.isInteger(ordinal) || ordinal < 0) continue
-    nextOrdinalByKind.set(
-      kind,
-      Math.max(nextOrdinalByKind.get(kind) ?? 0, ordinal + 1),
-    )
+  const prevNodes = previous?.nodes
+  if (prevNodes) {
+    for (let i = 0; i < prevNodes.length; i += 1) {
+      const id = prevNodes[i]!.id
+      const lastColon = id.lastIndexOf(':')
+      if (lastColon <= 0) continue
+      const secondLastColon = id.lastIndexOf(':', lastColon - 1)
+      if (secondLastColon < 0) continue
+      const kind = id.slice(secondLastColon + 1, lastColon)
+      const ordinal = Number(id.slice(lastColon + 1))
+      if (!kind || !Number.isInteger(ordinal) || ordinal < 0) continue
+      const cur = nextOrdinalByKind.get(kind) ?? 0
+      if (ordinal + 1 > cur) nextOrdinalByKind.set(kind, ordinal + 1)
+    }
   }
   return nextOrdinalByKind
 }
@@ -169,51 +178,120 @@ const sliceOf = (source: string, node: MarkdownEditorSyntaxNode) =>
 const alignEqualSequences = (
   previous: readonly string[],
   next: readonly string[],
-) => {
+): Array<number | undefined> => {
   const previousCount = previous.length
   const nextCount = next.length
-  const table: number[][] = Array.from({ length: previousCount + 1 }, () =>
-    Array.from({ length: nextCount + 1 }, () => 0),
+  const nextToPrevious: Array<number | undefined> = new Array(nextCount).fill(
+    undefined,
   )
-  for (
-    let previousIndex = previousCount - 1;
-    previousIndex >= 0;
-    previousIndex -= 1
+  if (previousCount === 0 || nextCount === 0) return nextToPrevious
+
+  // Trim identical prefix & suffix in O(N)
+  let prefix = 0
+  const minLen = Math.min(previousCount, nextCount)
+  while (prefix < minLen && previous[prefix] === next[prefix]) {
+    nextToPrevious[prefix] = prefix
+    prefix += 1
+  }
+  let prevEnd = previousCount
+  let nextEnd = nextCount
+  while (
+    prevEnd > prefix &&
+    nextEnd > prefix &&
+    previous[prevEnd - 1] === next[nextEnd - 1]
   ) {
-    for (let nextIndex = nextCount - 1; nextIndex >= 0; nextIndex -= 1) {
-      table[previousIndex]![nextIndex] =
-        previous[previousIndex] === next[nextIndex]
-          ? (table[previousIndex + 1]![nextIndex + 1] as number) + 1
-          : Math.max(
-              table[previousIndex + 1]![nextIndex] as number,
-              table[previousIndex]![nextIndex + 1] as number,
-            )
+    prevEnd -= 1
+    nextEnd -= 1
+    nextToPrevious[nextEnd] = prevEnd
+  }
+
+  const m = prevEnd - prefix
+  const n = nextEnd - prefix
+  if (m === 0 || n === 0) return nextToPrevious
+
+  // Small middle slice: flat Int32Array exact DP matching original tie-breaking
+  if (m * n <= 65_536) {
+    const stride = n + 1
+    const table = new Int32Array((m + 1) * stride)
+    for (let i = m - 1; i >= 0; i -= 1) {
+      const pVal = previous[prefix + i]
+      const row = i * stride
+      const nextRow = row + stride
+      for (let j = n - 1; j >= 0; j -= 1) {
+        if (pVal === next[prefix + j]) {
+          table[row + j] = table[nextRow + j + 1]! + 1
+        } else {
+          const down = table[nextRow + j]!
+          const right = table[row + j + 1]!
+          table[row + j] = down >= right ? down : right
+        }
+      }
+    }
+    let i = 0
+    let j = 0
+    while (i < m && j < n) {
+      const row = i * stride
+      const nextRow = row + stride
+      if (
+        previous[prefix + i] === next[prefix + j] &&
+        table[row + j] === table[nextRow + j + 1]! + 1
+      ) {
+        nextToPrevious[prefix + j] = prefix + i
+        i += 1
+        j += 1
+      } else if (table[nextRow + j]! >= table[row + j + 1]!) {
+        i += 1
+      } else {
+        j += 1
+      }
+    }
+    return nextToPrevious
+  }
+
+  // Large middle slice: Hunt-Szymanski O((M+N+R) log N) LCS with O(M+N) memory
+  const nextPositions = new Map<string, number[]>()
+  for (let j = n - 1; j >= 0; j -= 1) {
+    const val = next[prefix + j]!
+    let list = nextPositions.get(val)
+    if (!list) {
+      list = []
+      nextPositions.set(val, list)
+    }
+    list.push(j)
+  }
+
+  const tails: number[] = []
+  const tailNode: number[] = []
+  const nodePrevIdx: number[] = []
+  const nodeNextIdx: number[] = []
+  const nodeParent: number[] = []
+
+  for (let i = 0; i < m; i += 1) {
+    const positions = nextPositions.get(previous[prefix + i]!)
+    if (!positions) continue
+    // positions are already in strictly descending order
+    for (let p = 0; p < positions.length; p += 1) {
+      const j = positions[p]!
+      let lo = 0
+      let hi = tails.length
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1
+        if (tails[mid]! < j) lo = mid + 1
+        else hi = mid
+      }
+      const id = nodePrevIdx.length
+      nodePrevIdx.push(i)
+      nodeNextIdx.push(j)
+      nodeParent.push(lo > 0 ? tailNode[lo - 1]! : -1)
+      tails[lo] = j
+      tailNode[lo] = id
     }
   }
 
-  const nextToPrevious: Array<number | undefined> = Array.from(
-    { length: nextCount },
-    () => undefined,
-  )
-  let previousIndex = 0
-  let nextIndex = 0
-  while (previousIndex < previousCount && nextIndex < nextCount) {
-    if (
-      previous[previousIndex] === next[nextIndex] &&
-      table[previousIndex]![nextIndex] ===
-        (table[previousIndex + 1]![nextIndex + 1] as number) + 1
-    ) {
-      nextToPrevious[nextIndex] = previousIndex
-      previousIndex += 1
-      nextIndex += 1
-    } else if (
-      (table[previousIndex + 1]![nextIndex] as number) >=
-      (table[previousIndex]![nextIndex + 1] as number)
-    ) {
-      previousIndex += 1
-    } else {
-      nextIndex += 1
-    }
+  let cur = tails.length > 0 ? tailNode[tails.length - 1]! : -1
+  while (cur >= 0) {
+    nextToPrevious[prefix + nodeNextIdx[cur]!] = prefix + nodePrevIdx[cur]!
+    cur = nodeParent[cur]!
   }
   return nextToPrevious
 }
@@ -290,21 +368,6 @@ const payloadOf = (text: string) => {
   return current
 }
 
-const remapUnchangedRange = (
-  range: MarkdownEditorSyntaxNode['rawRange'],
-  change: MarkdownSyntaxIdentityChange,
-) => {
-  if (range.end <= change.from) return range
-  if (range.start >= change.to) {
-    const delta = change.insert.length - (change.to - change.from)
-    return Object.freeze({
-      start: range.start + delta,
-      end: range.end + delta,
-    })
-  }
-  return undefined
-}
-
 const assignIdentities = (
   projection: MarkdownEditorProjectionResult,
   documentIdentity: MarkdownDocumentIdentity,
@@ -323,242 +386,383 @@ const assignIdentities = (
     return identityFor(documentIdentity, kind, ordinal)
   }
 
+  const nextNodes = projection.nodes
+  const nextLen = nextNodes.length
   if (!previous || !sameDocument(previous.documentIdentity, documentIdentity)) {
+    const identities: string[] = new Array(nextLen)
+    for (let i = 0; i < nextLen; i += 1) {
+      identities[i] = allocate(nextNodes[i]!.kind)
+    }
     return {
-      identities: projection.nodes.map((node) => allocate(node.kind)),
+      identities,
       identityState: freezeIdentityState(nextOrdinalByKind),
     }
   }
 
+  const prevNodes = previous.nodes
+  const prevLen = prevNodes.length
   const nextSource = projection.identity.normalizedSource
   const previousSource = previous.normalizedSource
-  const assigned: Array<string | undefined> = projection.nodes.map(
-    () => undefined,
-  )
-  const usedPrevious = new Set<number>()
+  const assigned: Array<string | undefined> = new Array(nextLen).fill(undefined)
+  const usedPrevious = new Uint8Array(prevLen)
+  let usedPreviousCount = 0
+  let assignedCount = 0
 
   const claim = (nextIndex: number, previousIndex: number) => {
-    const previousNode = previous.nodes[previousIndex]
-    if (!previousNode || usedPrevious.has(previousIndex)) return
+    const previousNode = prevNodes[previousIndex]
+    if (!previousNode || usedPrevious[previousIndex] === 1) return
     if (assigned[nextIndex] !== undefined) return
     assigned[nextIndex] = previousNode.id
-    usedPrevious.add(previousIndex)
+    usedPrevious[previousIndex] = 1
+    usedPreviousCount += 1
+    assignedCount += 1
   }
 
-  const leftoverPreviousIndexes = () =>
-    previous.nodes
-      .map((_, index) => index)
-      .filter((index) => !usedPrevious.has(index))
-  const leftoverNextIndexes = () =>
-    projection.nodes
-      .map((_, index) => index)
-      .filter((index) => assigned[index] === undefined)
-
-  if (change) {
-    previous.nodes.forEach((previousNode, previousIndex) => {
-      const mapped = remapUnchangedRange(previousNode.rawRange, change)
-      if (!mapped) return
-      const nextIndex = projection.nodes.findIndex(
-        (nextNode, index) =>
-          assigned[index] === undefined &&
-          nextNode.kind === previousNode.kind &&
-          nextNode.rawRange.start === mapped.start &&
-          nextNode.rawRange.end === mapped.end,
-      )
-      if (nextIndex >= 0) claim(nextIndex, previousIndex)
-    })
-  }
-
-  const kindTextKey = (kind: string, text: string) => `${kind}\0${text}`
-  const previousKindTextCount = new Map<string, number>()
-  const nextKindTextCount = new Map<string, number>()
-  for (const node of previous.nodes) {
-    const key = kindTextKey(node.kind, sliceOf(previousSource, node))
-    previousKindTextCount.set(key, (previousKindTextCount.get(key) ?? 0) + 1)
-  }
-  for (const node of projection.nodes) {
-    const key = kindTextKey(node.kind, sliceOf(nextSource, node))
-    nextKindTextCount.set(key, (nextKindTextCount.get(key) ?? 0) + 1)
-  }
-  const surplusKindText = new Map<string, number>()
-  for (const [key, count] of previousKindTextCount) {
-    const extra = count - (nextKindTextCount.get(key) ?? 0)
-    if (extra > 0) surplusKindText.set(key, extra)
-  }
-
-  const consumeSurplus = (previousIndex: number) => {
-    const node = previous.nodes[previousIndex]
-    if (!node) return
-    const key = kindTextKey(node.kind, sliceOf(previousSource, node))
-    const remaining = surplusKindText.get(key) ?? 0
-    if (remaining > 0) surplusKindText.set(key, remaining - 1)
-  }
-
-  for (const nextIndex of leftoverNextIndexes()) {
-    const nextNode = projection.nodes[nextIndex]
-    if (!nextNode) continue
-    const nextPayload = payloadOf(sliceOf(nextSource, nextNode))
-    if (!nextPayload) continue
-
-    let best: number | undefined
-    let bestDistance = Number.POSITIVE_INFINITY
-    for (const previousIndex of leftoverPreviousIndexes()) {
-      const previousNode = previous.nodes[previousIndex]
-      if (!previousNode || previousNode.kind === nextNode.kind) continue
-      const previousKey = kindTextKey(
-        previousNode.kind,
-        sliceOf(previousSource, previousNode),
-      )
-      if ((surplusKindText.get(previousKey) ?? 0) <= 0) continue
-      const previousPayload = payloadOf(sliceOf(previousSource, previousNode))
-      if (previousPayload !== nextPayload) continue
-      const distance = Math.abs(
-        previousNode.normalizedRange.start - nextNode.normalizedRange.start,
-      )
-      if (distance < bestDistance) {
-        bestDistance = distance
-        best = previousIndex
+  // O(N) unchanged range remapping using a start-offset index (eliminates O(N^2) findIndex)
+  if (change && prevLen > 0 && nextLen > 0) {
+    const nextByStart = new Map<number, number[]>()
+    for (let i = 0; i < nextLen; i += 1) {
+      const start = nextNodes[i]!.rawRange.start
+      let bucket = nextByStart.get(start)
+      if (!bucket) {
+        bucket = [i]
+        nextByStart.set(start, bucket)
+      } else {
+        bucket.push(i)
       }
     }
-    if (best !== undefined) {
-      consumeSurplus(best)
-      claim(nextIndex, best)
-    }
-  }
-
-  const kinds = new Set([
-    ...previous.nodes.map((node) => node.kind),
-    ...projection.nodes.map((node) => node.kind),
-  ])
-
-  for (const kind of kinds) {
-    const previousIndexes = previous.nodes
-      .map((node, index) =>
-        node.kind === kind && !usedPrevious.has(index) ? index : -1,
-      )
-      .filter((index) => index >= 0)
-    const nextIndexes = projection.nodes
-      .map((node, index) =>
-        node.kind === kind && assigned[index] === undefined ? index : -1,
-      )
-      .filter((index) => index >= 0)
-    const previousTexts = previousIndexes.map((index) =>
-      sliceOf(
-        previousSource,
-        previous.nodes[index] as MarkdownEditorSyntaxNode,
-      ),
-    )
-    const nextTexts = nextIndexes.map((index) =>
-      sliceOf(nextSource, projection.nodes[index] as MarkdownEditorSyntaxNode),
-    )
-
-    const aligned = alignEqualSequences(previousTexts, nextTexts)
-    aligned.forEach((previousLocal, nextLocal) => {
-      if (previousLocal === undefined) return
-      claim(
-        nextIndexes[nextLocal] as number,
-        previousIndexes[previousLocal] as number,
-      )
-    })
-
-    const leftoverPrevious = previousIndexes.filter(
-      (index) => !usedPrevious.has(index),
-    )
-    const leftoverNext = nextIndexes.filter(
-      (index) => assigned[index] === undefined,
-    )
-
-    for (const nextIndex of leftoverNext) {
-      if (assigned[nextIndex] !== undefined) continue
-      const nextNode = projection.nodes[nextIndex]
-      const editedInPlace = leftoverPrevious.find((previousIndex) => {
-        if (usedPrevious.has(previousIndex)) return false
-        const previousNode = previous.nodes[previousIndex]
-        return (
-          previousNode?.rawRange.start === nextNode?.rawRange.start &&
-          previousNode.rawRange.end === nextNode.rawRange.end
-        )
-      })
-      if (editedInPlace !== undefined) claim(nextIndex, editedInPlace)
-    }
-
-    for (const nextIndex of leftoverNext) {
-      if (assigned[nextIndex] !== undefined) continue
-      const nextText = sliceOf(
-        nextSource,
-        projection.nodes[nextIndex] as MarkdownEditorSyntaxNode,
-      )
-      const moved = leftoverPrevious.find(
-        (previousIndex) =>
-          !usedPrevious.has(previousIndex) &&
-          sliceOf(
-            previousSource,
-            previous.nodes[previousIndex] as MarkdownEditorSyntaxNode,
-          ) === nextText,
-      )
-      if (moved !== undefined) claim(nextIndex, moved)
-    }
-
-    for (const nextIndex of leftoverNext) {
-      if (assigned[nextIndex] !== undefined) continue
-      const nextText = sliceOf(
-        nextSource,
-        projection.nodes[nextIndex] as MarkdownEditorSyntaxNode,
-      )
-      const split = leftoverPrevious.find((previousIndex) => {
-        if (usedPrevious.has(previousIndex)) return false
-        const previousText = sliceOf(
-          previousSource,
-          previous.nodes[previousIndex] as MarkdownEditorSyntaxNode,
-        )
-        return (
-          previousText.startsWith(nextText) ||
-          nextText.startsWith(previousText) ||
-          previousText.startsWith(nextText.replace(/\n$/, '')) ||
-          nextText.startsWith(previousText.replace(/\n$/, ''))
-        )
-      })
-      if (split !== undefined) claim(nextIndex, split)
-    }
-
-    for (const nextIndex of leftoverNext) {
-      if (assigned[nextIndex] !== undefined) continue
-      const nextText = sliceOf(
-        nextSource,
-        projection.nodes[nextIndex] as MarkdownEditorSyntaxNode,
-      )
-      let mergedLeft: number | undefined
-      for (let index = 0; index < leftoverPrevious.length - 1; index += 1) {
-        const left = leftoverPrevious[index] as number
-        const right = leftoverPrevious[index + 1] as number
-        if (usedPrevious.has(left) || usedPrevious.has(right)) continue
-        if (
-          canMergeSlices(
-            sliceOf(
-              previousSource,
-              previous.nodes[left] as MarkdownEditorSyntaxNode,
-            ),
-            sliceOf(
-              previousSource,
-              previous.nodes[right] as MarkdownEditorSyntaxNode,
-            ),
-            nextText,
-          )
-        ) {
-          mergedLeft = left
-          usedPrevious.add(right)
+    const changeFrom = change.from
+    const changeTo = change.to
+    const changeDelta = change.insert.length - (changeTo - changeFrom)
+    for (let prevIdx = 0; prevIdx < prevLen; prevIdx += 1) {
+      const prevNode = prevNodes[prevIdx]!
+      const pStart = prevNode.rawRange.start
+      const pEnd = prevNode.rawRange.end
+      let mappedStart: number
+      let mappedEnd: number
+      if (pEnd <= changeFrom) {
+        mappedStart = pStart
+        mappedEnd = pEnd
+      } else if (pStart >= changeTo) {
+        mappedStart = pStart + changeDelta
+        mappedEnd = pEnd + changeDelta
+      } else {
+        continue
+      }
+      const bucket = nextByStart.get(mappedStart)
+      if (!bucket) continue
+      const pKind = prevNode.kind
+      for (let b = 0; b < bucket.length; b += 1) {
+        const nextIdx = bucket[b]!
+        if (assigned[nextIdx] !== undefined) continue
+        const nextNode = nextNodes[nextIdx]!
+        if (nextNode.kind === pKind && nextNode.rawRange.end === mappedEnd) {
+          claim(nextIdx, prevIdx)
           break
         }
       }
-      if (mergedLeft !== undefined) claim(nextIndex, mergedLeft)
     }
   }
 
-  const identities = projection.nodes.map((node, index) => {
-    const existing = assigned[index]
-    if (existing) return existing
-    return allocate(node.kind)
-  })
+  // Fast path: if all previous or all next nodes are already claimed, skip wrap/unwrap & LCS
+  if (usedPreviousCount < prevLen && assignedCount < nextLen) {
+    const leftoverPrev: number[] = []
+    for (let i = 0; i < prevLen; i += 1) {
+      if (usedPrevious[i] === 0) leftoverPrev.push(i)
+    }
+    const leftoverNext: number[] = []
+    for (let i = 0; i < nextLen; i += 1) {
+      if (assigned[i] === undefined) leftoverNext.push(i)
+    }
+
+    // Wrap/unwrap matching across kinds: only needed if unclaimed nodes span > 1 kind.
+    // Every node claimed by `if (change)` had identical (kind, text) in previous & next,
+    // so surplus counts over unclaimed nodes equal exact global surplus counts!
+    let hasCrossKind = false
+    if (leftoverPrev.length > 0 && leftoverNext.length > 0) {
+      const firstPrevKind = prevNodes[leftoverPrev[0]!]!.kind
+      for (let i = 0; i < leftoverNext.length; i += 1) {
+        if (nextNodes[leftoverNext[i]!]!.kind !== firstPrevKind) {
+          hasCrossKind = true
+          break
+        }
+      }
+      if (!hasCrossKind) {
+        for (let i = 1; i < leftoverPrev.length; i += 1) {
+          if (prevNodes[leftoverPrev[i]!]!.kind !== firstPrevKind) {
+            hasCrossKind = true
+            break
+          }
+        }
+      }
+    }
+
+    if (hasCrossKind) {
+      const kindTextKey = (kind: string, text: string) => `${kind}\0${text}`
+      const previousKindTextCount = new Map<string, number>()
+      const nextKindTextCount = new Map<string, number>()
+      const prevLeftoverKey = new Array<string>(leftoverPrev.length)
+      const prevLeftoverText = new Array<string>(leftoverPrev.length)
+
+      for (let i = 0; i < leftoverPrev.length; i += 1) {
+        const node = prevNodes[leftoverPrev[i]!]!
+        const text = sliceOf(previousSource, node)
+        const key = kindTextKey(node.kind, text)
+        prevLeftoverText[i] = text
+        prevLeftoverKey[i] = key
+        previousKindTextCount.set(key, (previousKindTextCount.get(key) ?? 0) + 1)
+      }
+      for (let i = 0; i < leftoverNext.length; i += 1) {
+        const node = nextNodes[leftoverNext[i]!]!
+        const key = kindTextKey(node.kind, sliceOf(nextSource, node))
+        nextKindTextCount.set(key, (nextKindTextCount.get(key) ?? 0) + 1)
+      }
+
+      const surplusKindText = new Map<string, number>()
+      for (const [key, count] of previousKindTextCount) {
+        const extra = count - (nextKindTextCount.get(key) ?? 0)
+        if (extra > 0) surplusKindText.set(key, extra)
+      }
+
+      if (surplusKindText.size > 0) {
+        // Index eligible leftover previous nodes by payload for O(1) lookup
+        const prevByPayload = new Map<string, number[]>()
+        for (let i = 0; i < leftoverPrev.length; i += 1) {
+          if ((surplusKindText.get(prevLeftoverKey[i]!) ?? 0) <= 0) continue
+          const payload = payloadOf(prevLeftoverText[i]!)
+          if (!payload) continue
+          let list = prevByPayload.get(payload)
+          if (!list) {
+            list = [i]
+            prevByPayload.set(payload, list)
+          } else {
+            list.push(i)
+          }
+        }
+
+        if (prevByPayload.size > 0) {
+          for (let j = 0; j < leftoverNext.length; j += 1) {
+            const nextIndex = leftoverNext[j]!
+            if (assigned[nextIndex] !== undefined) continue
+            const nextNode = nextNodes[nextIndex]!
+            const nextPayload = payloadOf(sliceOf(nextSource, nextNode))
+            if (!nextPayload) continue
+            const candidates = prevByPayload.get(nextPayload)
+            if (!candidates) continue
+
+            let bestPrevIdx: number | undefined
+            let bestKey = ''
+            let bestDistance = Number.POSITIVE_INFINITY
+            for (let c = 0; c < candidates.length; c += 1) {
+              const localPrev = candidates[c]!
+              const previousIndex = leftoverPrev[localPrev]!
+              if (usedPrevious[previousIndex] === 1) continue
+              const previousNode = prevNodes[previousIndex]!
+              if (previousNode.kind === nextNode.kind) continue
+              const key = prevLeftoverKey[localPrev]!
+              if ((surplusKindText.get(key) ?? 0) <= 0) continue
+              const distance = Math.abs(
+                previousNode.normalizedRange.start -
+                  nextNode.normalizedRange.start,
+              )
+              if (distance < bestDistance) {
+                bestDistance = distance
+                bestPrevIdx = previousIndex
+                bestKey = key
+              }
+            }
+            if (bestPrevIdx !== undefined) {
+              const remaining = surplusKindText.get(bestKey) ?? 0
+              if (remaining > 0) surplusKindText.set(bestKey, remaining - 1)
+              claim(nextIndex, bestPrevIdx)
+            }
+          }
+        }
+      }
+    }
+
+    // Group remaining unclaimed nodes by kind (only process kinds present in BOTH)
+    if (usedPreviousCount < prevLen && assignedCount < nextLen) {
+      const prevByKind = new Map<string, number[]>()
+      for (let i = 0; i < leftoverPrev.length; i += 1) {
+        const idx = leftoverPrev[i]!
+        if (usedPrevious[idx] === 1) continue
+        const kind = prevNodes[idx]!.kind
+        let list = prevByKind.get(kind)
+        if (!list) {
+          list = [idx]
+          prevByKind.set(kind, list)
+        } else {
+          list.push(idx)
+        }
+      }
+
+      const nextByKind = new Map<string, number[]>()
+      for (let i = 0; i < leftoverNext.length; i += 1) {
+        const idx = leftoverNext[i]!
+        if (assigned[idx] !== undefined) continue
+        const kind = nextNodes[idx]!.kind
+        if (!prevByKind.has(kind)) continue
+        let list = nextByKind.get(kind)
+        if (!list) {
+          list = [idx]
+          nextByKind.set(kind, list)
+        } else {
+          list.push(idx)
+        }
+      }
+
+      for (const [kind, nextIndexes] of nextByKind) {
+        const previousIndexes = prevByKind.get(kind)!
+        const previousTexts = new Array<string>(previousIndexes.length)
+        for (let i = 0; i < previousIndexes.length; i += 1) {
+          previousTexts[i] = sliceOf(
+            previousSource,
+            prevNodes[previousIndexes[i]!]!,
+          )
+        }
+        const nextTexts = new Array<string>(nextIndexes.length)
+        for (let i = 0; i < nextIndexes.length; i += 1) {
+          nextTexts[i] = sliceOf(nextSource, nextNodes[nextIndexes[i]!]!)
+        }
+
+        const aligned = alignEqualSequences(previousTexts, nextTexts)
+        for (let nextLocal = 0; nextLocal < aligned.length; nextLocal += 1) {
+          const previousLocal = aligned[nextLocal]
+          if (previousLocal === undefined) continue
+          claim(nextIndexes[nextLocal]!, previousIndexes[previousLocal]!)
+        }
+
+        const remPrev: number[] = []
+        const remPrevText: string[] = []
+        for (let i = 0; i < previousIndexes.length; i += 1) {
+          const idx = previousIndexes[i]!
+          if (usedPrevious[idx] === 0) {
+            remPrev.push(idx)
+            remPrevText.push(previousTexts[i]!)
+          }
+        }
+        const remNext: number[] = []
+        const remNextText: string[] = []
+        for (let i = 0; i < nextIndexes.length; i += 1) {
+          const idx = nextIndexes[i]!
+          if (assigned[idx] === undefined) {
+            remNext.push(idx)
+            remNextText.push(nextTexts[i]!)
+          }
+        }
+
+        if (remPrev.length === 0 || remNext.length === 0) continue
+
+        // 1. Edited in place (same rawRange) — indexed by rawRange.start
+        const prevByStart = new Map<number, number[]>()
+        for (let i = 0; i < remPrev.length; i += 1) {
+          const prevIdx = remPrev[i]!
+          const s = prevNodes[prevIdx]!.rawRange.start
+          let list = prevByStart.get(s)
+          if (!list) {
+            list = [prevIdx]
+            prevByStart.set(s, list)
+          } else {
+            list.push(prevIdx)
+          }
+        }
+        for (let j = 0; j < remNext.length; j += 1) {
+          const nextIndex = remNext[j]!
+          if (assigned[nextIndex] !== undefined) continue
+          const nextNode = nextNodes[nextIndex]!
+          const candidates = prevByStart.get(nextNode.rawRange.start)
+          if (!candidates) continue
+          for (let c = 0; c < candidates.length; c += 1) {
+            const prevIdx = candidates[c]!
+            if (usedPrevious[prevIdx] === 1) continue
+            if (prevNodes[prevIdx]!.rawRange.end === nextNode.rawRange.end) {
+              claim(nextIndex, prevIdx)
+              break
+            }
+          }
+        }
+
+        // 2. Moved (exact text match) — indexed by text
+        const prevByText = new Map<string, number[]>()
+        for (let i = 0; i < remPrev.length; i += 1) {
+          const prevIdx = remPrev[i]!
+          if (usedPrevious[prevIdx] === 1) continue
+          const t = remPrevText[i]!
+          let list = prevByText.get(t)
+          if (!list) {
+            list = [prevIdx]
+            prevByText.set(t, list)
+          } else {
+            list.push(prevIdx)
+          }
+        }
+        for (let j = 0; j < remNext.length; j += 1) {
+          const nextIndex = remNext[j]!
+          if (assigned[nextIndex] !== undefined) continue
+          const candidates = prevByText.get(remNextText[j]!)
+          if (!candidates) continue
+          for (let c = 0; c < candidates.length; c += 1) {
+            const prevIdx = candidates[c]!
+            if (usedPrevious[prevIdx] === 0) {
+              claim(nextIndex, prevIdx)
+              break
+            }
+          }
+        }
+
+        // 3. Split (prefix match)
+        for (let j = 0; j < remNext.length; j += 1) {
+          const nextIndex = remNext[j]!
+          if (assigned[nextIndex] !== undefined) continue
+          const nextText = remNextText[j]!
+          const nextTrimmed = nextText.endsWith('\n')
+            ? nextText.slice(0, -1)
+            : nextText
+          for (let i = 0; i < remPrev.length; i += 1) {
+            const prevIdx = remPrev[i]!
+            if (usedPrevious[prevIdx] === 1) continue
+            const prevText = remPrevText[i]!
+            const prevTrimmed = prevText.endsWith('\n')
+              ? prevText.slice(0, -1)
+              : prevText
+            if (
+              prevText.startsWith(nextText) ||
+              nextText.startsWith(prevText) ||
+              prevText.startsWith(nextTrimmed) ||
+              nextText.startsWith(prevTrimmed)
+            ) {
+              claim(nextIndex, prevIdx)
+              break
+            }
+          }
+        }
+
+        // 4. Merged (adjacent leftover pair)
+        for (let j = 0; j < remNext.length; j += 1) {
+          const nextIndex = remNext[j]!
+          if (assigned[nextIndex] !== undefined) continue
+          const nextText = remNextText[j]!
+          for (let i = 0; i < remPrev.length - 1; i += 1) {
+            const left = remPrev[i]!
+            const right = remPrev[i + 1]!
+            if (usedPrevious[left] === 1 || usedPrevious[right] === 1) continue
+            if (canMergeSlices(remPrevText[i]!, remPrevText[i + 1]!, nextText)) {
+              usedPrevious[right] = 1
+              usedPreviousCount += 1
+              claim(nextIndex, left)
+              break
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const identities: string[] = new Array(nextLen)
+  for (let index = 0; index < nextLen; index += 1) {
+    identities[index] = assigned[index] ?? allocate(nextNodes[index]!.kind)
+  }
   return {
     identities,
     identityState: freezeIdentityState(nextOrdinalByKind),

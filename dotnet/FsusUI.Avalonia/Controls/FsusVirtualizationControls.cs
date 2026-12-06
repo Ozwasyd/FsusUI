@@ -117,6 +117,9 @@ public class FsusTableV2 : ContentControl
     AvaloniaProperty.Register<FsusTableV2, int>(nameof(Overscan), 2);
 
   private readonly Dictionary<(int Row, int Column), FsusTableV2CellContainer> realizedCells = [];
+  private readonly HashSet<(int Row, int Column)> desiredCellsScratch = [];
+  private readonly List<KeyValuePair<(int Row, int Column), FsusTableV2CellContainer>> staleCellsScratch = [];
+  private readonly List<(int Row, int Column)> missingCellsScratch = [];
   private readonly Dictionary<int, double> rowMeasurementCache = [];
   private readonly Queue<int> rowMeasurementOrder = [];
   private readonly Queue<FsusTableV2CellContainer> cellPool = [];
@@ -321,55 +324,75 @@ public class FsusTableV2 : ContentControl
       realizedRowCount,
       rowCount,
       FrozenRowCount,
-      Enumerable.Range(0, FixedData.Count));
-    var fixedColumns = Columns
-      .Select((column, index) => (column, index))
-      .Where(entry => entry.column.Fixed != FsusDataTableFixedColumn.None)
-      .Select(entry => entry.index);
+      FixedData.Count > 0 ? Enumerable.Range(0, FixedData.Count) : null);
+    List<int>? fixedColumns = null;
+    for (var colIndex = 0; colIndex < Columns.Count; colIndex += 1)
+    {
+      var entry = (column: Columns[colIndex], index: colIndex);
+      if (entry.column.Fixed != FsusDataTableFixedColumn.None)
+      {
+        fixedColumns ??= [];
+        fixedColumns.Add(entry.index);
+      }
+    }
     var columns = ResolveAxisIndices(
       realizedColumnStartIndex,
       realizedColumnCount,
       columnCount,
       FrozenColumnCount,
       fixedColumns);
-    var desired = new HashSet<(int Row, int Column)>();
-    foreach (var row in rows)
+
+    desiredCellsScratch.Clear();
+    for (var ri = 0; ri < rows.Length; ri += 1)
     {
-      foreach (var column in columns)
+      var r = rows[ri];
+      for (var ci = 0; ci < columns.Length; ci += 1)
       {
-        desired.Add((row, column));
+        desiredCellsScratch.Add((r, columns[ci]));
       }
     }
 
-    var staleCells = realizedCells
-      .Where(pair => !desired.Contains(pair.Key))
-      .ToArray();
-    var missingCells = desired
-      .Where(key => !realizedCells.ContainsKey(key))
-      .ToArray();
-    var reboundCount = Math.Min(staleCells.Length, missingCells.Length);
+    staleCellsScratch.Clear();
+    foreach (var pair in realizedCells)
+    {
+      if (!desiredCellsScratch.Contains(pair.Key))
+      {
+        staleCellsScratch.Add(pair);
+      }
+    }
+    missingCellsScratch.Clear();
+    foreach (var key in desiredCellsScratch)
+    {
+      if (!realizedCells.ContainsKey(key))
+      {
+        missingCellsScratch.Add(key);
+      }
+    }
+
+    var reboundCount = Math.Min(staleCellsScratch.Count, missingCellsScratch.Count);
     for (var position = 0; position < reboundCount; position++)
     {
-      var stale = staleCells[position];
+      var stale = staleCellsScratch[position];
       realizedCells.Remove(stale.Key);
-      realizedCells[missingCells[position]] = stale.Value;
+      realizedCells[missingCellsScratch[position]] = stale.Value;
       RecycledCellCount++;
     }
-    for (var position = reboundCount; position < staleCells.Length; position++)
+    for (var position = reboundCount; position < staleCellsScratch.Count; position++)
     {
-      var stale = staleCells[position];
+      var stale = staleCellsScratch[position];
       realizedCells.Remove(stale.Key);
       cellHost.Children.Remove(stale.Value);
       RecycleCell(stale.Value);
     }
-    for (var position = reboundCount; position < missingCells.Length; position++)
+    for (var position = reboundCount; position < missingCellsScratch.Count; position++)
     {
       var container = AcquireCell();
-      realizedCells[missingCells[position]] = container;
+      realizedCells[missingCellsScratch[position]] = container;
       cellHost.Children.Add(container);
     }
 
-    foreach (var key in desired)
+    var effectiveColumnWidth = Math.Max(1d, ColumnWidth);
+    foreach (var key in desiredCellsScratch)
     {
       var container = realizedCells[key];
       var sourceRow = ResolveSourceRow(key.Row);
@@ -380,7 +403,7 @@ public class FsusTableV2 : ContentControl
           ? ResolveCellContent(dataRow, column, sourceRow, key.Column)
           : $"R{sourceRow + 1} C{key.Column + 1}");
       container.Bind(key.Row, key.Column, content, CellTemplate, ColumnWidth, RowHeight);
-      Canvas.SetLeft(container, key.Column * Math.Max(1d, ColumnWidth));
+      Canvas.SetLeft(container, key.Column * effectiveColumnWidth);
       Canvas.SetTop(container, ResolveRowOffset(key.Row));
       container.Height = ResolveRowHeight(key.Row);
     }
@@ -745,22 +768,26 @@ public class FsusTableV2 : ContentControl
     rowContentHost.Height = cellHost.Height;
     if (RowContent is not null)
     {
+      var colCount = Columns.Count;
       foreach (var rowIndex in realizedRows)
       {
         var row = ResolveDataRow(ResolveSourceRow(rowIndex));
         if (row is null) continue;
+        var rowCells = new object?[colCount];
+        for (var colIndex = 0; colIndex < colCount; colIndex += 1)
+        {
+          rowCells[colIndex] = ResolveCellContent(row, Columns[colIndex], rowIndex, colIndex);
+        }
+        var rowTop = ResolveRowOffset(rowIndex);
+        var rowHeight = ResolveRowHeight(rowIndex);
         var presenter = new ContentControl
         {
           Content = new FsusTableV2RowContext(
-            Columns.Select(column => ResolveCellContent(
-              row,
-              column,
-              rowIndex,
-              Columns.IndexOf(column))).ToArray(),
+            rowCells,
             new Dictionary<string, object?>
             {
-              ["top"] = ResolveRowOffset(rowIndex),
-              ["height"] = ResolveRowHeight(rowIndex),
+              ["top"] = rowTop,
+              ["height"] = rowHeight,
               ["width"] = cellHost.Width,
             },
             Columns,
@@ -770,9 +797,9 @@ public class FsusTableV2 : ContentControl
             false),
           ContentTemplate = RowContent,
           Width = cellHost.Width,
-          Height = ResolveRowHeight(rowIndex),
+          Height = rowHeight,
         };
-        Canvas.SetTop(presenter, ResolveRowOffset(rowIndex));
+        Canvas.SetTop(presenter, rowTop);
         rowContentHost.Children.Add(presenter);
       }
     }
@@ -829,8 +856,14 @@ public class FsusTableV2 : ContentControl
     }
   }
 
-  private void EnsureRowSizeIndex() =>
-    rowSizeIndex.Ensure(EffectiveRowCount, EstimatedRowHeight ?? RowHeight, rowMeasurementCache);
+  private void EnsureRowSizeIndex()
+  {
+    if (EstimatedRowHeight is null)
+    {
+      return;
+    }
+    rowSizeIndex.Ensure(EffectiveRowCount, EstimatedRowHeight.Value, rowMeasurementCache);
+  }
 
   private double ResolveRowHeight(int rowIndex) =>
     EstimatedRowHeight is not null && rowMeasurementCache.TryGetValue(rowIndex, out var measured)
@@ -956,16 +989,13 @@ public class FsusTableV2 : ContentControl
       if (ReferenceEquals(left, right)) return 0;
       if (left is null) return -1;
       if (right is null) return 1;
-      if (left is IComparable comparable)
+      if (left is int li && right is int ri) return li.CompareTo(ri);
+      if (left is double ld && right is double rd) return ld.CompareTo(rd);
+      if (left is long ll && right is long rl) return ll.CompareTo(rl);
+      if (left is string ls && right is string rs) return string.Compare(ls, rs, StringComparison.CurrentCulture);
+      if (left is IComparable comparable && left.GetType().IsInstanceOfType(right))
       {
-        try
-        {
-          return comparable.CompareTo(right);
-        }
-        catch (ArgumentException)
-        {
-          // Fall through to invariant text comparison for mixed value types.
-        }
+        return comparable.CompareTo(right);
       }
       return string.Compare(
         Convert.ToString(left, CultureInfo.InvariantCulture),

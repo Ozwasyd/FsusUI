@@ -1,8 +1,7 @@
 import {
   MARKDOWN_RENDER_PARSER,
   MARKDOWN_RENDERER_VERSION,
-  normalizeMarkdownSource,
-  resolveMarkdownSourceIdentity,
+  resolveMarkdownSourceIdentityFromNormalized,
 } from './markdown'
 import { mergeMarkdownDirectiveSyntax } from './markdown-directive-syntax'
 import {
@@ -216,32 +215,90 @@ export const presentationForSyntaxKind = (
   throw new Error(`unregistered markdown editor projection kind: ${kind}`)
 }
 
+const DEFAULT_REQUIRED_SYNTAX_SET = new Set<string>(
+  MARKDOWN_EDITOR_REQUIRED_SYNTAX_KINDS,
+)
+let cachedDefaultParserKinds: readonly string[] | null = null
+
 export const validateMarkdownEditorSyntaxCoverage = (
   parserKinds: readonly string[] = readMarkdownParserSyntaxKinds(),
 ): true => {
-  const registered = new Set<string>(MARKDOWN_EDITOR_REQUIRED_SYNTAX_KINDS)
-  const supported = new Set(parserKinds)
-  const duplicate = parserKinds.filter(
-    (kind, index) => parserKinds.indexOf(kind) !== index,
-  )
-  const missing = MARKDOWN_EDITOR_REQUIRED_SYNTAX_KINDS.filter(
-    (kind) => !supported.has(kind),
-  )
-  const unregistered = parserKinds.filter((kind) => !registered.has(kind))
+  if (
+    cachedDefaultParserKinds !== null &&
+    parserKinds === cachedDefaultParserKinds
+  ) {
+    return true
+  }
+  const supported = new Set<string>()
+  const duplicate: string[] = []
+  const unregistered: string[] = []
+  for (let i = 0; i < parserKinds.length; i += 1) {
+    const kind = parserKinds[i]!
+    if (supported.has(kind)) {
+      duplicate.push(kind)
+    } else {
+      supported.add(kind)
+    }
+    if (!DEFAULT_REQUIRED_SYNTAX_SET.has(kind)) {
+      unregistered.push(kind)
+    }
+  }
+  const missing: string[] = []
+  for (let i = 0; i < MARKDOWN_EDITOR_REQUIRED_SYNTAX_KINDS.length; i += 1) {
+    const kind = MARKDOWN_EDITOR_REQUIRED_SYNTAX_KINDS[i]!
+    if (!supported.has(kind)) missing.push(kind)
+  }
   if (missing.length > 0 || unregistered.length > 0 || duplicate.length > 0) {
     throw new Error(
       `markdown projection syntax coverage drift: missing=${missing.join(',')}; unregistered=${unregistered.join(',')}; duplicate=${duplicate.join(',')}`,
     )
   }
+  if (parserKinds === readMarkdownParserSyntaxKinds()) {
+    cachedDefaultParserKinds = parserKinds
+  }
   return true
 }
 
 const utf8OffsetToNormalizedUtf16 = (normalized: string) => {
-  const table = new Map<number, number>()
+  const len = normalized.length
+  let isAscii = true
+  for (let i = 0; i < len; i += 1) {
+    if (normalized.charCodeAt(i) > 0x7f) {
+      isAscii = false
+      break
+    }
+  }
+  if (isAscii) {
+    return (offset: number) => {
+      if (offset < 0 || offset > len || (offset | 0) !== offset) {
+        throw new Error(
+          `parser UTF-8 offset ${offset} is outside the normalized source`,
+        )
+      }
+      return offset
+    }
+  }
+
+  let totalUtf8 = 0
+  for (let i = 0; i < len; i += 1) {
+    const code = normalized.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      totalUtf8 += 4
+      i += 1
+    } else if (code <= 0x7f) {
+      totalUtf8 += 1
+    } else if (code <= 0x7ff) {
+      totalUtf8 += 2
+    } else {
+      totalUtf8 += 3
+    }
+  }
+  const table = new Int32Array(totalUtf8 + 1)
+  table.fill(-1)
   let utf8Offset = 0
   let utf16Offset = 0
-  table.set(0, 0)
-  while (utf16Offset < normalized.length) {
+  table[0] = 0
+  while (utf16Offset < len) {
     const code = normalized.charCodeAt(utf16Offset)
     if (code >= 0xd800 && code <= 0xdbff) {
       utf8Offset += 4
@@ -256,111 +313,171 @@ const utf8OffsetToNormalizedUtf16 = (normalized: string) => {
       utf8Offset += 3
       utf16Offset += 1
     }
-    table.set(utf8Offset, utf16Offset)
+    table[utf8Offset] = utf16Offset
   }
   return (offset: number) => {
-    const mapped = table.get(offset)
-    if (mapped === undefined) {
-      throw new Error(`parser UTF-8 offset ${offset} is outside the normalized source`)
+    const mapped =
+      offset >= 0 && offset <= totalUtf8 ? table[offset] : -1
+    if (mapped === undefined || mapped < 0) {
+      throw new Error(
+        `parser UTF-8 offset ${offset} is outside the normalized source`,
+      )
     }
     return mapped
   }
 }
+
+const EMPTY_FROZEN_RANGES: readonly MarkdownEditorSourceRange[] = Object.freeze(
+  [],
+)
 
 export const createMarkdownEditorProjection = (
   rawSource: string,
 ): MarkdownEditorProjectionResult => {
   validateMarkdownEditorSyntaxCoverage()
   const coordinates = createMarkdownSourceCoordinateMap(rawSource)
-  const normalizedSource = normalizeMarkdownSource(rawSource)
-  if (coordinates.normalizedSource !== normalizedSource) {
-    throw new Error('projection identity drifted from normalizeMarkdownSource')
-  }
+  const normalizedSource = coordinates.normalizedSource
+  const sameRawAndNormalized = coordinates.rawSource === normalizedSource
 
-  const sourceIdentity = resolveMarkdownSourceIdentity(rawSource)
+  const sourceIdentity = resolveMarkdownSourceIdentityFromNormalized(
+    normalizedSource,
+    {},
+  )
   const parserNodes = collectMarkdownSyntaxNodesFromParser(normalizedSource)
   const directed = mergeMarkdownDirectiveSyntax(normalizedSource, parserNodes)
-  const parserProjectionNodes = [...directed.nodes].sort((left, right) => {
-    if (left.start !== right.start) return left.start - right.start
-    if (left.end !== right.end) return right.end - left.end
-    return left.kind.localeCompare(right.kind)
-  })
-  const nodes: MarkdownEditorSyntaxNode[] = []
+
+  let alreadySorted = true
+  const directedNodes = directed.nodes
+  for (let i = 1; i < directedNodes.length; i += 1) {
+    const prev = directedNodes[i - 1]!
+    const cur = directedNodes[i]!
+    if (
+      prev.start > cur.start ||
+      (prev.start === cur.start &&
+        (prev.end < cur.end ||
+          (prev.end === cur.end && prev.kind > cur.kind)))
+    ) {
+      alreadySorted = false
+      break
+    }
+  }
+  const parserProjectionNodes = alreadySorted
+    ? directedNodes
+    : [...directedNodes].sort((left, right) => {
+        if (left.start !== right.start) return left.start - right.start
+        if (left.end !== right.end) return right.end - left.end
+        return left.kind < right.kind ? -1 : left.kind > right.kind ? 1 : 0
+      })
+
+  const nodeCount = parserProjectionNodes.length
+  const nodes: MarkdownEditorSyntaxNode[] = new Array(nodeCount)
   const diagnostics: MarkdownEditorProjectionDiagnostic[] = []
   const toUtf16 = utf8OffsetToNormalizedUtf16(normalizedSource)
 
   const toNormalizedRange = (start: number, end: number) =>
     Object.freeze({ start: toUtf16(start), end: toUtf16(end) })
-  const toRawRange = (start: number, end: number) =>
-    Object.freeze(coordinates.toRawRange(toNormalizedRange(start, end)))
+  const toRawRangeFromNorm = (norm: MarkdownEditorSourceRange) =>
+    sameRawAndNormalized ? norm : Object.freeze(coordinates.toRawRange(norm))
 
-  const mapNormalizedRanges = (
+  const mapRangePair = (
     ranges: readonly { readonly start: number; readonly end: number }[],
-  ) => Object.freeze(ranges.map((range) => toNormalizedRange(range.start, range.end)))
-  const mapRawRanges = (
-    ranges: readonly { readonly start: number; readonly end: number }[],
-  ) => Object.freeze(ranges.map((range) => toRawRange(range.start, range.end)))
+  ): readonly [
+    readonly MarkdownEditorSourceRange[],
+    readonly MarkdownEditorSourceRange[],
+  ] => {
+    const len = ranges.length
+    if (len === 0) return [EMPTY_FROZEN_RANGES, EMPTY_FROZEN_RANGES]
+    const normList: MarkdownEditorSourceRange[] = new Array(len)
+    if (sameRawAndNormalized) {
+      for (let i = 0; i < len; i += 1) {
+        const r = ranges[i]!
+        normList[i] = toNormalizedRange(r.start, r.end)
+      }
+      const frozen = Object.freeze(normList)
+      return [frozen, frozen]
+    }
+    const rawList: MarkdownEditorSourceRange[] = new Array(len)
+    for (let i = 0; i < len; i += 1) {
+      const r = ranges[i]!
+      const norm = toNormalizedRange(r.start, r.end)
+      normList[i] = norm
+      rawList[i] = Object.freeze(coordinates.toRawRange(norm))
+    }
+    return [Object.freeze(normList), Object.freeze(rawList)]
+  }
 
-  for (const [index, node] of parserProjectionNodes.entries()) {
+  for (let index = 0; index < nodeCount; index += 1) {
+    const node = parserProjectionNodes[index]!
     const hasParent =
       Number.isInteger(node.parentStart) && Number.isInteger(node.parentEnd)
     const blockIdentity = `block:${sourceIdentity}:${index}`
-    const childNormalizedRanges = Object.freeze(
-      (node.children ?? []).map((child) =>
-        toNormalizedRange(child.start, child.end),
-      ),
+    const normalizedRange = toNormalizedRange(node.start, node.end)
+    const rawRange = toRawRangeFromNorm(normalizedRange)
+    const [normalizedContentRanges, rawContentRanges] = mapRangePair(
+      node.contentRanges,
     )
-    const childRawRanges = Object.freeze(
-      (node.children ?? []).map((child) => toRawRange(child.start, child.end)),
+    const [normalizedMarkerRanges, rawMarkerRanges] = mapRangePair(
+      node.markerRanges,
     )
-    const table =
+    const [childNormalizedRanges, childRawRanges] = node.children
+      ? mapRangePair(node.children)
+      : [EMPTY_FROZEN_RANGES, EMPTY_FROZEN_RANGES]
+    const parentNormalizedRange = hasParent
+      ? toNormalizedRange(node.parentStart as number, node.parentEnd as number)
+      : null
+    const parentRawRange = parentNormalizedRange
+      ? toRawRangeFromNorm(parentNormalizedRange)
+      : null
+
+    let table: MarkdownEditorTableSyntaxProjection | undefined
+    if (
       node.tableRows !== undefined &&
       node.tableSeparatorRow !== undefined &&
       node.tableAlignments !== undefined
-        ? Object.freeze({
-            rows: Object.freeze(
-              node.tableRows.map((row) =>
-                Object.freeze({
-                  normalizedRange: toNormalizedRange(row.start, row.end),
-                  rawRange: toRawRange(row.start, row.end),
-                  normalizedCellRanges: mapNormalizedRanges(row.cells),
-                  rawCellRanges: mapRawRanges(row.cells),
-                }),
-              ),
-            ),
-            separatorRow: node.tableSeparatorRow,
-            alignments: Object.freeze([...node.tableAlignments]),
-          })
-        : undefined
-    nodes.push(
-      Object.freeze({
-        blockIdentity,
-        kind: node.kind,
-        status: node.status,
-        diagnosticCode: node.diagnosticCode,
-        presentation:
-          node.status === 'malformed'
-            ? 'unsupported-error'
-            : presentationForSyntaxKind(node.kind),
-        normalizedRange: toNormalizedRange(node.start, node.end),
-        rawRange: toRawRange(node.start, node.end),
-        normalizedContentRanges: mapNormalizedRanges(node.contentRanges),
-        rawContentRanges: mapRawRanges(node.contentRanges),
-        normalizedMarkerRanges: mapNormalizedRanges(node.markerRanges),
-        rawMarkerRanges: mapRawRanges(node.markerRanges),
-        parentNormalizedRange: hasParent
-          ? toNormalizedRange(node.parentStart as number, node.parentEnd as number)
-          : null,
-        parentRawRange: hasParent
-          ? toRawRange(node.parentStart as number, node.parentEnd as number)
-          : null,
-        childNormalizedRanges,
-        childRawRanges,
-        ...(table ? { table } : {}),
-      }),
-    )
+    ) {
+      const rows = new Array<MarkdownEditorTableSyntaxRow>(
+        node.tableRows.length,
+      )
+      for (let r = 0; r < node.tableRows.length; r += 1) {
+        const row = node.tableRows[r]!
+        const rowNorm = toNormalizedRange(row.start, row.end)
+        const [normalizedCellRanges, rawCellRanges] = mapRangePair(row.cells)
+        rows[r] = Object.freeze({
+          normalizedRange: rowNorm,
+          rawRange: toRawRangeFromNorm(rowNorm),
+          normalizedCellRanges,
+          rawCellRanges,
+        })
+      }
+      table = Object.freeze({
+        rows: Object.freeze(rows),
+        separatorRow: node.tableSeparatorRow,
+        alignments: Object.freeze([...node.tableAlignments]),
+      })
+    }
+
+    nodes[index] = Object.freeze({
+      blockIdentity,
+      kind: node.kind,
+      status: node.status,
+      diagnosticCode: node.diagnosticCode,
+      presentation:
+        node.status === 'malformed'
+          ? 'unsupported-error'
+          : presentationForSyntaxKind(node.kind),
+      normalizedRange,
+      rawRange,
+      normalizedContentRanges,
+      rawContentRanges,
+      normalizedMarkerRanges,
+      rawMarkerRanges,
+      parentNormalizedRange,
+      parentRawRange,
+      childNormalizedRanges,
+      childRawRanges,
+      ...(table ? { table } : {}),
+    })
     if (node.status === 'malformed') {
-      const normalizedRange = toNormalizedRange(node.start, node.end)
       const parserDiagnostic = directed.diagnostics.find(
         (diagnostic) =>
           diagnostic.code === node.diagnosticCode &&
@@ -377,7 +494,7 @@ export const createMarkdownEditorProjection = (
             }`,
           blockIdentity,
           normalizedRange,
-          rawRange: toRawRange(node.start, node.end),
+          rawRange,
         }),
       )
     }
@@ -492,7 +609,9 @@ const tableProjectionsEquivalent = (
 export const transferMarkdownEditorProjection = (
   projection: MarkdownEditorProjectionResult,
 ): MarkdownEditorProjectionResult =>
-  JSON.parse(JSON.stringify(projection)) as MarkdownEditorProjectionResult
+  typeof structuredClone === 'function'
+    ? structuredClone(projection)
+    : (JSON.parse(JSON.stringify(projection)) as MarkdownEditorProjectionResult)
 
 export const createMarkdownEditorWorkerProjection = (
   rawSource: string,

@@ -171,28 +171,39 @@ export const FsusTable = defineComponent({
       }),
     )
     const viewportPx = computed(() => (typeof props.height === 'number' ? props.height : 400))
-    const visibleSlice = computed(() =>
-      computeVisibleSlice({
+    const visibleSlice = computed<ReturnType<typeof computeVisibleSlice>>((previous) => {
+      const next = computeVisibleSlice({
         virtualized: isVirtualized.value,
         rowCount: flatRows.value.length,
-        scrollTop: state.scrollTop.value,
+        scrollTop: isVirtualized.value ? state.scrollTop.value : 0,
         rowHeight: props.rowHeight,
         viewportPx: viewportPx.value,
-      }),
-    )
+      })
+      if (
+        previous &&
+        previous.start === next.start &&
+        previous.end === next.end &&
+        previous.topPad === next.topPad &&
+        previous.bottomPad === next.bottomPad
+      ) {
+        return previous
+      }
+      return next
+    })
 
     const { allSelected, toggleAll } = state.createSelectionHelpers(flatRows)
 
-    const summaryValues = computed(() =>
-      computeSummaryValues({
-        showSummary: props.showSummary,
+    const summaryValues = computed(() => {
+      if (!props.showSummary) return []
+      return computeSummaryValues({
+        showSummary: true,
         leafColumns: leafColumns.value,
         rows: flatRows.value.map((r) => r.row),
         summaryMethod: props.summaryMethod,
         sumText: props.sumText,
         defaultSumText: t('table.sumText'),
-      }),
-    )
+      })
+    })
 
     const effectiveResponsiveMode = computed<FsusTableResponsiveMode>(() => {
       if (props.responsive === 'scroll' || props.responsive === 'stack') return props.responsive

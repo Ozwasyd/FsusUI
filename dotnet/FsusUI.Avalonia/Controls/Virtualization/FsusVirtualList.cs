@@ -58,12 +58,22 @@ public delegate ValueTask<IReadOnlyList<FsusVirtualListItem>> FsusVirtualListSou
 
 public class FsusVirtualList : ContentControl
 {
+  private static readonly string[] StateClasses =
+  [
+    "fsus-ready",
+    "fsus-empty",
+    "fsus-loading",
+    "fsus-error",
+  ];
+
   private readonly Dictionary<int, double> measurementCache = [];
   private readonly Queue<int> measurementOrder = [];
   private readonly List<FsusRealizedVirtualItem> realizedItems = [];
   private readonly List<FsusVirtualListItem> loadedItems = [];
   private readonly Dictionary<int, FsusVirtualListItem> loadedItemsByIndex = [];
   private readonly Dictionary<int, FsusVirtualListItemContainer> realizedContainers = [];
+  private readonly List<KeyValuePair<int, FsusVirtualListItemContainer>> staleContainersScratch = [];
+  private readonly List<int> missingIndicesScratch = [];
   private readonly Dictionary<int, string> retainedItemKeys = [];
   private readonly Queue<FsusVirtualListItemContainer> containerPool = [];
   private readonly FsusVariableSizeIndex variableSizeIndex = new();
@@ -217,37 +227,43 @@ public class FsusVirtualList : ContentControl
     var anchorIndex = ResolveIndexFromOffset(ScrollOffset);
     var startIndex = Math.Clamp(anchorIndex - Overscan, 0, Math.Max(0, ItemCount - visibleCount));
     var endIndex = Math.Min(ItemCount, startIndex + visibleCount);
-    var desired = new HashSet<int>();
+
+    staleContainersScratch.Clear();
+    foreach (var pair in realizedContainers)
+    {
+      if (pair.Key < startIndex || pair.Key >= endIndex)
+      {
+        staleContainersScratch.Add(pair);
+      }
+    }
+    missingIndicesScratch.Clear();
     for (var index = startIndex; index < endIndex; index++)
     {
-      desired.Add(index);
+      if (!realizedContainers.ContainsKey(index))
+      {
+        missingIndicesScratch.Add(index);
+      }
     }
 
-    var staleContainers = realizedContainers
-      .Where(pair => !desired.Contains(pair.Key))
-      .ToArray();
-    var missingIndices = desired
-      .Where(index => !realizedContainers.ContainsKey(index))
-      .ToArray();
-    var reboundCount = Math.Min(staleContainers.Length, missingIndices.Length);
+    var reboundCount = Math.Min(staleContainersScratch.Count, missingIndicesScratch.Count);
     for (var position = 0; position < reboundCount; position++)
     {
-      var stale = staleContainers[position];
+      var stale = staleContainersScratch[position];
       realizedContainers.Remove(stale.Key);
-      realizedContainers[missingIndices[position]] = stale.Value;
+      realizedContainers[missingIndicesScratch[position]] = stale.Value;
       RecycledContainerCount++;
     }
-    for (var position = reboundCount; position < staleContainers.Length; position++)
+    for (var position = reboundCount; position < staleContainersScratch.Count; position++)
     {
-      var stale = staleContainers[position];
+      var stale = staleContainersScratch[position];
       realizedContainers.Remove(stale.Key);
       itemHost.Children.Remove(stale.Value);
       RecycleContainer(stale.Value);
     }
-    for (var position = reboundCount; position < missingIndices.Length; position++)
+    for (var position = reboundCount; position < missingIndicesScratch.Count; position++)
     {
       var container = AcquireContainer();
-      realizedContainers[missingIndices[position]] = container;
+      realizedContainers[missingIndicesScratch[position]] = container;
       itemHost.Children.Add(container);
     }
 
@@ -722,8 +738,14 @@ public class FsusVirtualList : ContentControl
     realizedContainers.Clear();
   }
 
-  private void EnsureVariableIndex() =>
+  private void EnsureVariableIndex()
+  {
+    if (SizeMode != FsusVirtualSizeMode.Variable)
+    {
+      return;
+    }
     variableSizeIndex.Ensure(ItemCount, FixedItemSize, measurementCache);
+  }
 
   private double ResolveTotalSize()
   {
@@ -793,11 +815,21 @@ public class FsusVirtualList : ContentControl
     var stateName = EffectiveStateName();
     if (!string.Equals(lastStateName, stateName, StringComparison.Ordinal))
     {
-      foreach (var className in new[] { "fsus-ready", "fsus-empty", "fsus-loading", "fsus-error" })
+      var targetClass = stateName switch
       {
-        FsusComponentClasses.Ensure(this, className, false);
+        "loading" => StateClasses[2],
+        "error" => StateClasses[3],
+        "empty" => StateClasses[1],
+        _ => StateClasses[0],
+      };
+      for (var i = 0; i < StateClasses.Length; i += 1)
+      {
+        if (!ReferenceEquals(StateClasses[i], targetClass))
+        {
+          FsusComponentClasses.Ensure(this, StateClasses[i], false);
+        }
       }
-      FsusComponentClasses.Ensure(this, $"fsus-{stateName}", true);
+      FsusComponentClasses.Ensure(this, targetClass, true);
       lastStateName = stateName;
     }
 

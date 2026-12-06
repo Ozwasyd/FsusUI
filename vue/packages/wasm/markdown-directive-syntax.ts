@@ -18,33 +18,44 @@ export interface MarkdownDirectiveCollectResult {
   readonly embeds: readonly MarkdownEmbedNode[]
 }
 
-const utf16ToUtf8 = (source: string, utf16: number): number => {
-  let utf8 = 0
-  let index = 0
-  while (index < utf16 && index < source.length) {
-    const code = source.charCodeAt(index)
-    if (code >= 0xd800 && code <= 0xdbff) {
-      utf8 += 4
-      index += 2
-    } else if (code <= 0x7f) {
-      utf8 += 1
-      index += 1
-    } else if (code <= 0x7ff) {
-      utf8 += 2
-      index += 1
-    } else {
-      utf8 += 3
-      index += 1
+const EMPTY_DIAGNOSTICS: readonly MarkdownDirectiveDiagnostic[] = Object.freeze([])
+
+const createUtf16ToUtf8Converter = (source: string) => {
+  const len = source.length
+  let isAscii = true
+  for (let i = 0; i < len; i += 1) {
+    if (source.charCodeAt(i) > 0x7f) {
+      isAscii = false
+      break
     }
   }
-  return utf8
+  if (isAscii) {
+    return (utf16: number) => (utf16 < len ? utf16 : len)
+  }
+  const table = new Uint32Array(len + 1)
+  let utf8 = 0
+  let i = 0
+  while (i < len) {
+    table[i] = utf8
+    const code = source.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      table[i + 1] = utf8
+      utf8 += 4
+      i += 2
+    } else if (code <= 0x7f) {
+      utf8 += 1
+      i += 1
+    } else if (code <= 0x7ff) {
+      utf8 += 2
+      i += 1
+    } else {
+      utf8 += 3
+      i += 1
+    }
+  }
+  table[len] = utf8
+  return (utf16: number) => table[utf16 < len ? utf16 : len]!
 }
-
-const overlaps = (
-  node: MarkdownParserSyntaxNode,
-  start: number,
-  end: number,
-) => node.start < end && start < node.end
 
 /**
  * Fold unique directive grammar into the sole projection parser node list.
@@ -57,6 +68,17 @@ export const mergeMarkdownDirectiveSyntax = (
   const embeds = collectMarkdownEmbedNodes(normalizedSource)
   const captions = collectMarkdownCaptionNodes(normalizedSource)
   const anchors = collectMarkdownAnchorNodes(normalizedSource)
+
+  // Fast path: 99%+ of documents have zero custom directives -> zero scanning/filtering
+  if (embeds.length === 0 && captions.length === 0 && anchors.length === 0) {
+    return Object.freeze({
+      nodes: parserNodes as MarkdownParserSyntaxNode[],
+      diagnostics: EMPTY_DIAGNOSTICS,
+      embeds,
+    })
+  }
+
+  const utf16ToUtf8 = createUtf16ToUtf8Converter(normalizedSource)
   const diagnostics: MarkdownDirectiveDiagnostic[] = []
   const extra: MarkdownParserSyntaxNode[] = []
 
@@ -68,11 +90,11 @@ export const mergeMarkdownDirectiveSyntax = (
     markerRanges: readonly { readonly start: number; readonly end: number }[],
     diagnostic?: { readonly code: string; readonly message: string },
   ) => {
-    const start = utf16ToUtf8(normalizedSource, lineStart)
+    const start = utf16ToUtf8(lineStart)
     const atLineStart =
       lineStart === 0 || normalizedSource[lineStart - 1] === '\n'
     const end =
-      utf16ToUtf8(normalizedSource, lineEnd) +
+      utf16ToUtf8(lineEnd) +
       (atLineStart && normalizedSource[lineEnd] === '\n' ? 1 : 0)
     const mapRanges = (
       ranges: readonly { readonly start: number; readonly end: number }[],
@@ -80,8 +102,8 @@ export const mergeMarkdownDirectiveSyntax = (
       Object.freeze(
         ranges.map((range) =>
           Object.freeze({
-            start: utf16ToUtf8(normalizedSource, range.start),
-            end: utf16ToUtf8(normalizedSource, range.end),
+            start: utf16ToUtf8(range.start),
+            end: utf16ToUtf8(range.end),
           }),
         ),
       )
@@ -105,7 +127,8 @@ export const mergeMarkdownDirectiveSyntax = (
   }
 
   for (const group of [embeds, captions, anchors]) {
-    for (const directive of group) {
+    for (let i = 0; i < group.length; i += 1) {
+      const directive = group[i]!
       if (directive.ok === false) {
         pushDirective(
           'malformed',
@@ -132,7 +155,37 @@ export const mergeMarkdownDirectiveSyntax = (
     }
   }
 
-  const kept = parserNodes.filter((node) => {
+  // Sort extra directives by start for O(log D) overlap rejection instead of O(P * D)
+  const extraSorted =
+    extra.length > 1
+      ? [...extra].sort((left, right) => left.start - right.start)
+      : extra
+  const extraPrefixMaxEnd = new Uint32Array(extraSorted.length)
+  let maxEnd = 0
+  for (let i = 0; i < extraSorted.length; i += 1) {
+    const e = extraSorted[i]!.end
+    if (e > maxEnd) maxEnd = e
+    extraPrefixMaxEnd[i] = maxEnd
+  }
+
+  const hasOverlappingExtra = (start: number, end: number) => {
+    let lo = 0
+    let hi = extraSorted.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (extraSorted[mid]!.start < end) lo = mid + 1
+      else hi = mid
+    }
+    for (let i = lo - 1; i >= 0; i -= 1) {
+      if (extraPrefixMaxEnd[i]! <= start) break
+      if (extraSorted[i]!.end > start) return true
+    }
+    return false
+  }
+
+  const kept: MarkdownParserSyntaxNode[] = []
+  for (let i = 0; i < parserNodes.length; i += 1) {
+    const node = parserNodes[i]!
     if (
       node.kind !== 'paragraph' &&
       node.kind !== 'malformed' &&
@@ -140,13 +193,19 @@ export const mergeMarkdownDirectiveSyntax = (
       node.kind !== 'caption' &&
       node.kind !== 'anchor'
     ) {
-      return true
+      kept.push(node)
+      continue
     }
-    return !extra.some((directive) => overlaps(node, directive.start, directive.end))
-  })
+    if (!hasOverlappingExtra(node.start, node.end)) {
+      kept.push(node)
+    }
+  }
+  for (let i = 0; i < extra.length; i += 1) {
+    kept.push(extra[i]!)
+  }
 
   return Object.freeze({
-    nodes: [...kept, ...extra],
+    nodes: kept,
     diagnostics: Object.freeze(diagnostics),
     embeds,
   })

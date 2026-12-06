@@ -40,13 +40,17 @@ watch(
 )
 
 watch(
-  () => motion,
-  (cfg) => {
-    if (typeof document === 'undefined' || !cfg) return
-    if (cfg.mode) document.documentElement.dataset.fsusMotion = cfg.mode
-    if (cfg.preset) document.documentElement.dataset.fsusMotionPreset = cfg.preset
+  () => [motion?.mode, motion?.preset] as const,
+  ([mode, preset]) => {
+    if (typeof document === 'undefined') return
+    if (mode && document.documentElement.dataset.fsusMotion !== mode) {
+      document.documentElement.dataset.fsusMotion = mode
+    }
+    if (preset && document.documentElement.dataset.fsusMotionPreset !== preset) {
+      document.documentElement.dataset.fsusMotionPreset = preset
+    }
   },
-  { immediate: true, deep: true },
+  { immediate: true },
 )
 </script>
 

@@ -16,6 +16,7 @@ export type FsusCheckboxValue = string | number | boolean
 
 interface CheckboxGroupContext {
   modelValue: FsusCheckboxValue[]
+  checkedSet: Set<FsusCheckboxValue>
   disabled: boolean
   size: FsusSize
   min?: number
@@ -57,10 +58,13 @@ export const FsusCheckboxGroup = defineComponent({
       formItem?.value.notifyTrigger('change')
     }
 
+    const checkedSet = computed(() => new Set(props.modelValue))
+
     provide(
       CHECKBOX_GROUP_KEY,
       computed(() => ({
         modelValue: props.modelValue,
+        checkedSet: checkedSet.value,
         disabled: props.disabled || Boolean(formItem?.value.disabled),
         size: resolvedSize.value,
         min: props.min,
@@ -94,7 +98,7 @@ export const FsusCheckbox = defineComponent({
     )
     const isChecked = computed(() =>
       group && props.value !== undefined
-        ? group.value.modelValue.includes(props.value)
+        ? group.value.checkedSet.has(props.value)
         : props.modelValue,
     )
     const isDisabled = computed(

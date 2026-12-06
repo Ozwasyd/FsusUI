@@ -53,6 +53,9 @@ const isEmptyValue = (value: unknown): boolean => {
   return false
 }
 
+const HAS_URL_CAN_PARSE = typeof URL !== 'undefined' && typeof URL.canParse === 'function'
+const VALID_RESULT: FsusFieldValidationResult = { valid: true, message: '' }
+
 const checkType = (value: unknown, type: NonNullable<FsusValidationRule['type']>): boolean => {
   switch (type) {
     case 'string':
@@ -69,6 +72,7 @@ const checkType = (value: unknown, type: NonNullable<FsusValidationRule['type']>
       return isString(value) && EMAIL_RE.test(value)
     case 'url':
       if (!isString(value)) return false
+      if (HAS_URL_CAN_PARSE) return URL.canParse(value)
       try {
         new URL(value)
         return true
@@ -81,42 +85,44 @@ const checkType = (value: unknown, type: NonNullable<FsusValidationRule['type']>
 export const isStandardSchema = (value: unknown): value is FsusStandardSchemaV1 =>
   Boolean(value && typeof value === 'object' && '~standard' in value)
 
-export const validateRule = async (
+const validateRuleSyncPart = (
   rule: FsusValidationRule,
   value: unknown,
-  model: Record<string, unknown> = {},
-  fieldLabel = 'Field',
-): Promise<FsusFieldValidationResult> => {
+  empty: boolean,
+  fieldLabel: string,
+): FsusFieldValidationResult | null => {
   const defaultMsg = rule.message
 
-  if (rule.required && isEmptyValue(value)) {
+  if (rule.required && empty) {
     return { valid: false, message: defaultMsg ?? `${fieldLabel} is required` }
   }
 
-  if (isEmptyValue(value) && !rule.validator && !rule.schema) {
-    return { valid: true, message: '' }
+  if (empty && !rule.validator && !rule.schema) {
+    return VALID_RESULT
   }
 
   if (rule.type && !checkType(value, rule.type)) {
     return { valid: false, message: defaultMsg ?? `${fieldLabel} must be a valid ${rule.type}` }
   }
 
-  const measure =
-    isString(value) || isArray(value)
-      ? value.length
-      : isNumber(value)
-        ? value
-        : undefined
+  if (rule.len !== undefined || rule.min !== undefined || rule.max !== undefined) {
+    const measure =
+      isString(value) || isArray(value)
+        ? value.length
+        : isNumber(value)
+          ? value
+          : undefined
 
-  if (measure !== undefined) {
-    if (rule.len !== undefined && measure !== rule.len) {
-      return { valid: false, message: defaultMsg ?? `${fieldLabel} length must be ${rule.len}` }
-    }
-    if (rule.min !== undefined && measure < rule.min) {
-      return { valid: false, message: defaultMsg ?? `${fieldLabel} must be at least ${rule.min}` }
-    }
-    if (rule.max !== undefined && measure > rule.max) {
-      return { valid: false, message: defaultMsg ?? `${fieldLabel} must be at most ${rule.max}` }
+    if (measure !== undefined) {
+      if (rule.len !== undefined && measure !== rule.len) {
+        return { valid: false, message: defaultMsg ?? `${fieldLabel} length must be ${rule.len}` }
+      }
+      if (rule.min !== undefined && measure < rule.min) {
+        return { valid: false, message: defaultMsg ?? `${fieldLabel} must be at least ${rule.min}` }
+      }
+      if (rule.max !== undefined && measure > rule.max) {
+        return { valid: false, message: defaultMsg ?? `${fieldLabel} must be at most ${rule.max}` }
+      }
     }
   }
 
@@ -124,6 +130,16 @@ export const validateRule = async (
     return { valid: false, message: defaultMsg ?? `${fieldLabel} format is invalid` }
   }
 
+  return null
+}
+
+const validateRuleAsyncPart = async (
+  rule: FsusValidationRule,
+  value: unknown,
+  model: Record<string, unknown>,
+  fieldLabel: string,
+): Promise<FsusFieldValidationResult> => {
+  const defaultMsg = rule.message
   if (rule.schema && isStandardSchema(rule.schema)) {
     const out = await rule.schema['~standard'].validate(value)
     if (out.issues && out.issues.length > 0) {
@@ -151,20 +167,79 @@ export const validateRule = async (
   return { valid: true, message: '' }
 }
 
-export const validateRules = async (
+export const validateRule = (
+  rule: FsusValidationRule,
+  value: unknown,
+  model: Record<string, unknown> = {},
+  fieldLabel = 'Field',
+): Promise<FsusFieldValidationResult> => {
+  const syncResult = validateRuleSyncPart(rule, value, isEmptyValue(value), fieldLabel)
+  if (syncResult !== null) {
+    return Promise.resolve(
+      syncResult === VALID_RESULT ? { valid: true, message: '' } : syncResult,
+    )
+  }
+  if (!rule.schema && !rule.validator) {
+    return Promise.resolve({ valid: true, message: '' })
+  }
+  return validateRuleAsyncPart(rule, value, model, fieldLabel)
+}
+
+const ruleMatchesTrigger = (
+  ruleTrigger: FsusValidationRule['trigger'],
+  trigger: FsusValidationTrigger,
+): boolean => {
+  if (!ruleTrigger) return true
+  return Array.isArray(ruleTrigger)
+    ? ruleTrigger.includes(trigger)
+    : ruleTrigger === trigger
+}
+
+export const validateRules = (
   rules: readonly FsusValidationRule[],
   value: unknown,
   model: Record<string, unknown> = {},
   fieldLabel = 'Field',
   trigger?: FsusValidationTrigger,
 ): Promise<FsusFieldValidationResult> => {
-  for (const rule of rules) {
-    if (trigger && trigger !== 'submit' && rule.trigger) {
-      const triggers = Array.isArray(rule.trigger) ? rule.trigger : [rule.trigger]
-      if (!triggers.includes(trigger)) continue
+  const len = rules.length
+  if (len === 0) return Promise.resolve({ valid: true, message: '' })
+
+  const filterTrigger = trigger && trigger !== 'submit' ? trigger : undefined
+  const empty = isEmptyValue(value)
+
+  for (let i = 0; i < len; i += 1) {
+    const rule = rules[i]!
+    if (filterTrigger && !ruleMatchesTrigger(rule.trigger, filterTrigger)) {
+      continue
     }
-    const res = await validateRule(rule, value, model, fieldLabel)
-    if (!res.valid) return res
+    const syncResult = validateRuleSyncPart(rule, value, empty, fieldLabel)
+    if (syncResult !== null) {
+      if (!syncResult.valid) return Promise.resolve(syncResult)
+      continue
+    }
+    if (rule.schema || rule.validator) {
+      return (async () => {
+        const asyncRes = await validateRuleAsyncPart(rule, value, model, fieldLabel)
+        if (!asyncRes.valid) return asyncRes
+        for (let j = i + 1; j < len; j += 1) {
+          const nextRule = rules[j]!
+          if (filterTrigger && !ruleMatchesTrigger(nextRule.trigger, filterTrigger)) {
+            continue
+          }
+          const nextSync = validateRuleSyncPart(nextRule, value, empty, fieldLabel)
+          if (nextSync !== null) {
+            if (!nextSync.valid) return nextSync
+            continue
+          }
+          if (nextRule.schema || nextRule.validator) {
+            const nextAsync = await validateRuleAsyncPart(nextRule, value, model, fieldLabel)
+            if (!nextAsync.valid) return nextAsync
+          }
+        }
+        return { valid: true, message: '' }
+      })()
+    }
   }
-  return { valid: true, message: '' }
+  return Promise.resolve({ valid: true, message: '' })
 }

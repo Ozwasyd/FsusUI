@@ -47,19 +47,54 @@ export const findLastIndex = <T>(
   return -1
 }
 
+const PATH_BRACKET_RE = /\[(\d+)\]/g
+const DIGITS_ONLY_RE = /^\d+$/
+const PATH_SEGMENTS_CACHE = new Map<string, readonly string[]>()
+const MAX_PATH_CACHE = 512
+
+const resolvePathSegments = (path: string): readonly string[] => {
+  const cached = PATH_SEGMENTS_CACHE.get(path)
+  if (cached !== undefined) return cached
+  const normalized = path.includes('[')
+    ? path.replace(PATH_BRACKET_RE, '.$1')
+    : path
+  const raw = normalized.split('.')
+  const segments: string[] = []
+  for (let i = 0; i < raw.length; i += 1) {
+    const part = raw[i]!
+    if (part.length > 0) segments.push(part)
+  }
+  if (PATH_SEGMENTS_CACHE.size >= MAX_PATH_CACHE) {
+    PATH_SEGMENTS_CACHE.clear()
+  }
+  PATH_SEGMENTS_CACHE.set(path, segments)
+  return segments
+}
+
 export const getByPath = <T = unknown>(
   obj: unknown,
   path: string | readonly string[],
   fallback?: T,
 ): T | undefined => {
   if (!isObject(obj)) return fallback
-  const segments = isString(path)
-    ? path.replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean)
-    : path
+  if (typeof path === 'string') {
+    if (!path.includes('.') && !path.includes('[')) {
+      if (path.length === 0) return obj as unknown as T
+      const val = (obj as Record<string, unknown>)[path]
+      return (val === undefined ? fallback : val) as T | undefined
+    }
+    const segments = resolvePathSegments(path)
+    let cur: any = obj
+    for (let i = 0; i < segments.length; i += 1) {
+      if (cur == null) return fallback
+      cur = cur[segments[i]!]
+    }
+    return (cur === undefined ? fallback : cur) as T | undefined
+  }
   let cur: any = obj
-  for (const seg of segments) {
+  for (let i = 0; i < path.length; i += 1) {
     if (cur == null) return fallback
-    cur = cur[seg]
+    cur = cur[path[i]!]
   }
   return (cur === undefined ? fallback : cur) as T | undefined
 }
@@ -69,16 +104,26 @@ export const setByPath = (
   path: string | readonly string[],
   value: unknown,
 ): void => {
-  const segments = isString(path)
-    ? path.replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean)
-    : path
+  if (typeof path === 'string' && !path.includes('.') && !path.includes('[')) {
+    if (
+      path.length === 0 ||
+      path === '__proto__' ||
+      path === 'constructor' ||
+      path === 'prototype'
+    ) {
+      return
+    }
+    obj[path] = value
+    return
+  }
+  const segments = typeof path === 'string' ? resolvePathSegments(path) : path
   if (segments.length === 0) return
   let cur: Record<string, any> = obj
   for (let i = 0; i < segments.length - 1; i++) {
     const seg = segments[i]!
     if (seg === '__proto__' || seg === 'constructor' || seg === 'prototype') return
     if (!isObject(cur[seg])) {
-      cur[seg] = /^\d+$/.test(segments[i + 1]!) ? [] : {}
+      cur[seg] = DIGITS_ONLY_RE.test(segments[i + 1]!) ? [] : {}
     }
     cur = cur[seg]
   }
@@ -110,23 +155,94 @@ export const omit = <T extends Record<string, any>, K extends keyof T>(
   return out as Omit<T, K>
 }
 
-export const deepClone = <T>(value: T): T => {
-  if (!isObject(value)) return value
-  if (typeof structuredClone === 'function') {
-    try {
-      return structuredClone(value)
-    } catch {
-      // Fallback for functions/proxies/DOM nodes
-    }
+const unwrapReactiveRaw = (value: unknown): unknown => {
+  let cur = value as { __v_raw?: unknown } | null
+  while (cur && typeof cur === 'object' && cur.__v_raw !== undefined) {
+    cur = cur.__v_raw as { __v_raw?: unknown } | null
+  }
+  return cur
+}
+
+const deepCloneInternal = <T>(
+  input: T,
+  seen: WeakMap<object, unknown> | null,
+): T => {
+  if (input === null || typeof input !== 'object') return input
+  const value = unwrapReactiveRaw(input) as T
+  if (value === null || typeof value !== 'object') return value
+  if (seen) {
+    const existing = seen.get(value as unknown as object)
+    if (existing !== undefined) return existing as T
   }
   if (value instanceof Date) return new Date(value.getTime()) as T
   if (value instanceof RegExp) return new RegExp(value.source, value.flags) as T
-  if (Array.isArray(value)) return value.map((item) => deepClone(item)) as T
-  const out: Record<string, any> = {}
-  for (const key of Object.keys(value)) {
-    out[key] = deepClone((value as Record<string, any>)[key])
+  if (Array.isArray(value)) {
+    const len = value.length
+    const out = new Array(len)
+    const map = seen ?? new WeakMap<object, unknown>()
+    map.set(value as unknown as object, out)
+    for (let i = 0; i < len; i += 1) {
+      const item = value[i]
+      out[i] =
+        item !== null && typeof item === 'object'
+          ? deepCloneInternal(item, map)
+          : item
+    }
+    return out as T
+  }
+  if (value instanceof Map) {
+    const out = new Map()
+    const map = seen ?? new WeakMap<object, unknown>()
+    map.set(value as unknown as object, out)
+    value.forEach((v, k) => {
+      out.set(deepCloneInternal(k, map), deepCloneInternal(v, map))
+    })
+    return out as T
+  }
+  if (value instanceof Set) {
+    const out = new Set()
+    const map = seen ?? new WeakMap<object, unknown>()
+    map.set(value as unknown as object, out)
+    value.forEach((v) => {
+      out.add(deepCloneInternal(v, map))
+    })
+    return out as T
+  }
+  if (ArrayBuffer.isView(value)) {
+    const Ctor = (value as { constructor: new (buf: ArrayBufferLike) => unknown })
+      .constructor
+    if (value instanceof DataView) {
+      return new DataView(
+        value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength),
+      ) as T
+    }
+    return new Ctor(
+      value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength),
+    ) as T
+  }
+  if (value instanceof ArrayBuffer) {
+    return value.slice(0) as T
+  }
+
+  const out: Record<string, unknown> = {}
+  const map = seen ?? new WeakMap<object, unknown>()
+  map.set(value as unknown as object, out)
+  const record = value as Record<string, unknown>
+  const keys = Object.keys(record)
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!
+    const item = record[key]
+    out[key] =
+      item !== null && typeof item === 'object'
+        ? deepCloneInternal(item, map)
+        : item
   }
   return out as T
+}
+
+export const deepClone = <T>(value: T): T => {
+  if (value === null || typeof value !== 'object') return value
+  return deepCloneInternal(value, null)
 }
 
 export const deepMerge = <T extends Record<string, any>>(
@@ -180,27 +296,36 @@ const HTML_ESCAPE_MAP: Record<string, string> = {
   "'": '&#39;',
 }
 
+const HTML_ESCAPE_RE = /[&<>"']/g
+const REGEXP_ESCAPE_RE = /[.*+?^${}()|[\]\\]/g
+const KEBAB_UPPER_RE = /([a-z0-9])([A-Z])/g
+const KEBAB_SEP_RE = /[\s_]+/g
+const CAMEL_SEP_RE = /[-_\s]+([a-zA-Z0-9])/g
+const NUMERIC_UNIT_RE = /^-?\d+(?:\.\d+)?$/
+
 export const escapeHtml = (input: string): string =>
-  input.replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch]!)
+  input.replace(HTML_ESCAPE_RE, (ch) => HTML_ESCAPE_MAP[ch]!)
 
 export const escapeRegExp = (input: string): string =>
-  input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  input.replace(REGEXP_ESCAPE_RE, '\\$&')
 
 export const kebabCase = (str: string): string =>
   str
-    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
-    .replace(/[\s_]+/g, '-')
+    .replace(KEBAB_UPPER_RE, '$1-$2')
+    .replace(KEBAB_SEP_RE, '-')
     .toLowerCase()
 
 export const camelCase = (str: string): string =>
-  str.replace(/[-_\s]+([a-zA-Z0-9])/g, (_, ch: string) => ch.toUpperCase())
+  str.replace(CAMEL_SEP_RE, (_, ch: string) => ch.toUpperCase())
 
 export const addUnit = (value?: string | number, unit = 'px'): string | undefined => {
   if (isNil(value) || value === '') return undefined
-  if (isNumber(value) || /^-?\d+(?:\.\d+)?$/.test(String(value).trim())) {
-    return `${value}${unit}`
+  if (isNumber(value)) return `${value}${unit}`
+  const str = String(value)
+  if (NUMERIC_UNIT_RE.test(str.trim())) {
+    return `${str}${unit}`
   }
-  return String(value)
+  return str
 }
 
 export interface DebouncedFn<T extends (...args: any[]) => any> {

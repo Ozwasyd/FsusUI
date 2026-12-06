@@ -52,5 +52,5 @@ export const createFsusUI = (defaultOptions: FsusUIPluginOptions = {}): Plugin =
   },
 })
 
-export const FsusUI = createFsusUI()
+export const FsusUI = /*#__PURE__*/ createFsusUI()
 export default FsusUI

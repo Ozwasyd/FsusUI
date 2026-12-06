@@ -76,12 +76,22 @@ export const loadMermaidRuntime = async () => {
   return mermaidRuntimePromise
 }
 
-export const loadKatexRuntime = async () =>
-  resolveDefaultModule<KatexRuntime>(
-    (await import('katex')) as unknown as
-      | KatexRuntime
-      | { default?: KatexRuntime },
-  )
+let katexRuntimePromise: Promise<KatexRuntime> | null = null
+
+export const loadKatexRuntime = async () => {
+  katexRuntimePromise ??= import('katex')
+    .then((module) =>
+      resolveDefaultModule<KatexRuntime>(
+        module as unknown as KatexRuntime | { default?: KatexRuntime },
+      ),
+    )
+    .catch((error) => {
+      katexRuntimePromise = null
+      throw error
+    })
+
+  return katexRuntimePromise
+}
 
 const shikiLanguageLoaders = {
   bash: () => import('shiki/dist/langs/bash.mjs'),

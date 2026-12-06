@@ -33,17 +33,20 @@ target_link_options(ep_wasm PRIVATE
   "-sALLOW_MEMORY_GROWTH=1"
   "-sTOTAL_STACK=1MB"
 
-  # 优化：O3 + SIMD（ES2022 目标浏览器均支持）
+  # 优化：O3 + LTO + SIMD128（ES2022 目标浏览器均支持）
   "-O3"
+  "-flto"
   "-msimd128"
 
-  # 关闭 Emscripten 异常（使用 C++ 原生异常）
-  "-sDISABLE_EXCEPTION_CATCHING=0"
+  # 禁用 Emscripten 异常捕获跳板以消除热路径 FFI/栈开销
+  "-sDISABLE_EXCEPTION_CATCHING=1"
 )
 
 target_compile_options(ep_wasm PRIVATE
   "-O3"
+  "-flto"
   "-msimd128"
+  "-fno-exceptions"
 
   # 严格模式编译
   "-Wall"

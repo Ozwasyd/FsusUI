@@ -198,17 +198,25 @@ public static class FsusMarkdownEditorBlockInput
     IReadOnlyList<FsusMarkdownBlockInputNode> nodes,
     int offset)
   {
-    var containing = nodes
-      .Where(node => node.Start <= offset && offset <= node.End)
-      .ToArray();
-    if (containing.Length == 0)
+    FsusMarkdownBlockInputNode? best = null;
+    var bestLength = int.MaxValue;
+    for (var i = 0; i < nodes.Count; i += 1)
     {
-      return null;
+      var node = nodes[i];
+      if (node.Start > offset || offset > node.End)
+      {
+        continue;
+      }
+      var length = node.End - node.Start;
+      if (best is null ||
+        length < bestLength ||
+        (length == bestLength && StringComparer.Ordinal.Compare(node.Id, best.Id) < 0))
+      {
+        best = node;
+        bestLength = length;
+      }
     }
-    return containing
-      .OrderBy(node => node.End - node.Start)
-      .ThenBy(node => node.Id, StringComparer.Ordinal)
-      .First();
+    return best;
   }
 
   private static int LineBoundsContentStart(int indentLength, int parsedEnd, string line) =>
@@ -260,17 +268,18 @@ public static class FsusMarkdownEditorBlockInput
         0,
         '\0');
     }
-    var digits = string.Empty;
+    var digitsStart = index;
     while (CharAt(line, index) is >= '0' and <= '9')
     {
-      digits += CharAt(line, index);
       index += 1;
     }
+    var digitsLen = index - digitsStart;
     var closer = CharAt(line, index);
-    if (digits.Length == 0 || (closer != '.' && closer != ')'))
+    if (digitsLen == 0 || (closer != '.' && closer != ')'))
     {
       return null;
     }
+    var digitsSpan = line.AsSpan(digitsStart, digitsLen);
     index += 1;
     if (CharAt(line, index) == ' ')
     {
@@ -278,10 +287,10 @@ public static class FsusMarkdownEditorBlockInput
     }
     return new(
       indent,
-      $"{indent}{digits}{closer} ",
+      $"{indent}{digitsSpan}{closer} ",
       LineBoundsContentStart(indent.Length, index, line),
       true,
-      int.Parse(digits, CultureInfo.InvariantCulture),
+      int.Parse(digitsSpan, CultureInfo.InvariantCulture),
       closer);
   }
 
@@ -396,24 +405,8 @@ public static class FsusMarkdownEditorBlockInput
     return TransactionOf(offset, forward.End, string.Empty, offset);
   }
 
-  private static (int Start, int End) GraphemeBoundaryAt(string source, int offset)
-  {
-    var enumerator = StringInfo.GetTextElementEnumerator(source);
-    while (enumerator.MoveNext())
-    {
-      var start = enumerator.ElementIndex;
-      var end = start + ((string)enumerator.GetTextElement()).Length;
-      if (offset >= start && offset < end)
-      {
-        return (start, end);
-      }
-      if (offset == source.Length && end == source.Length)
-      {
-        return (start, end);
-      }
-    }
-    return (offset, offset);
-  }
+  private static (int Start, int End) GraphemeBoundaryAt(string source, int offset) =>
+    FsusMarkdownInputHelpers.GraphemeBoundaryAt(source, offset);
 
   private static FsusMarkdownEditorTransaction? MergeAcross(
     string source,

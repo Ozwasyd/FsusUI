@@ -40,13 +40,7 @@ public partial class FsusMarkdownEditor
       return;
     }
     var previous = store.Value;
-    var prefix = 0;
-    while (prefix < previous.Length &&
-      prefix < next.Length &&
-      previous[prefix] == next[prefix])
-    {
-      prefix += 1;
-    }
+    var prefix = previous.AsSpan().CommonPrefixLength(next.AsSpan());
     var oldSuffix = previous.Length;
     var newSuffix = next.Length;
     while (oldSuffix > prefix &&

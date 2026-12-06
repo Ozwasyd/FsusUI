@@ -165,18 +165,42 @@ public sealed class FsusMarkdownNativeEventMachine
 
   public static string EventIdentity(FsusMarkdownNativeEventInput input)
   {
+    var hash = FsusMarkdownInputHelpers.FnvOffsetBasis;
+    hash = FsusMarkdownInputHelpers.HashSpan(hash, KindToken(input.Kind));
+    hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
+    if (input.InputType is { Length: > 0 } inputType)
+    {
+      hash = FsusMarkdownInputHelpers.HashSpan(hash, inputType);
+    }
+    hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
+    if (input.Data is { Length: > 0 } data)
+    {
+      hash = FsusMarkdownInputHelpers.HashSpan(hash, data);
+    }
+    hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
+    if (input.ClipboardIdentity is { Length: > 0 } clipboardIdentity)
+    {
+      hash = FsusMarkdownInputHelpers.HashSpan(hash, clipboardIdentity);
+    }
+    hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
+    hash = FsusMarkdownInputHelpers.HashInt(hash, input.Revision ?? 0);
+    hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
     var selection = input.Selection;
-    var body = string.Join(
-      ':',
-      KindToken(input.Kind),
-      input.InputType ?? string.Empty,
-      input.Data ?? string.Empty,
-      input.ClipboardIdentity ?? string.Empty,
-      (input.Revision ?? 0).ToString(CultureInfo.InvariantCulture),
-      selection is null ? string.Empty : selection.Start.ToString(CultureInfo.InvariantCulture),
-      selection is null ? string.Empty : selection.End.ToString(CultureInfo.InvariantCulture),
-      input.Value ?? string.Empty);
-    return "native:" + FsusMarkdownInputHelpers.HashText(body);
+    if (selection is not null)
+    {
+      hash = FsusMarkdownInputHelpers.HashInt(hash, selection.Start);
+    }
+    hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
+    if (selection is not null)
+    {
+      hash = FsusMarkdownInputHelpers.HashInt(hash, selection.End);
+    }
+    hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
+    if (input.Value is { Length: > 0 } value)
+    {
+      hash = FsusMarkdownInputHelpers.HashSpan(hash, value);
+    }
+    return FsusMarkdownInputHelpers.FormatBase36WithPrefix("native:", hash);
   }
 
   public FsusMarkdownNativeEventPlan Apply(FsusMarkdownNativeEventInput input)

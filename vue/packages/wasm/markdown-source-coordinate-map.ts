@@ -55,30 +55,6 @@ export interface MarkdownSourceCoordinateMap {
 }
 
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff
-const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff
-
-const assertWellFormedUtf16 = (source: string) => {
-  for (let index = 0; index < source.length; index += 1) {
-    const code = source.charCodeAt(index)
-    if (isHighSurrogate(code)) {
-      const next = source.charCodeAt(index + 1)
-      if (!isLowSurrogate(next)) {
-        throw new MarkdownRuntimeError(
-          'protocol',
-          `invalid unpaired UTF-16 surrogate at offset ${index}`,
-        )
-      }
-      index += 1
-      continue
-    }
-    if (isLowSurrogate(code)) {
-      throw new MarkdownRuntimeError(
-        'protocol',
-        `invalid unpaired UTF-16 surrogate at offset ${index}`,
-      )
-    }
-  }
-}
 
 const assertIntegerOffset = (value: number, label: string, max: number) => {
   if (!Number.isInteger(value) || value < 0 || value > max) {
@@ -89,116 +65,63 @@ const assertIntegerOffset = (value: number, label: string, max: number) => {
   }
 }
 
-const utf8WidthAt = (source: string, index: number): number => {
-  const code = source.charCodeAt(index)
-  if (isHighSurrogate(code)) {
-    return 4
-  }
-  if (code <= 0x7f) {
-    return 1
-  }
-  if (code <= 0x7ff) {
-    return 2
-  }
-  return 3
+let sharedGraphemeSegmenter: Intl.Segmenter | null | undefined
+
+const getGraphemeSegmenter = (): Intl.Segmenter | null => {
+  if (sharedGraphemeSegmenter !== undefined) return sharedGraphemeSegmenter
+  sharedGraphemeSegmenter =
+    typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+      ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+      : null
+  return sharedGraphemeSegmenter
 }
 
-const resolveRawToNormalized = (raw: string) => {
-  const rawToNormalized = new Array<number>(raw.length + 1)
-  const pieces: string[] = []
-  let normalizedOffset = 0
-  let index = 0
-
-  if (raw.startsWith('\uFEFF')) {
-    rawToNormalized[0] = 0
-    index = 1
-  }
-
-  while (index < raw.length) {
-    rawToNormalized[index] = normalizedOffset
-    if (raw[index] === '\r') {
-      pieces.push('\n')
-      if (raw[index + 1] === '\n') {
-        rawToNormalized[index + 1] = normalizedOffset
-        index += 2
-      } else {
-        index += 1
-      }
-      normalizedOffset += 1
-      continue
+const findLineIndex = (starts: readonly number[], rawOffset: number): number => {
+  let low = 0
+  let high = starts.length - 1
+  while (low < high) {
+    const mid = (low + high + 1) >>> 1
+    if (starts[mid]! <= rawOffset) {
+      low = mid
+    } else {
+      high = mid - 1
     }
-    pieces.push(raw[index] as string)
-    index += 1
-    normalizedOffset += 1
   }
-
-  rawToNormalized[raw.length] = normalizedOffset
-  return {
-    rawToNormalized,
-    walkedNormalized: pieces.join(''),
-  }
+  return low
 }
 
-const invertRawCarets = (rawToNormalized: readonly number[]) => {
-  let maxNormalized = 0
-  for (const offset of rawToNormalized) {
-    if (offset > maxNormalized) {
-      maxNormalized = offset
+const graphemeBoundaryInLine = (
+  rawSource: string,
+  lineStart: number,
+  lineEnd: number,
+  rawOffset: number,
+): MarkdownSourceGraphemeBoundary => {
+  if (rawSource.length === 0) {
+    return { start: 0, end: 0 }
+  }
+  const segmenter = getGraphemeSegmenter()
+  if (!segmenter) {
+    return { start: 0, end: rawSource.length }
+  }
+  // Every LF (\n) is a mandatory UAX #29 grapheme break (only CR+LF stays joined,
+  // and lineStart..lineEnd keeps each line's trailing CR+LF together).
+  const slice = rawSource.slice(lineStart, lineEnd)
+  const localTarget = rawOffset - lineStart
+  let lastStart = 0
+  let lastEnd = 0
+  for (const segment of segmenter.segment(slice)) {
+    const segStart = segment.index
+    const segEnd = segStart + segment.segment.length
+    lastStart = segStart
+    lastEnd = segEnd
+    if (localTarget >= segStart && localTarget < segEnd) {
+      return { start: lineStart + segStart, end: lineStart + segEnd }
     }
   }
-  const rawCaretsByNormalized: number[][] = Array.from(
-    { length: maxNormalized + 1 },
-    () => [],
-  )
-  for (let rawOffset = 0; rawOffset < rawToNormalized.length; rawOffset += 1) {
-    rawCaretsByNormalized[rawToNormalized[rawOffset] as number]?.push(rawOffset)
+  if (rawOffset === rawSource.length && lastEnd > lastStart) {
+    return { start: lineStart + lastStart, end: lineStart + lastEnd }
   }
-  return rawCaretsByNormalized
-}
-
-const buildUtf16ToUtf8 = (raw: string) => {
-  const utf8AtRaw = new Array<number>(raw.length + 1)
-  let utf8Offset = 0
-  let index = 0
-  while (index <= raw.length) {
-    utf8AtRaw[index] = utf8Offset
-    if (index === raw.length) {
-      break
-    }
-    const width = utf8WidthAt(raw, index)
-    utf8Offset += width
-    index += isHighSurrogate(raw.charCodeAt(index)) ? 2 : 1
-  }
-  return utf8AtRaw
-}
-
-const lineStartsInRaw = (raw: string) => {
-  const starts = [0]
-  for (let index = 0; index < raw.length; index += 1) {
-    if (raw[index] === '\n') {
-      starts.push(index + 1)
-      continue
-    }
-    if (raw[index] === '\r') {
-      const next = raw[index + 1] === '\n' ? index + 2 : index + 1
-      starts.push(next)
-      if (raw[index + 1] === '\n') {
-        index += 1
-      }
-    }
-  }
-  return starts
-}
-
-const graphemeSegments = (raw: string) => {
-  if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') {
-    return [{ start: 0, end: raw.length }]
-  }
-  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-  return [...segmenter.segment(raw)].map((segment) => ({
-    start: segment.index,
-    end: segment.index + segment.segment.length,
-  }))
+  return { start: rawOffset, end: rawOffset }
 }
 
 export const createMarkdownSourceCoordinateMap = (
@@ -208,107 +131,55 @@ export const createMarkdownSourceCoordinateMap = (
     throw new MarkdownRuntimeError('protocol', 'raw source must be a string')
   }
 
-  assertWellFormedUtf16(rawSource)
+  const rawLen = rawSource.length
+  const hasBom = rawLen > 0 && rawSource.charCodeAt(0) === 0xfeff
+  let hasCr = false
+  let hasNonAscii = hasBom
+  const rawLineStarts: number[] = [0]
 
-  const normalizedSource = normalizeMarkdownSource(rawSource)
-  const { rawToNormalized, walkedNormalized } = resolveRawToNormalized(rawSource)
-  if (walkedNormalized !== normalizedSource) {
-    throw new MarkdownRuntimeError(
-      'invariant',
-      'coordinate map drifted from normalizeMarkdownSource',
-    )
-  }
-
-  const rawCaretsByNormalized = invertRawCarets(rawToNormalized)
-  const utf8AtRaw = buildUtf16ToUtf8(rawSource)
-  const rawLineStarts = lineStartsInRaw(rawSource)
-  const graphemes = graphemeSegments(rawSource)
-
-  const caretsAtNormalized = (normalizedOffset: MarkdownSourceOffset) => {
-    assertIntegerOffset(normalizedOffset, 'normalized offset', normalizedSource.length)
-    const carets = rawCaretsByNormalized[normalizedOffset]
-    if (!carets || carets.length === 0) {
-      throw new MarkdownRuntimeError(
-        'invariant',
-        `normalized offset ${normalizedOffset} has no raw caret`,
-      )
+  // Single linear pass: validate UTF-16 surrogates, detect ASCII/LF fast path, collect line starts
+  for (let index = 0; index < rawLen; index += 1) {
+    const code = rawSource.charCodeAt(index)
+    if (code <= 0x7f) {
+      if (code === 0x0a) {
+        rawLineStarts.push(index + 1)
+      } else if (code === 0x0d) {
+        hasCr = true
+        if (index + 1 < rawLen && rawSource.charCodeAt(index + 1) === 0x0a) {
+          rawLineStarts.push(index + 2)
+          index += 1
+        } else {
+          rawLineStarts.push(index + 1)
+        }
+      }
+      continue
     }
-    return carets
-  }
-
-  const toNormalizedOffset = (rawOffset: MarkdownSourceOffset) => {
-    assertIntegerOffset(rawOffset, 'raw offset', rawSource.length)
-    return rawToNormalized[rawOffset] as number
-  }
-
-  const rawCaretsAtNormalized = (normalizedOffset: MarkdownSourceOffset) =>
-    Object.freeze([...caretsAtNormalized(normalizedOffset)])
-
-  const collapsedRawRangeAtNormalized = (
-    normalizedOffset: MarkdownSourceOffset,
-  ): MarkdownSourceRange => {
-    const carets = caretsAtNormalized(normalizedOffset)
-    return Object.freeze({
-      start: carets[0] as number,
-      end: carets[carets.length - 1] as number,
-    })
-  }
-
-  const toUniqueRawOffset = (normalizedOffset: MarkdownSourceOffset) => {
-    const carets = caretsAtNormalized(normalizedOffset)
-    if (carets.length !== 1) {
+    hasNonAscii = true
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < rawLen ? rawSource.charCodeAt(index + 1) : 0
+      if (next < 0xdc00 || next > 0xdfff) {
+        throw new MarkdownRuntimeError(
+          'protocol',
+          `invalid unpaired UTF-16 surrogate at offset ${index}`,
+        )
+      }
+      index += 1
+      continue
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
       throw new MarkdownRuntimeError(
         'protocol',
-        `normalized offset ${normalizedOffset} is not a unique raw caret`,
+        `invalid unpaired UTF-16 surrogate at offset ${index}`,
       )
     }
-    return carets[0] as number
   }
 
-  const toRawOffset = (
-    normalizedOffset: MarkdownSourceOffset,
-    options?: { readonly affinity?: MarkdownSourceAffinity },
-  ) => {
-    const carets = caretsAtNormalized(normalizedOffset)
-    return options?.affinity === 'forward' ? carets[carets.length - 1]! : carets[0]!
-  }
-
-  const toNormalizedRange = (rawRange: MarkdownSourceRange): MarkdownSourceRange => {
-    const start = toNormalizedOffset(rawRange.start)
-    const end = toNormalizedOffset(rawRange.end)
-    return start <= end ? { start, end } : { start: end, end: start }
-  }
-
-  const toRawRange = (
-    normalizedRange: MarkdownSourceRange,
-    options?: {
-      readonly affinity?: MarkdownSourceAffinity
-      readonly expandCollapsed?: boolean
-    },
-  ): MarkdownSourceRange => {
-    const start = options?.expandCollapsed
-      ? toRawOffset(normalizedRange.start, { affinity: 'backward' })
-      : toRawOffset(normalizedRange.start, options)
-    const end = options?.expandCollapsed
-      ? toRawOffset(normalizedRange.end, { affinity: 'forward' })
-      : toRawOffset(normalizedRange.end, options)
-    return start <= end ? { start, end } : { start: end, end: start }
-  }
-
-  const toRawLineColumn = (rawOffset: MarkdownSourceOffset): MarkdownSourceLineColumn => {
-    assertIntegerOffset(rawOffset, 'raw offset', rawSource.length)
-    let line = 1
-    let start = 0
-    for (let index = 1; index < rawLineStarts.length; index += 1) {
-      const nextStart = rawLineStarts[index] as number
-      if (nextStart <= rawOffset) {
-        line = index + 1
-        start = nextStart
-        continue
-      }
-      break
-    }
-    return { line, column: rawOffset - start }
+  const toRawLineColumn = (
+    rawOffset: MarkdownSourceOffset,
+  ): MarkdownSourceLineColumn => {
+    assertIntegerOffset(rawOffset, 'raw offset', rawLen)
+    const lineIndex = findLineIndex(rawLineStarts, rawOffset)
+    return { line: lineIndex + 1, column: rawOffset - rawLineStarts[lineIndex]! }
   }
 
   const toRawOffsetFromLineColumn = (lineColumn: MarkdownSourceLineColumn) => {
@@ -331,9 +202,9 @@ export const createMarkdownSourceCoordinateMap = (
         `line ${String(lineColumn.line)} is outside the map`,
       )
     }
-    const next = rawLineStarts[lineColumn.line] ?? rawSource.length + 1
+    const next = rawLineStarts[lineColumn.line] ?? rawLen + 1
     const offset = start + lineColumn.column
-    if (offset > rawSource.length || offset >= next) {
+    if (offset > rawLen || offset >= next) {
       throw new MarkdownRuntimeError(
         'protocol',
         `line ${lineColumn.line} column ${lineColumn.column} is outside the map`,
@@ -342,10 +213,311 @@ export const createMarkdownSourceCoordinateMap = (
     return offset
   }
 
+  // Fast path: clean ASCII LF-only documents (no BOM, no CR, no non-ASCII).
+  // Raw offsets, normalized offsets, and UTF-8 offsets are exact 1:1 identities,
+  // and every ASCII code point is its own UAX #29 grapheme cluster.
+  if (!hasBom && !hasCr && !hasNonAscii) {
+    const identityOffset = (offset: MarkdownSourceOffset, label: string) => {
+      assertIntegerOffset(offset, label, rawLen)
+      return offset
+    }
+
+    const toNormalizedOffset = (rawOffset: MarkdownSourceOffset) =>
+      identityOffset(rawOffset, 'raw offset')
+
+    const rawCaretsAtNormalized = (normalizedOffset: MarkdownSourceOffset) => {
+      assertIntegerOffset(normalizedOffset, 'normalized offset', rawLen)
+      return Object.freeze([normalizedOffset])
+    }
+
+    const collapsedRawRangeAtNormalized = (
+      normalizedOffset: MarkdownSourceOffset,
+    ): MarkdownSourceRange => {
+      assertIntegerOffset(normalizedOffset, 'normalized offset', rawLen)
+      return Object.freeze({ start: normalizedOffset, end: normalizedOffset })
+    }
+
+    const toUniqueRawOffset = (normalizedOffset: MarkdownSourceOffset) =>
+      identityOffset(normalizedOffset, 'normalized offset')
+
+    const toRawOffset = (
+      normalizedOffset: MarkdownSourceOffset,
+      _options?: { readonly affinity?: MarkdownSourceAffinity },
+    ) => identityOffset(normalizedOffset, 'normalized offset')
+
+    const toNormalizedRange = (
+      rawRange: MarkdownSourceRange,
+    ): MarkdownSourceRange => {
+      assertIntegerOffset(rawRange.start, 'raw offset', rawLen)
+      assertIntegerOffset(rawRange.end, 'raw offset', rawLen)
+      return rawRange.start <= rawRange.end
+        ? { start: rawRange.start, end: rawRange.end }
+        : { start: rawRange.end, end: rawRange.start }
+    }
+
+    const toRawRange = (
+      normalizedRange: MarkdownSourceRange,
+      _options?: {
+        readonly affinity?: MarkdownSourceAffinity
+        readonly expandCollapsed?: boolean
+      },
+    ): MarkdownSourceRange => {
+      assertIntegerOffset(normalizedRange.start, 'normalized offset', rawLen)
+      assertIntegerOffset(normalizedRange.end, 'normalized offset', rawLen)
+      return normalizedRange.start <= normalizedRange.end
+        ? { start: normalizedRange.start, end: normalizedRange.end }
+        : { start: normalizedRange.end, end: normalizedRange.start }
+    }
+
+    const toRawUtf8Offset = (rawOffset: MarkdownSourceOffset) =>
+      identityOffset(rawOffset, 'raw offset')
+
+    const toRawOffsetFromUtf8 = (utf8Offset: MarkdownSourceUtf8Offset) => {
+      if (!Number.isInteger(utf8Offset) || utf8Offset < 0 || utf8Offset > rawLen) {
+        throw new MarkdownRuntimeError(
+          'protocol',
+          `UTF-8 offset ${String(utf8Offset)} is outside the map`,
+        )
+      }
+      return utf8Offset
+    }
+
+    const graphemeBoundaryAt = (
+      rawOffset: MarkdownSourceOffset,
+    ): MarkdownSourceGraphemeBoundary => {
+      assertIntegerOffset(rawOffset, 'raw offset', rawLen)
+      if (rawLen === 0) return { start: 0, end: 0 }
+      if (getGraphemeSegmenter() === null) return { start: 0, end: rawLen }
+      if (rawOffset === rawLen) return { start: rawLen - 1, end: rawLen }
+      return { start: rawOffset, end: rawOffset + 1 }
+    }
+
+    return Object.freeze({
+      rawSource,
+      normalizedSource: rawSource,
+      toNormalizedOffset,
+      rawCaretsAtNormalized,
+      collapsedRawRangeAtNormalized,
+      toUniqueRawOffset,
+      toRawOffset,
+      toNormalizedRange,
+      toRawRange,
+      toRawLineColumn,
+      toRawOffsetFromLineColumn,
+      toRawUtf8Offset,
+      toRawOffsetFromUtf8,
+      graphemeBoundaryAt,
+    })
+  }
+
+  // General path: BOM, CR/CRLF, or non-ASCII characters present.
+  const normalizedSource =
+    !hasBom && !hasCr ? rawSource : normalizeMarkdownSource(rawSource)
+  const normLen = normalizedSource.length
+
+  // Build compact typed-array raw<->normalized mappings only if normalization changed offsets
+  let rawToNormalized: Uint32Array | null = null
+  let firstRawByNorm: Uint32Array | null = null
+  let lastRawByNorm: Uint32Array | null = null
+
+  if (hasBom || hasCr) {
+    rawToNormalized = new Uint32Array(rawLen + 1)
+    firstRawByNorm = new Uint32Array(normLen + 1)
+    lastRawByNorm = new Uint32Array(normLen + 1)
+    firstRawByNorm.fill(0xffffffff)
+
+    let normalizedOffset = 0
+    let index = 0
+    if (hasBom) {
+      rawToNormalized[0] = 0
+      firstRawByNorm[0] = 0
+      lastRawByNorm[0] = 0
+      index = 1
+    }
+    while (index < rawLen) {
+      rawToNormalized[index] = normalizedOffset
+      if (firstRawByNorm[normalizedOffset] === 0xffffffff) {
+        firstRawByNorm[normalizedOffset] = index
+      }
+      lastRawByNorm[normalizedOffset] = index
+
+      if (rawSource.charCodeAt(index) === 0x0d) {
+        if (index + 1 < rawLen && rawSource.charCodeAt(index + 1) === 0x0a) {
+          rawToNormalized[index + 1] = normalizedOffset
+          lastRawByNorm[normalizedOffset] = index + 1
+          index += 2
+        } else {
+          index += 1
+        }
+        normalizedOffset += 1
+        continue
+      }
+      index += 1
+      normalizedOffset += 1
+    }
+    if (normalizedOffset !== normLen) {
+      throw new MarkdownRuntimeError(
+        'invariant',
+        'coordinate map drifted from normalizeMarkdownSource',
+      )
+    }
+    rawToNormalized[rawLen] = normalizedOffset
+    if (firstRawByNorm[normalizedOffset] === 0xffffffff) {
+      firstRawByNorm[normalizedOffset] = rawLen
+    }
+    lastRawByNorm[normalizedOffset] = rawLen
+  }
+
+  // Lazy compact UTF-16 <-> UTF-8 tables (only materialized on first UTF-8 query)
+  let utf8AtRaw: Int32Array | null = null
+  let validRawOffsets: Uint32Array | null = null
+  let validUtf8Offsets: Uint32Array | null = null
+  let validBoundaryCount = 0
+
+  const ensureUtf8Tables = () => {
+    if (utf8AtRaw !== null) return
+    utf8AtRaw = new Int32Array(rawLen + 1)
+    utf8AtRaw.fill(-1)
+    validRawOffsets = new Uint32Array(rawLen + 1)
+    validUtf8Offsets = new Uint32Array(rawLen + 1)
+    let utf8Offset = 0
+    let index = 0
+    let count = 0
+    while (index < rawLen) {
+      utf8AtRaw[index] = utf8Offset
+      validRawOffsets[count] = index
+      validUtf8Offsets[count] = utf8Offset
+      count += 1
+      const code = rawSource.charCodeAt(index)
+      if (isHighSurrogate(code)) {
+        utf8Offset += 4
+        index += 2
+      } else if (code <= 0x7f) {
+        utf8Offset += 1
+        index += 1
+      } else if (code <= 0x7ff) {
+        utf8Offset += 2
+        index += 1
+      } else {
+        utf8Offset += 3
+        index += 1
+      }
+    }
+    utf8AtRaw[rawLen] = utf8Offset
+    validRawOffsets[count] = rawLen
+    validUtf8Offsets[count] = utf8Offset
+    validBoundaryCount = count + 1
+  }
+
+  const toNormalizedOffset = (rawOffset: MarkdownSourceOffset) => {
+    assertIntegerOffset(rawOffset, 'raw offset', rawLen)
+    return rawToNormalized ? rawToNormalized[rawOffset]! : rawOffset
+  }
+
+  const rawCaretsAtNormalized = (normalizedOffset: MarkdownSourceOffset) => {
+    assertIntegerOffset(normalizedOffset, 'normalized offset', normLen)
+    if (!firstRawByNorm || !lastRawByNorm) {
+      return Object.freeze([normalizedOffset])
+    }
+    const first = firstRawByNorm[normalizedOffset]!
+    const last = lastRawByNorm[normalizedOffset]!
+    if (first === 0xffffffff) {
+      throw new MarkdownRuntimeError(
+        'invariant',
+        `normalized offset ${normalizedOffset} has no raw caret`,
+      )
+    }
+    if (first === last) return Object.freeze([first])
+    const carets: number[] = []
+    for (let r = first; r <= last; r += 1) carets.push(r)
+    return Object.freeze(carets)
+  }
+
+  const collapsedRawRangeAtNormalized = (
+    normalizedOffset: MarkdownSourceOffset,
+  ): MarkdownSourceRange => {
+    assertIntegerOffset(normalizedOffset, 'normalized offset', normLen)
+    if (!firstRawByNorm || !lastRawByNorm) {
+      return Object.freeze({ start: normalizedOffset, end: normalizedOffset })
+    }
+    const first = firstRawByNorm[normalizedOffset]!
+    const last = lastRawByNorm[normalizedOffset]!
+    if (first === 0xffffffff) {
+      throw new MarkdownRuntimeError(
+        'invariant',
+        `normalized offset ${normalizedOffset} has no raw caret`,
+      )
+    }
+    return Object.freeze({ start: first, end: last })
+  }
+
+  const toUniqueRawOffset = (normalizedOffset: MarkdownSourceOffset) => {
+    assertIntegerOffset(normalizedOffset, 'normalized offset', normLen)
+    if (!firstRawByNorm || !lastRawByNorm) return normalizedOffset
+    const first = firstRawByNorm[normalizedOffset]!
+    const last = lastRawByNorm[normalizedOffset]!
+    if (first === 0xffffffff) {
+      throw new MarkdownRuntimeError(
+        'invariant',
+        `normalized offset ${normalizedOffset} has no raw caret`,
+      )
+    }
+    if (first !== last) {
+      throw new MarkdownRuntimeError(
+        'protocol',
+        `normalized offset ${normalizedOffset} is not a unique raw caret`,
+      )
+    }
+    return first
+  }
+
+  const toRawOffset = (
+    normalizedOffset: MarkdownSourceOffset,
+    options?: { readonly affinity?: MarkdownSourceAffinity },
+  ) => {
+    assertIntegerOffset(normalizedOffset, 'normalized offset', normLen)
+    if (!firstRawByNorm || !lastRawByNorm) return normalizedOffset
+    const first = firstRawByNorm[normalizedOffset]!
+    const last = lastRawByNorm[normalizedOffset]!
+    if (first === 0xffffffff) {
+      throw new MarkdownRuntimeError(
+        'invariant',
+        `normalized offset ${normalizedOffset} has no raw caret`,
+      )
+    }
+    return options?.affinity === 'forward' ? last : first
+  }
+
+  const toNormalizedRange = (
+    rawRange: MarkdownSourceRange,
+  ): MarkdownSourceRange => {
+    const start = toNormalizedOffset(rawRange.start)
+    const end = toNormalizedOffset(rawRange.end)
+    return start <= end ? { start, end } : { start: end, end: start }
+  }
+
+  const toRawRange = (
+    normalizedRange: MarkdownSourceRange,
+    options?: {
+      readonly affinity?: MarkdownSourceAffinity
+      readonly expandCollapsed?: boolean
+    },
+  ): MarkdownSourceRange => {
+    const start = options?.expandCollapsed
+      ? toRawOffset(normalizedRange.start, { affinity: 'backward' })
+      : toRawOffset(normalizedRange.start, options)
+    const end = options?.expandCollapsed
+      ? toRawOffset(normalizedRange.end, { affinity: 'forward' })
+      : toRawOffset(normalizedRange.end, options)
+    return start <= end ? { start, end } : { start: end, end: start }
+  }
+
   const toRawUtf8Offset = (rawOffset: MarkdownSourceOffset) => {
-    assertIntegerOffset(rawOffset, 'raw offset', rawSource.length)
-    const mapped = utf8AtRaw[rawOffset]
-    if (mapped === undefined) {
+    assertIntegerOffset(rawOffset, 'raw offset', rawLen)
+    if (!hasNonAscii) return rawOffset
+    ensureUtf8Tables()
+    const mapped = utf8AtRaw![rawOffset]!
+    if (mapped < 0) {
       throw new MarkdownRuntimeError(
         'protocol',
         `raw offset ${rawOffset} is not a UTF-16 code-unit boundary`,
@@ -361,10 +533,24 @@ export const createMarkdownSourceCoordinateMap = (
         `UTF-8 offset ${String(utf8Offset)} is outside the map`,
       )
     }
-    for (let rawOffset = 0; rawOffset <= rawSource.length; rawOffset += 1) {
-      if (utf8AtRaw[rawOffset] === utf8Offset) {
-        return rawOffset
+    if (!hasNonAscii) {
+      if (utf8Offset > rawLen) {
+        throw new MarkdownRuntimeError(
+          'protocol',
+          `UTF-8 offset ${utf8Offset} is outside the map`,
+        )
       }
+      return utf8Offset
+    }
+    ensureUtf8Tables()
+    let low = 0
+    let high = validBoundaryCount - 1
+    while (low <= high) {
+      const mid = (low + high) >>> 1
+      const midVal = validUtf8Offsets![mid]!
+      if (midVal === utf8Offset) return validRawOffsets![mid]!
+      if (midVal < utf8Offset) low = mid + 1
+      else high = mid - 1
     }
     throw new MarkdownRuntimeError(
       'protocol',
@@ -372,17 +558,20 @@ export const createMarkdownSourceCoordinateMap = (
     )
   }
 
-  const graphemeBoundaryAt = (rawOffset: MarkdownSourceOffset) => {
-    assertIntegerOffset(rawOffset, 'raw offset', rawSource.length)
-    for (const segment of graphemes) {
-      if (rawOffset >= segment.start && rawOffset < segment.end) {
-        return segment
-      }
-      if (rawOffset === rawSource.length && segment.end === rawSource.length) {
-        return segment
-      }
+  const graphemeBoundaryAt = (
+    rawOffset: MarkdownSourceOffset,
+  ): MarkdownSourceGraphemeBoundary => {
+    assertIntegerOffset(rawOffset, 'raw offset', rawLen)
+    if (rawLen === 0) return { start: 0, end: 0 }
+    // When rawOffset === rawLen and rawSource ends with a newline, the final grapheme
+    // lives on the previous line; otherwise it lives on the line containing rawOffset.
+    let lineIndex = findLineIndex(rawLineStarts, rawOffset)
+    if (rawOffset === rawLen && rawLineStarts[lineIndex] === rawLen && lineIndex > 0) {
+      lineIndex -= 1
     }
-    return { start: rawOffset, end: rawOffset }
+    const lineStart = rawLineStarts[lineIndex]!
+    const lineEnd = rawLineStarts[lineIndex + 1] ?? rawLen
+    return graphemeBoundaryInLine(rawSource, lineStart, lineEnd, rawOffset)
   }
 
   return Object.freeze({

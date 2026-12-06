@@ -377,81 +377,88 @@
     &[data-placement^='right'] { transform: translate3d(-6px, 0, 0); }
   }
 
-  [data-fsus-motion='reduced'],
-  [data-fsus-motion='disabled'] {
-    &.fsus-drawer-overlay-enter-active,
-    &.fsus-drawer-overlay-leave-active,
-    .fsus-drawer-overlay-enter-active,
-    .fsus-drawer-overlay-leave-active,
-    &.fsus-dialog-overlay-enter-active,
-    &.fsus-dialog-overlay-leave-active,
-    .fsus-dialog-overlay-enter-active,
-    .fsus-dialog-overlay-leave-active,
-    &.fsus-floating-enter-active,
-    &.fsus-floating-leave-active,
-    .fsus-floating-enter-active,
-    .fsus-floating-leave-active {
+  :is([data-fsus-motion='reduced'], [data-fsus-motion='disabled']) {
+    &:is(
+        .fsus-drawer-overlay-enter-active,
+        .fsus-drawer-overlay-leave-active,
+        .fsus-dialog-overlay-enter-active,
+        .fsus-dialog-overlay-leave-active,
+        .fsus-floating-enter-active,
+        .fsus-floating-leave-active
+      ),
+    :is(
+        .fsus-drawer-overlay-enter-active,
+        .fsus-drawer-overlay-leave-active,
+        .fsus-dialog-overlay-enter-active,
+        .fsus-dialog-overlay-leave-active,
+        .fsus-floating-enter-active,
+        .fsus-floating-leave-active
+      ) {
       transition-duration: 1ms;
       transition-delay: 0ms;
-      .fsus-overlay__scrim,
-      .fsus-drawer,
-      .fsus-dialog {
+      :is(.fsus-overlay__scrim, .fsus-drawer, .fsus-dialog) {
         transition-duration: 1ms;
         transition-delay: 0ms;
       }
     }
 
-    &.fsus-drawer-overlay-enter-from .fsus-drawer[data-placement],
-    &.fsus-drawer-overlay-leave-to .fsus-drawer[data-placement],
-    .fsus-drawer-overlay-enter-from .fsus-drawer[data-placement],
-    .fsus-drawer-overlay-leave-to .fsus-drawer[data-placement],
-    &.fsus-dialog-overlay-enter-from .fsus-dialog,
-    &.fsus-dialog-overlay-leave-to .fsus-dialog,
-    .fsus-dialog-overlay-enter-from .fsus-dialog,
-    .fsus-dialog-overlay-leave-to .fsus-dialog,
-    &.fsus-dialog-overlay-enter-from .fsus-dialog[data-fullscreen],
-    &.fsus-dialog-overlay-leave-to .fsus-dialog[data-fullscreen],
-    .fsus-dialog-overlay-enter-from .fsus-dialog[data-fullscreen],
-    .fsus-dialog-overlay-leave-to .fsus-dialog[data-fullscreen],
-    &.fsus-floating-enter-from,
-    &.fsus-floating-leave-to,
-    &.fsus-floating-enter-from[data-placement],
-    &.fsus-floating-leave-to[data-placement],
-    .fsus-floating-enter-from,
-    .fsus-floating-leave-to,
-    .fsus-floating-enter-from[data-placement],
-    .fsus-floating-leave-to[data-placement] {
+    &:is(.fsus-drawer-overlay-enter-from, .fsus-drawer-overlay-leave-to)
+      .fsus-drawer[data-placement],
+    :is(.fsus-drawer-overlay-enter-from, .fsus-drawer-overlay-leave-to)
+      .fsus-drawer[data-placement],
+    &:is(.fsus-dialog-overlay-enter-from, .fsus-dialog-overlay-leave-to)
+      .fsus-dialog,
+    :is(.fsus-dialog-overlay-enter-from, .fsus-dialog-overlay-leave-to)
+      .fsus-dialog,
+    &:is(.fsus-dialog-overlay-enter-from, .fsus-dialog-overlay-leave-to)
+      .fsus-dialog[data-fullscreen],
+    :is(.fsus-dialog-overlay-enter-from, .fsus-dialog-overlay-leave-to)
+      .fsus-dialog[data-fullscreen],
+    &:is(
+        .fsus-floating-enter-from,
+        .fsus-floating-leave-to,
+        .fsus-floating-enter-from[data-placement],
+        .fsus-floating-leave-to[data-placement]
+      ),
+    :is(
+        .fsus-floating-enter-from,
+        .fsus-floating-leave-to,
+        .fsus-floating-enter-from[data-placement],
+        .fsus-floating-leave-to[data-placement]
+      ) {
       transform: none;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .fsus-drawer-overlay-enter-active,
-    .fsus-drawer-overlay-leave-active,
-    .fsus-dialog-overlay-enter-active,
-    .fsus-dialog-overlay-leave-active,
-    .fsus-floating-enter-active,
-    .fsus-floating-leave-active {
+    :is(
+      .fsus-drawer-overlay-enter-active,
+      .fsus-drawer-overlay-leave-active,
+      .fsus-dialog-overlay-enter-active,
+      .fsus-dialog-overlay-leave-active,
+      .fsus-floating-enter-active,
+      .fsus-floating-leave-active
+    ) {
       transition-duration: 1ms;
       transition-delay: 0ms;
-      .fsus-overlay__scrim,
-      .fsus-drawer,
-      .fsus-dialog {
+      :is(.fsus-overlay__scrim, .fsus-drawer, .fsus-dialog) {
         transition-duration: 1ms;
         transition-delay: 0ms;
       }
     }
 
-    .fsus-drawer-overlay-enter-from .fsus-drawer[data-placement],
-    .fsus-drawer-overlay-leave-to .fsus-drawer[data-placement],
-    .fsus-dialog-overlay-enter-from .fsus-dialog,
-    .fsus-dialog-overlay-leave-to .fsus-dialog,
-    .fsus-dialog-overlay-enter-from .fsus-dialog[data-fullscreen],
-    .fsus-dialog-overlay-leave-to .fsus-dialog[data-fullscreen],
-    .fsus-floating-enter-from,
-    .fsus-floating-leave-to,
-    .fsus-floating-enter-from[data-placement],
-    .fsus-floating-leave-to[data-placement] {
+    :is(.fsus-drawer-overlay-enter-from, .fsus-drawer-overlay-leave-to)
+      .fsus-drawer[data-placement],
+    :is(.fsus-dialog-overlay-enter-from, .fsus-dialog-overlay-leave-to)
+      .fsus-dialog,
+    :is(.fsus-dialog-overlay-enter-from, .fsus-dialog-overlay-leave-to)
+      .fsus-dialog[data-fullscreen],
+    :is(
+      .fsus-floating-enter-from,
+      .fsus-floating-leave-to,
+      .fsus-floating-enter-from[data-placement],
+      .fsus-floating-leave-to[data-placement]
+    ) {
       transform: none;
     }
   }

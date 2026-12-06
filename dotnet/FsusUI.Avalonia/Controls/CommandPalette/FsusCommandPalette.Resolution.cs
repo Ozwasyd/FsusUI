@@ -77,15 +77,30 @@ public partial class FsusCommandPalette
     AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
   }
 
+  private TaskCompletionSource? searchSettledSource;
+
+  private void SignalSearchSettled()
+  {
+    var source = Interlocked.Exchange(ref searchSettledSource, null);
+    source?.TrySetResult();
+  }
+
   private async ValueTask AwaitCurrentSearchAsync()
   {
-    var observedVersion = searchVersion;
-    while (
-      IsOpen &&
-      State == FsusCommandPaletteState.Searching &&
-      observedVersion == searchVersion)
+    while (IsOpen && State == FsusCommandPaletteState.Searching)
     {
-      await Task.Yield();
+      var tcs = searchSettledSource;
+      if (tcs is null)
+      {
+        var created = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        tcs = Interlocked.CompareExchange(ref searchSettledSource, created, null) ?? created;
+        if (!IsOpen || State != FsusCommandPaletteState.Searching)
+        {
+          SignalSearchSettled();
+          break;
+        }
+      }
+      await tcs.Task;
     }
   }
 
@@ -204,17 +219,11 @@ public partial class FsusCommandPalette
   }
 
   private static bool Matches(FsusPlatformCommand command, string query) =>
-    Matches(
-      new FsusCommandPaletteResult(
-        command.Id,
-        command.Label,
-        command.Description,
-        command.Category,
-        command.IconKey,
-        string.Empty,
-        command.IsEffectivelyEnabled,
-        false),
-      query);
+    string.IsNullOrWhiteSpace(query) ||
+    command.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+    command.Label.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+    command.Description?.Contains(query, StringComparison.OrdinalIgnoreCase) == true ||
+    command.Category?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
 
   private static bool Matches(FsusCommandPaletteResult result, string query) =>
     string.IsNullOrWhiteSpace(query) ||
@@ -453,9 +462,22 @@ public partial class FsusCommandPalette
       DispatcherPriority.Input);
   }
 
+  private static readonly string[] PaletteStateClasses =
+  [
+    "fsus-closed",
+    "fsus-ready",
+    "fsus-searching",
+    "fsus-executing",
+    "fsus-failed",
+  ];
+
   private void SetState(FsusCommandPaletteState state)
   {
     State = state;
+    if (state != FsusCommandPaletteState.Searching)
+    {
+      SignalSearchSettled();
+    }
     searchInput.IsEnabled = state != FsusCommandPaletteState.Executing;
     SyncState();
   }
@@ -472,21 +494,23 @@ public partial class FsusCommandPalette
 
   private void SyncState()
   {
-    foreach (var className in new[]
+    var activeIdx = State switch
     {
-      "fsus-closed",
-      "fsus-ready",
-      "fsus-searching",
-      "fsus-executing",
-      "fsus-failed",
-    })
+      FsusCommandPaletteState.Ready => 1,
+      FsusCommandPaletteState.Searching => 2,
+      FsusCommandPaletteState.Executing => 3,
+      FsusCommandPaletteState.Failed => 4,
+      _ => 0,
+    };
+    var activeClass = PaletteStateClasses[activeIdx];
+    for (var i = 0; i < PaletteStateClasses.Length; i += 1)
     {
-      FsusComponentClasses.Ensure(this, className, false);
+      if (i != activeIdx)
+      {
+        FsusComponentClasses.Ensure(this, PaletteStateClasses[i], false);
+      }
     }
-    FsusComponentClasses.Ensure(
-      this,
-      $"fsus-{State.ToString().ToLowerInvariant()}",
-      true);
+    FsusComponentClasses.Ensure(this, activeClass, true);
     FsusComponentClasses.Ensure(this, "fsus-empty", resolvedEntries.Count == 0);
     FsusComponentClasses.Ensure(this, "fsus-nested", navigationPath.Count > 0);
 
@@ -504,12 +528,20 @@ public partial class FsusCommandPalette
       _ when resolvedEntries.Count == 0 => EmptyText,
       _ => $"{resolvedEntries.Count.ToString(CultureInfo.InvariantCulture)} commands",
     };
+    var stateLower = State switch
+    {
+      FsusCommandPaletteState.Ready => "ready",
+      FsusCommandPaletteState.Searching => "searching",
+      FsusCommandPaletteState.Executing => "executing",
+      FsusCommandPaletteState.Failed => "failed",
+      _ => "closed",
+    };
     AutomationProperties.SetName(this, AccessibleName ?? "Command palette");
     AutomationProperties.SetItemStatus(
       this,
       State == FsusCommandPaletteState.Closed
         ? "closed"
-        : $"{State.ToString().ToLowerInvariant()}, {statusText.Text}");
+        : $"{stateLower}, {statusText.Text}");
   }
 
   private static string ResolveHeader(FsusNativeMenuItemModel node) =>

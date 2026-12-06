@@ -12,10 +12,10 @@ export {
   isTruthyFsusOk,
   mapFsusResult,
   toFsusError,
-} from '@fsusui/core'
+} from '@fsusui/core/result'
 export type {
   FsusErrorCategory,
   FsusErrorCode,
   FsusErrorDetail,
   FsusResult,
-} from '@fsusui/core'
+} from '@fsusui/core/result'

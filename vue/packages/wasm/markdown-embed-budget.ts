@@ -165,29 +165,36 @@ export const createMarkdownEmbedBudgetSession = (
   const cache = new Map<string, { readonly key: MarkdownEmbedCacheKey; readonly identity: string }>()
   const tasks = new Map<string, MarkdownEmbedBudgetTask>()
   let taskSeq = 0
+  let activeTaskCount = 0
 
   const createTask = (documentId: string, documentEpoch: number): MarkdownEmbedBudgetTask => {
-    const live = [...tasks.values()].filter((task) => !task.cancelled).length
     const task: MarkdownEmbedBudgetTask = {
       id: `embed-task-${taskSeq++}`,
       documentId,
       documentEpoch,
-      cancelled: live >= budget.maxConcurrent,
+      cancelled: activeTaskCount >= budget.maxConcurrent,
     }
-    if (!task.cancelled) tasks.set(task.id, task)
+    if (!task.cancelled) {
+      tasks.set(task.id, task)
+      activeTaskCount += 1
+    }
     return task
   }
 
   const cancelTask = (id: string) => {
     const task = tasks.get(id)
-    if (task) task.cancelled = true
+    if (task && !task.cancelled) {
+      task.cancelled = true
+      activeTaskCount = Math.max(0, activeTaskCount - 1)
+    }
   }
 
   const abortDocument = (documentId: string, documentEpoch?: number) => {
     for (const task of tasks.values()) {
-      if (task.documentId !== documentId) continue
+      if (task.cancelled || task.documentId !== documentId) continue
       if (documentEpoch !== undefined && task.documentEpoch !== documentEpoch) continue
       task.cancelled = true
+      activeTaskCount = Math.max(0, activeTaskCount - 1)
     }
   }
 

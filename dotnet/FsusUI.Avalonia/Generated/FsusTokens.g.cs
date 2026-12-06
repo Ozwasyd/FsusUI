@@ -27,42 +27,42 @@ public static class FsusTokens
     public const string PrimitiveColorBlue600ResourceKey = "FsusPrimitiveColorBlue600";
     public const string PrimitiveColorBlue600Value = "#2A599C";
     public const string PrimitiveColorBlue600BrushResourceKey = "FsusPrimitiveColorBlue600Brush";
-    public static Color PrimitiveColorBlue600Color => Color.Parse(PrimitiveColorBlue600Value);
+    public static Color PrimitiveColorBlue600Color { get; } = Color.FromArgb(255, 42, 89, 156);
     public static SolidColorBrush PrimitiveColorBlue600Brush => new(PrimitiveColorBlue600Color);
 
     public const string PrimitiveColorBlue700Name = "primitive.color.blue.700";
     public const string PrimitiveColorBlue700ResourceKey = "FsusPrimitiveColorBlue700";
     public const string PrimitiveColorBlue700Value = "#244E89";
     public const string PrimitiveColorBlue700BrushResourceKey = "FsusPrimitiveColorBlue700Brush";
-    public static Color PrimitiveColorBlue700Color => Color.Parse(PrimitiveColorBlue700Value);
+    public static Color PrimitiveColorBlue700Color { get; } = Color.FromArgb(255, 36, 78, 137);
     public static SolidColorBrush PrimitiveColorBlue700Brush => new(PrimitiveColorBlue700Color);
 
     public const string PrimitiveColorGray400Name = "primitive.color.gray.400";
     public const string PrimitiveColorGray400ResourceKey = "FsusPrimitiveColorGray400";
     public const string PrimitiveColorGray400Value = "#A1A1AA";
     public const string PrimitiveColorGray400BrushResourceKey = "FsusPrimitiveColorGray400Brush";
-    public static Color PrimitiveColorGray400Color => Color.Parse(PrimitiveColorGray400Value);
+    public static Color PrimitiveColorGray400Color { get; } = Color.FromArgb(255, 161, 161, 170);
     public static SolidColorBrush PrimitiveColorGray400Brush => new(PrimitiveColorGray400Color);
 
     public const string PrimitiveColorGray500Name = "primitive.color.gray.500";
     public const string PrimitiveColorGray500ResourceKey = "FsusPrimitiveColorGray500";
     public const string PrimitiveColorGray500Value = "#71717A";
     public const string PrimitiveColorGray500BrushResourceKey = "FsusPrimitiveColorGray500Brush";
-    public static Color PrimitiveColorGray500Color => Color.Parse(PrimitiveColorGray500Value);
+    public static Color PrimitiveColorGray500Color { get; } = Color.FromArgb(255, 113, 113, 122);
     public static SolidColorBrush PrimitiveColorGray500Brush => new(PrimitiveColorGray500Color);
 
     public const string PrimitiveColorGray950Name = "primitive.color.gray.950";
     public const string PrimitiveColorGray950ResourceKey = "FsusPrimitiveColorGray950";
     public const string PrimitiveColorGray950Value = "#0F0F11";
     public const string PrimitiveColorGray950BrushResourceKey = "FsusPrimitiveColorGray950Brush";
-    public static Color PrimitiveColorGray950Color => Color.Parse(PrimitiveColorGray950Value);
+    public static Color PrimitiveColorGray950Color { get; } = Color.FromArgb(255, 15, 15, 17);
     public static SolidColorBrush PrimitiveColorGray950Brush => new(PrimitiveColorGray950Color);
 
     public const string PrimitiveColorWhiteName = "primitive.color.white";
     public const string PrimitiveColorWhiteResourceKey = "FsusPrimitiveColorWhite";
     public const string PrimitiveColorWhiteValue = "#FFFFFF";
     public const string PrimitiveColorWhiteBrushResourceKey = "FsusPrimitiveColorWhiteBrush";
-    public static Color PrimitiveColorWhiteColor => Color.Parse(PrimitiveColorWhiteValue);
+    public static Color PrimitiveColorWhiteColor { get; } = Color.FromArgb(255, 255, 255, 255);
     public static SolidColorBrush PrimitiveColorWhiteBrush => new(PrimitiveColorWhiteColor);
 
     public const string ColorActionPrimaryName = "color.action.primary";
@@ -71,7 +71,7 @@ public static class FsusTokens
     public const string ColorActionPrimaryDarkResourceKey = "FsusColorActionPrimaryDark";
     public const string ColorActionPrimaryDarkValue = "#4B79CC";
     public const string ColorActionPrimaryBrushResourceKey = "FsusColorActionPrimaryBrush";
-    public static Color ColorActionPrimaryColor => Color.Parse(ColorActionPrimaryValue);
+    public static Color ColorActionPrimaryColor { get; } = Color.FromArgb(255, 42, 89, 156);
     public static SolidColorBrush ColorActionPrimaryBrush => new(ColorActionPrimaryColor);
 
     public const string ColorActionPrimaryHoverName = "color.action.primary.hover";
@@ -80,7 +80,7 @@ public static class FsusTokens
     public const string ColorActionPrimaryHoverDarkResourceKey = "FsusColorActionPrimaryHoverDark";
     public const string ColorActionPrimaryHoverDarkValue = "#6F93D7";
     public const string ColorActionPrimaryHoverBrushResourceKey = "FsusColorActionPrimaryHoverBrush";
-    public static Color ColorActionPrimaryHoverColor => Color.Parse(ColorActionPrimaryHoverValue);
+    public static Color ColorActionPrimaryHoverColor { get; } = Color.FromArgb(255, 36, 78, 137);
     public static SolidColorBrush ColorActionPrimaryHoverBrush => new(ColorActionPrimaryHoverColor);
 
     public const string ColorTextPrimaryName = "color.text.primary";
@@ -89,14 +89,14 @@ public static class FsusTokens
     public const string ColorTextPrimaryDarkResourceKey = "FsusColorTextPrimaryDark";
     public const string ColorTextPrimaryDarkValue = "#F0F0F4";
     public const string ColorTextPrimaryBrushResourceKey = "FsusColorTextPrimaryBrush";
-    public static Color ColorTextPrimaryColor => Color.Parse(ColorTextPrimaryValue);
+    public static Color ColorTextPrimaryColor { get; } = Color.FromArgb(255, 15, 15, 17);
     public static SolidColorBrush ColorTextPrimaryBrush => new(ColorTextPrimaryColor);
 
     public const string ColorTextMutedName = "color.text.muted";
     public const string ColorTextMutedResourceKey = "FsusColorTextMuted";
     public const string ColorTextMutedValue = "#71717A";
     public const string ColorTextMutedBrushResourceKey = "FsusColorTextMutedBrush";
-    public static Color ColorTextMutedColor => Color.Parse(ColorTextMutedValue);
+    public static Color ColorTextMutedColor { get; } = Color.FromArgb(255, 113, 113, 122);
     public static SolidColorBrush ColorTextMutedBrush => new(ColorTextMutedColor);
 
     public const string ColorTextQuietName = "color.text.quiet";
@@ -105,7 +105,7 @@ public static class FsusTokens
     public const string ColorTextQuietDarkResourceKey = "FsusColorTextQuietDark";
     public const string ColorTextQuietDarkValue = "#A1A1AA";
     public const string ColorTextQuietBrushResourceKey = "FsusColorTextQuietBrush";
-    public static Color ColorTextQuietColor => Color.Parse(ColorTextQuietValue);
+    public static Color ColorTextQuietColor { get; } = Color.FromArgb(255, 113, 113, 122);
     public static SolidColorBrush ColorTextQuietBrush => new(ColorTextQuietColor);
 
     public const string ColorTextDecorativeName = "color.text.decorative";
@@ -114,7 +114,7 @@ public static class FsusTokens
     public const string ColorTextDecorativeDarkResourceKey = "FsusColorTextDecorativeDark";
     public const string ColorTextDecorativeDarkValue = "#71717A";
     public const string ColorTextDecorativeBrushResourceKey = "FsusColorTextDecorativeBrush";
-    public static Color ColorTextDecorativeColor => Color.Parse(ColorTextDecorativeValue);
+    public static Color ColorTextDecorativeColor { get; } = Color.FromArgb(255, 161, 161, 170);
     public static SolidColorBrush ColorTextDecorativeBrush => new(ColorTextDecorativeColor);
 
     public const string ColorSurfaceBaseName = "color.surface.base";
@@ -123,7 +123,7 @@ public static class FsusTokens
     public const string ColorSurfaceBaseDarkResourceKey = "FsusColorSurfaceBaseDark";
     public const string ColorSurfaceBaseDarkValue = "#121214";
     public const string ColorSurfaceBaseBrushResourceKey = "FsusColorSurfaceBaseBrush";
-    public static Color ColorSurfaceBaseColor => Color.Parse(ColorSurfaceBaseValue);
+    public static Color ColorSurfaceBaseColor { get; } = Color.FromArgb(255, 255, 255, 255);
     public static SolidColorBrush ColorSurfaceBaseBrush => new(ColorSurfaceBaseColor);
 
     public const string ColorSurfaceRaisedName = "color.surface.raised";
@@ -132,7 +132,7 @@ public static class FsusTokens
     public const string ColorSurfaceRaisedDarkResourceKey = "FsusColorSurfaceRaisedDark";
     public const string ColorSurfaceRaisedDarkValue = "#1A1A1E";
     public const string ColorSurfaceRaisedBrushResourceKey = "FsusColorSurfaceRaisedBrush";
-    public static Color ColorSurfaceRaisedColor => Color.Parse(ColorSurfaceRaisedValue);
+    public static Color ColorSurfaceRaisedColor { get; } = Color.FromArgb(255, 247, 247, 248);
     public static SolidColorBrush ColorSurfaceRaisedBrush => new(ColorSurfaceRaisedColor);
 
     public const string ColorSurfacePageName = "color.surface.page";
@@ -141,7 +141,7 @@ public static class FsusTokens
     public const string ColorSurfacePageDarkResourceKey = "FsusColorSurfacePageDark";
     public const string ColorSurfacePageDarkValue = "#09090B";
     public const string ColorSurfacePageBrushResourceKey = "FsusColorSurfacePageBrush";
-    public static Color ColorSurfacePageColor => Color.Parse(ColorSurfacePageValue);
+    public static Color ColorSurfacePageColor { get; } = Color.FromArgb(255, 247, 247, 248);
     public static SolidColorBrush ColorSurfacePageBrush => new(ColorSurfacePageColor);
 
     public const string ColorSurfaceOverlayName = "color.surface.overlay";
@@ -150,7 +150,7 @@ public static class FsusTokens
     public const string ColorSurfaceOverlayDarkResourceKey = "FsusColorSurfaceOverlayDark";
     public const string ColorSurfaceOverlayDarkValue = "#FA121214";
     public const string ColorSurfaceOverlayBrushResourceKey = "FsusColorSurfaceOverlayBrush";
-    public static Color ColorSurfaceOverlayColor => Color.Parse(ColorSurfaceOverlayValue);
+    public static Color ColorSurfaceOverlayColor { get; } = Color.FromArgb(250, 255, 255, 255);
     public static SolidColorBrush ColorSurfaceOverlayBrush => new(ColorSurfaceOverlayColor);
 
     public const string ColorFillBaseName = "color.fill.base";
@@ -159,7 +159,7 @@ public static class FsusTokens
     public const string ColorFillBaseDarkResourceKey = "FsusColorFillBaseDark";
     public const string ColorFillBaseDarkValue = "#1A1A1E";
     public const string ColorFillBaseBrushResourceKey = "FsusColorFillBaseBrush";
-    public static Color ColorFillBaseColor => Color.Parse(ColorFillBaseValue);
+    public static Color ColorFillBaseColor { get; } = Color.FromArgb(255, 244, 244, 245);
     public static SolidColorBrush ColorFillBaseBrush => new(ColorFillBaseColor);
 
     public const string ColorFillLightName = "color.fill.light";
@@ -168,7 +168,7 @@ public static class FsusTokens
     public const string ColorFillLightDarkResourceKey = "FsusColorFillLightDark";
     public const string ColorFillLightDarkValue = "#27272A";
     public const string ColorFillLightBrushResourceKey = "FsusColorFillLightBrush";
-    public static Color ColorFillLightColor => Color.Parse(ColorFillLightValue);
+    public static Color ColorFillLightColor { get; } = Color.FromArgb(255, 250, 250, 250);
     public static SolidColorBrush ColorFillLightBrush => new(ColorFillLightColor);
 
     public const string ColorFillLighterName = "color.fill.lighter";
@@ -177,7 +177,7 @@ public static class FsusTokens
     public const string ColorFillLighterDarkResourceKey = "FsusColorFillLighterDark";
     public const string ColorFillLighterDarkValue = "#3F3F46";
     public const string ColorFillLighterBrushResourceKey = "FsusColorFillLighterBrush";
-    public static Color ColorFillLighterColor => Color.Parse(ColorFillLighterValue);
+    public static Color ColorFillLighterColor { get; } = Color.FromArgb(255, 252, 252, 252);
     public static SolidColorBrush ColorFillLighterBrush => new(ColorFillLighterColor);
 
     public const string ColorFillExtraLightName = "color.fill.extra.light";
@@ -186,7 +186,7 @@ public static class FsusTokens
     public const string ColorFillExtraLightDarkResourceKey = "FsusColorFillExtraLightDark";
     public const string ColorFillExtraLightDarkValue = "#52525B";
     public const string ColorFillExtraLightBrushResourceKey = "FsusColorFillExtraLightBrush";
-    public static Color ColorFillExtraLightColor => Color.Parse(ColorFillExtraLightValue);
+    public static Color ColorFillExtraLightColor { get; } = Color.FromArgb(255, 255, 255, 255);
     public static SolidColorBrush ColorFillExtraLightBrush => new(ColorFillExtraLightColor);
 
     public const string ColorFillDarkName = "color.fill.dark";
@@ -195,7 +195,7 @@ public static class FsusTokens
     public const string ColorFillDarkDarkResourceKey = "FsusColorFillDarkDark";
     public const string ColorFillDarkDarkValue = "#0F0F11";
     public const string ColorFillDarkBrushResourceKey = "FsusColorFillDarkBrush";
-    public static Color ColorFillDarkColor => Color.Parse(ColorFillDarkValue);
+    public static Color ColorFillDarkColor { get; } = Color.FromArgb(255, 236, 236, 240);
     public static SolidColorBrush ColorFillDarkBrush => new(ColorFillDarkColor);
 
     public const string ColorFillDarkerName = "color.fill.darker";
@@ -204,7 +204,7 @@ public static class FsusTokens
     public const string ColorFillDarkerDarkResourceKey = "FsusColorFillDarkerDark";
     public const string ColorFillDarkerDarkValue = "#09090B";
     public const string ColorFillDarkerBrushResourceKey = "FsusColorFillDarkerBrush";
-    public static Color ColorFillDarkerColor => Color.Parse(ColorFillDarkerValue);
+    public static Color ColorFillDarkerColor { get; } = Color.FromArgb(255, 228, 228, 231);
     public static SolidColorBrush ColorFillDarkerBrush => new(ColorFillDarkerColor);
 
     public const string ColorBorderSubtleName = "color.border.subtle";
@@ -213,7 +213,7 @@ public static class FsusTokens
     public const string ColorBorderSubtleDarkResourceKey = "FsusColorBorderSubtleDark";
     public const string ColorBorderSubtleDarkValue = "#27272A";
     public const string ColorBorderSubtleBrushResourceKey = "FsusColorBorderSubtleBrush";
-    public static Color ColorBorderSubtleColor => Color.Parse(ColorBorderSubtleValue);
+    public static Color ColorBorderSubtleColor { get; } = Color.FromArgb(255, 228, 228, 231);
     public static SolidColorBrush ColorBorderSubtleBrush => new(ColorBorderSubtleColor);
 
     public const string ColorBorderLightName = "color.border.light";
@@ -222,7 +222,7 @@ public static class FsusTokens
     public const string ColorBorderLightDarkResourceKey = "FsusColorBorderLightDark";
     public const string ColorBorderLightDarkValue = "#3F3F46";
     public const string ColorBorderLightBrushResourceKey = "FsusColorBorderLightBrush";
-    public static Color ColorBorderLightColor => Color.Parse(ColorBorderLightValue);
+    public static Color ColorBorderLightColor { get; } = Color.FromArgb(255, 236, 236, 240);
     public static SolidColorBrush ColorBorderLightBrush => new(ColorBorderLightColor);
 
     public const string ColorBorderLighterName = "color.border.lighter";
@@ -231,7 +231,7 @@ public static class FsusTokens
     public const string ColorBorderLighterDarkResourceKey = "FsusColorBorderLighterDark";
     public const string ColorBorderLighterDarkValue = "#303036";
     public const string ColorBorderLighterBrushResourceKey = "FsusColorBorderLighterBrush";
-    public static Color ColorBorderLighterColor => Color.Parse(ColorBorderLighterValue);
+    public static Color ColorBorderLighterColor { get; } = Color.FromArgb(255, 241, 241, 243);
     public static SolidColorBrush ColorBorderLighterBrush => new(ColorBorderLighterColor);
 
     public const string ColorBorderExtraLightName = "color.border.extra.light";
@@ -240,7 +240,7 @@ public static class FsusTokens
     public const string ColorBorderExtraLightDarkResourceKey = "FsusColorBorderExtraLightDark";
     public const string ColorBorderExtraLightDarkValue = "#1D1D20";
     public const string ColorBorderExtraLightBrushResourceKey = "FsusColorBorderExtraLightBrush";
-    public static Color ColorBorderExtraLightColor => Color.Parse(ColorBorderExtraLightValue);
+    public static Color ColorBorderExtraLightColor { get; } = Color.FromArgb(255, 247, 247, 248);
     public static SolidColorBrush ColorBorderExtraLightBrush => new(ColorBorderExtraLightColor);
 
     public const string ColorFocusRingName = "color.focus.ring";
@@ -249,14 +249,14 @@ public static class FsusTokens
     public const string ColorFocusRingDarkResourceKey = "FsusColorFocusRingDark";
     public const string ColorFocusRingDarkValue = "#4B79CC";
     public const string ColorFocusRingBrushResourceKey = "FsusColorFocusRingBrush";
-    public static Color ColorFocusRingColor => Color.Parse(ColorFocusRingValue);
+    public static Color ColorFocusRingColor { get; } = Color.FromArgb(255, 42, 89, 156);
     public static SolidColorBrush ColorFocusRingBrush => new(ColorFocusRingColor);
 
     public const string ColorStatusDangerName = "color.status.danger";
     public const string ColorStatusDangerResourceKey = "FsusColorStatusDanger";
     public const string ColorStatusDangerValue = "#D92D20";
     public const string ColorStatusDangerBrushResourceKey = "FsusColorStatusDangerBrush";
-    public static Color ColorStatusDangerColor => Color.Parse(ColorStatusDangerValue);
+    public static Color ColorStatusDangerColor { get; } = Color.FromArgb(255, 217, 45, 32);
     public static SolidColorBrush ColorStatusDangerBrush => new(ColorStatusDangerColor);
 
     public const string ComponentLinkSuccessColorName = "component.link.success.color";
@@ -265,7 +265,7 @@ public static class FsusTokens
     public const string ComponentLinkSuccessColorDarkResourceKey = "FsusComponentLinkSuccessColorDark";
     public const string ComponentLinkSuccessColorDarkValue = "#22C55E";
     public const string ComponentLinkSuccessColorBrushResourceKey = "FsusComponentLinkSuccessColorBrush";
-    public static Color ComponentLinkSuccessColorColor => Color.Parse(ComponentLinkSuccessColorValue);
+    public static Color ComponentLinkSuccessColorColor { get; } = Color.FromArgb(255, 22, 163, 74);
     public static SolidColorBrush ComponentLinkSuccessColorBrush => new(ComponentLinkSuccessColorColor);
 
     public const string ComponentLinkWarningColorName = "component.link.warning.color";
@@ -274,7 +274,7 @@ public static class FsusTokens
     public const string ComponentLinkWarningColorDarkResourceKey = "FsusComponentLinkWarningColorDark";
     public const string ComponentLinkWarningColorDarkValue = "#F59E0B";
     public const string ComponentLinkWarningColorBrushResourceKey = "FsusComponentLinkWarningColorBrush";
-    public static Color ComponentLinkWarningColorColor => Color.Parse(ComponentLinkWarningColorValue);
+    public static Color ComponentLinkWarningColorColor { get; } = Color.FromArgb(255, 217, 119, 6);
     public static SolidColorBrush ComponentLinkWarningColorBrush => new(ComponentLinkWarningColorColor);
 
     public const string ComponentLinkDangerColorName = "component.link.danger.color";
@@ -283,7 +283,7 @@ public static class FsusTokens
     public const string ComponentLinkDangerColorDarkResourceKey = "FsusComponentLinkDangerColorDark";
     public const string ComponentLinkDangerColorDarkValue = "#F97066";
     public const string ComponentLinkDangerColorBrushResourceKey = "FsusComponentLinkDangerColorBrush";
-    public static Color ComponentLinkDangerColorColor => Color.Parse(ComponentLinkDangerColorValue);
+    public static Color ComponentLinkDangerColorColor { get; } = Color.FromArgb(255, 217, 45, 32);
     public static SolidColorBrush ComponentLinkDangerColorBrush => new(ComponentLinkDangerColorColor);
 
     public const string ComponentLinkInfoColorName = "component.link.info.color";
@@ -292,18 +292,20 @@ public static class FsusTokens
     public const string ComponentLinkInfoColorDarkResourceKey = "FsusComponentLinkInfoColorDark";
     public const string ComponentLinkInfoColorDarkValue = "#71717A";
     public const string ComponentLinkInfoColorBrushResourceKey = "FsusComponentLinkInfoColorBrush";
-    public static Color ComponentLinkInfoColorColor => Color.Parse(ComponentLinkInfoColorValue);
+    public static Color ComponentLinkInfoColorColor { get; } = Color.FromArgb(255, 161, 161, 170);
     public static SolidColorBrush ComponentLinkInfoColorBrush => new(ComponentLinkInfoColorColor);
 
     public const string BrushSurfaceBaseName = "brush.surface.base";
     public const string BrushSurfaceBaseResourceKey = "FsusBrushSurfaceBase";
     public const string BrushSurfaceBaseValue = "#FFFFFF";
-    public static SolidColorBrush BrushSurfaceBaseBrush => new(Color.Parse(BrushSurfaceBaseValue));
+    private static readonly Color _BrushSurfaceBaseColor = Color.FromArgb(255, 255, 255, 255);
+    public static SolidColorBrush BrushSurfaceBaseBrush => new(_BrushSurfaceBaseColor);
 
     public const string BrushSurfaceRaisedName = "brush.surface.raised";
     public const string BrushSurfaceRaisedResourceKey = "FsusBrushSurfaceRaised";
     public const string BrushSurfaceRaisedValue = "#F7F7F8";
-    public static SolidColorBrush BrushSurfaceRaisedBrush => new(Color.Parse(BrushSurfaceRaisedValue));
+    private static readonly Color _BrushSurfaceRaisedColor = Color.FromArgb(255, 247, 247, 248);
+    public static SolidColorBrush BrushSurfaceRaisedBrush => new(_BrushSurfaceRaisedColor);
 
     public const string TypographyBodyMdSizeName = "typography.body.md.size";
     public const string TypographyBodyMdSizeResourceKey = "FsusTypographyBodyMdSize";
@@ -338,12 +340,12 @@ public static class FsusTokens
     public const string TypographyFamilyBodyName = "typography.family.body";
     public const string TypographyFamilyBodyResourceKey = "FsusTypographyFamilyBody";
     public const string TypographyFamilyBodyValue = "Google Sans, Inter, Noto Sans SC, Noto Sans CJK SC, Noto Sans TC, Noto Sans JP, PingFang SC, Hiragino Sans GB, Microsoft YaHei, 微软雅黑, Helvetica Neue, Helvetica, Arial, ui-sans-serif, system-ui, sans-serif";
-    public static FontFamily TypographyFamilyBodyFontFamily => FontFamily.Parse(TypographyFamilyBodyValue);
+    public static FontFamily TypographyFamilyBodyFontFamily { get; } = FontFamily.Parse(TypographyFamilyBodyValue);
 
     public const string TypographyFamilyMonospaceName = "typography.family.monospace";
     public const string TypographyFamilyMonospaceResourceKey = "FsusTypographyFamilyMonospace";
     public const string TypographyFamilyMonospaceValue = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace";
-    public static FontFamily TypographyFamilyMonospaceFontFamily => FontFamily.Parse(TypographyFamilyMonospaceValue);
+    public static FontFamily TypographyFamilyMonospaceFontFamily { get; } = FontFamily.Parse(TypographyFamilyMonospaceValue);
 
     public const string TypographyBodyMdLineHeightName = "typography.body.md.line-height";
     public const string TypographyBodyMdLineHeightResourceKey = "FsusTypographyBodyMdLineHeight";
@@ -465,28 +467,28 @@ public static class FsusTokens
     public const string ShadowPanelLightValue = "0 8 24 #0D0F172A";
     public const string ShadowPanelLightDarkResourceKey = "FsusShadowPanelLightDark";
     public const string ShadowPanelLightDarkValue = "0 8 24 #47000000";
-    public static BoxShadows ShadowPanelLightBoxShadows => BoxShadows.Parse("0 8 24 #0D0F172A");
+    public static BoxShadows ShadowPanelLightBoxShadows { get; } = BoxShadows.Parse("0 8 24 #0D0F172A");
 
     public const string ShadowPanelLighterName = "shadow.panel.lighter";
     public const string ShadowPanelLighterResourceKey = "FsusShadowPanelLighter";
     public const string ShadowPanelLighterValue = "0 2 8 #0A0F172A";
     public const string ShadowPanelLighterDarkResourceKey = "FsusShadowPanelLighterDark";
     public const string ShadowPanelLighterDarkValue = "0 2 8 #3D000000";
-    public static BoxShadows ShadowPanelLighterBoxShadows => BoxShadows.Parse("0 2 8 #0A0F172A");
+    public static BoxShadows ShadowPanelLighterBoxShadows { get; } = BoxShadows.Parse("0 2 8 #0A0F172A");
 
     public const string ShadowPanelDarkName = "shadow.panel.dark";
     public const string ShadowPanelDarkResourceKey = "FsusShadowPanelDark";
     public const string ShadowPanelDarkValue = "0 16 40 #1A0F172A";
     public const string ShadowPanelDarkDarkResourceKey = "FsusShadowPanelDarkDark";
     public const string ShadowPanelDarkDarkValue = "0 16 40 #5C000000";
-    public static BoxShadows ShadowPanelDarkBoxShadows => BoxShadows.Parse("0 16 40 #1A0F172A");
+    public static BoxShadows ShadowPanelDarkBoxShadows { get; } = BoxShadows.Parse("0 16 40 #1A0F172A");
 
     public const string ShadowFloatingName = "shadow.floating";
     public const string ShadowFloatingResourceKey = "FsusShadowFloating";
     public const string ShadowFloatingValue = "0 12 32 #140F172A";
     public const string ShadowFloatingDarkResourceKey = "FsusShadowFloatingDark";
     public const string ShadowFloatingDarkValue = "0 12 32 #5C000000";
-    public static BoxShadows ShadowFloatingBoxShadows => BoxShadows.Parse("0 12 32 #140F172A");
+    public static BoxShadows ShadowFloatingBoxShadows { get; } = BoxShadows.Parse("0 12 32 #140F172A");
 
     public const string OpacityDisabledContentName = "opacity.disabled.content";
     public const string OpacityDisabledContentResourceKey = "FsusOpacityDisabledContent";
@@ -537,12 +539,12 @@ public static class FsusTokens
     public const string MotionEasingStandardName = "motion.easing.standard";
     public const string MotionEasingStandardResourceKey = "FsusMotionEasingStandard";
     public const string MotionEasingStandardValue = "cubic-bezier(0.4, 0, 0.2, 1)";
-    public static IEasing MotionEasingStandardEasing => new SplineEasing { X1 = 0.4d, Y1 = 0d, X2 = 0.2d, Y2 = 1d };
+    public static IEasing MotionEasingStandardEasing { get; } = new SplineEasing { X1 = 0.4d, Y1 = 0d, X2 = 0.2d, Y2 = 1d };
 
     public const string MotionEasingEmphasizedName = "motion.easing.emphasized";
     public const string MotionEasingEmphasizedResourceKey = "FsusMotionEasingEmphasized";
     public const string MotionEasingEmphasizedValue = "cubic-bezier(0.2, 0, 0, 1)";
-    public static IEasing MotionEasingEmphasizedEasing => new SplineEasing { X1 = 0.2d, Y1 = 0d, X2 = 0d, Y2 = 1d };
+    public static IEasing MotionEasingEmphasizedEasing { get; } = new SplineEasing { X1 = 0.2d, Y1 = 0d, X2 = 0d, Y2 = 1d };
 
     public const string MotionDistanceSmallName = "motion.distance.small";
     public const string MotionDistanceSmallResourceKey = "FsusMotionDistanceSmall";
@@ -691,7 +693,7 @@ public static class FsusTokens
     public const string ComponentOverlayScrimResourceKey = "FsusComponentOverlayScrim";
     public const string ComponentOverlayScrimValue = "#99000000";
     public const string ComponentOverlayScrimBrushResourceKey = "FsusComponentOverlayScrimBrush";
-    public static Color ComponentOverlayScrimColor => Color.Parse(ComponentOverlayScrimValue);
+    public static Color ComponentOverlayScrimColor { get; } = Color.FromArgb(153, 0, 0, 0);
     public static SolidColorBrush ComponentOverlayScrimBrush => new(ComponentOverlayScrimColor);
 
     public const string ComponentMaterialPaperBlurName = "component.material.paper.blur";
@@ -719,7 +721,7 @@ public static class FsusTokens
     public const string ComponentStateSurfaceHoverBackgroundDarkResourceKey = "FsusComponentStateSurfaceHoverBackgroundDark";
     public const string ComponentStateSurfaceHoverBackgroundDarkValue = "#1F4B79CC";
     public const string ComponentStateSurfaceHoverBackgroundBrushResourceKey = "FsusComponentStateSurfaceHoverBackgroundBrush";
-    public static Color ComponentStateSurfaceHoverBackgroundColor => Color.Parse(ComponentStateSurfaceHoverBackgroundValue);
+    public static Color ComponentStateSurfaceHoverBackgroundColor { get; } = Color.FromArgb(14, 42, 89, 156);
     public static SolidColorBrush ComponentStateSurfaceHoverBackgroundBrush => new(ComponentStateSurfaceHoverBackgroundColor);
 
     public const string ComponentStateSurfaceSelectedBackgroundName = "component-state.surface.selected.background";
@@ -728,42 +730,42 @@ public static class FsusTokens
     public const string ComponentStateSurfaceSelectedBackgroundDarkResourceKey = "FsusComponentStateSurfaceSelectedBackgroundDark";
     public const string ComponentStateSurfaceSelectedBackgroundDarkValue = "#1A4B79CC";
     public const string ComponentStateSurfaceSelectedBackgroundBrushResourceKey = "FsusComponentStateSurfaceSelectedBackgroundBrush";
-    public static Color ComponentStateSurfaceSelectedBackgroundColor => Color.Parse(ComponentStateSurfaceSelectedBackgroundValue);
+    public static Color ComponentStateSurfaceSelectedBackgroundColor { get; } = Color.FromArgb(13, 42, 89, 156);
     public static SolidColorBrush ComponentStateSurfaceSelectedBackgroundBrush => new(ComponentStateSurfaceSelectedBackgroundColor);
 
     public const string ComponentAlertSuccessStripeColorName = "component.alert.success.stripe.color";
     public const string ComponentAlertSuccessStripeColorResourceKey = "FsusComponentAlertSuccessStripeColor";
     public const string ComponentAlertSuccessStripeColorValue = "#166534";
     public const string ComponentAlertSuccessStripeColorBrushResourceKey = "FsusComponentAlertSuccessStripeColorBrush";
-    public static Color ComponentAlertSuccessStripeColorColor => Color.Parse(ComponentAlertSuccessStripeColorValue);
+    public static Color ComponentAlertSuccessStripeColorColor { get; } = Color.FromArgb(255, 22, 101, 52);
     public static SolidColorBrush ComponentAlertSuccessStripeColorBrush => new(ComponentAlertSuccessStripeColorColor);
 
     public const string ComponentAlertWarningStripeColorName = "component.alert.warning.stripe.color";
     public const string ComponentAlertWarningStripeColorResourceKey = "FsusComponentAlertWarningStripeColor";
     public const string ComponentAlertWarningStripeColorValue = "#92400E";
     public const string ComponentAlertWarningStripeColorBrushResourceKey = "FsusComponentAlertWarningStripeColorBrush";
-    public static Color ComponentAlertWarningStripeColorColor => Color.Parse(ComponentAlertWarningStripeColorValue);
+    public static Color ComponentAlertWarningStripeColorColor { get; } = Color.FromArgb(255, 146, 64, 14);
     public static SolidColorBrush ComponentAlertWarningStripeColorBrush => new(ComponentAlertWarningStripeColorColor);
 
     public const string ComponentAlertDangerStripeColorName = "component.alert.danger.stripe.color";
     public const string ComponentAlertDangerStripeColorResourceKey = "FsusComponentAlertDangerStripeColor";
     public const string ComponentAlertDangerStripeColorValue = "#991B1B";
     public const string ComponentAlertDangerStripeColorBrushResourceKey = "FsusComponentAlertDangerStripeColorBrush";
-    public static Color ComponentAlertDangerStripeColorColor => Color.Parse(ComponentAlertDangerStripeColorValue);
+    public static Color ComponentAlertDangerStripeColorColor { get; } = Color.FromArgb(255, 153, 27, 27);
     public static SolidColorBrush ComponentAlertDangerStripeColorBrush => new(ComponentAlertDangerStripeColorColor);
 
     public const string ComponentProgressSuccessColorName = "component.progress.success.color";
     public const string ComponentProgressSuccessColorResourceKey = "FsusComponentProgressSuccessColor";
     public const string ComponentProgressSuccessColorValue = "#16A34A";
     public const string ComponentProgressSuccessColorBrushResourceKey = "FsusComponentProgressSuccessColorBrush";
-    public static Color ComponentProgressSuccessColorColor => Color.Parse(ComponentProgressSuccessColorValue);
+    public static Color ComponentProgressSuccessColorColor { get; } = Color.FromArgb(255, 22, 163, 74);
     public static SolidColorBrush ComponentProgressSuccessColorBrush => new(ComponentProgressSuccessColorColor);
 
     public const string ComponentProgressDangerColorName = "component.progress.danger.color";
     public const string ComponentProgressDangerColorResourceKey = "FsusComponentProgressDangerColor";
     public const string ComponentProgressDangerColorValue = "#DC2626";
     public const string ComponentProgressDangerColorBrushResourceKey = "FsusComponentProgressDangerColorBrush";
-    public static Color ComponentProgressDangerColorColor => Color.Parse(ComponentProgressDangerColorValue);
+    public static Color ComponentProgressDangerColorColor { get; } = Color.FromArgb(255, 220, 38, 38);
     public static SolidColorBrush ComponentProgressDangerColorBrush => new(ComponentProgressDangerColorColor);
 
     public const string ComponentProgressHeightName = "component.progress.height";
@@ -787,7 +789,7 @@ public static class FsusTokens
     public const string ComponentStateSurfaceEmphasisBackgroundDarkResourceKey = "FsusComponentStateSurfaceEmphasisBackgroundDark";
     public const string ComponentStateSurfaceEmphasisBackgroundDarkValue = "#294B79CC";
     public const string ComponentStateSurfaceEmphasisBackgroundBrushResourceKey = "FsusComponentStateSurfaceEmphasisBackgroundBrush";
-    public static Color ComponentStateSurfaceEmphasisBackgroundColor => Color.Parse(ComponentStateSurfaceEmphasisBackgroundValue);
+    public static Color ComponentStateSurfaceEmphasisBackgroundColor { get; } = Color.FromArgb(20, 42, 89, 156);
     public static SolidColorBrush ComponentStateSurfaceEmphasisBackgroundBrush => new(ComponentStateSurfaceEmphasisBackgroundColor);
 
     public const string ComponentStateSurfaceFocusBorderName = "component-state.surface.focus.border";
@@ -796,14 +798,14 @@ public static class FsusTokens
     public const string ComponentStateSurfaceFocusBorderDarkResourceKey = "FsusComponentStateSurfaceFocusBorderDark";
     public const string ComponentStateSurfaceFocusBorderDarkValue = "#5C4B79CC";
     public const string ComponentStateSurfaceFocusBorderBrushResourceKey = "FsusComponentStateSurfaceFocusBorderBrush";
-    public static Color ComponentStateSurfaceFocusBorderColor => Color.Parse(ComponentStateSurfaceFocusBorderValue);
+    public static Color ComponentStateSurfaceFocusBorderColor { get; } = Color.FromArgb(71, 42, 89, 156);
     public static SolidColorBrush ComponentStateSurfaceFocusBorderBrush => new(ComponentStateSurfaceFocusBorderColor);
 
     public const string ComponentStateSurfaceInvalidBorderName = "component-state.surface.invalid.border";
     public const string ComponentStateSurfaceInvalidBorderResourceKey = "FsusComponentStateSurfaceInvalidBorder";
     public const string ComponentStateSurfaceInvalidBorderValue = "#D92D20";
     public const string ComponentStateSurfaceInvalidBorderBrushResourceKey = "FsusComponentStateSurfaceInvalidBorderBrush";
-    public static Color ComponentStateSurfaceInvalidBorderColor => Color.Parse(ComponentStateSurfaceInvalidBorderValue);
+    public static Color ComponentStateSurfaceInvalidBorderColor { get; } = Color.FromArgb(255, 217, 45, 32);
     public static SolidColorBrush ComponentStateSurfaceInvalidBorderBrush => new(ComponentStateSurfaceInvalidBorderColor);
 
     public const string ComponentStateButtonPrimaryBackgroundDefaultName = "component-state.button.primary.background.default";
@@ -811,13 +813,15 @@ public static class FsusTokens
     public const string ComponentStateButtonPrimaryBackgroundDefaultValue = "#0F0F11";
     public const string ComponentStateButtonPrimaryBackgroundDefaultDarkResourceKey = "FsusComponentStateButtonPrimaryBackgroundDefaultDark";
     public const string ComponentStateButtonPrimaryBackgroundDefaultDarkValue = "#F0F0F4";
-    public static SolidColorBrush ComponentStateButtonPrimaryBackgroundDefaultBrush => new(Color.Parse(ComponentStateButtonPrimaryBackgroundDefaultValue));
+    private static readonly Color _ComponentStateButtonPrimaryBackgroundDefaultColor = Color.FromArgb(255, 15, 15, 17);
+    public static SolidColorBrush ComponentStateButtonPrimaryBackgroundDefaultBrush => new(_ComponentStateButtonPrimaryBackgroundDefaultColor);
 
     public const string ComponentStateButtonPrimaryBackgroundHoverName = "component-state.button.primary.background.hover";
     public const string ComponentStateButtonPrimaryBackgroundHoverResourceKey = "FsusComponentStateButtonPrimaryBackgroundHover";
     public const string ComponentStateButtonPrimaryBackgroundHoverValue = "#2A599C";
     public const string ComponentStateButtonPrimaryBackgroundHoverDarkResourceKey = "FsusComponentStateButtonPrimaryBackgroundHoverDark";
     public const string ComponentStateButtonPrimaryBackgroundHoverDarkValue = "#4B79CC";
-    public static SolidColorBrush ComponentStateButtonPrimaryBackgroundHoverBrush => new(Color.Parse(ComponentStateButtonPrimaryBackgroundHoverValue));
+    private static readonly Color _ComponentStateButtonPrimaryBackgroundHoverColor = Color.FromArgb(255, 42, 89, 156);
+    public static SolidColorBrush ComponentStateButtonPrimaryBackgroundHoverBrush => new(_ComponentStateButtonPrimaryBackgroundHoverColor);
 
 }

@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using static FsusUI.Avalonia.Controls.FsusMarkdownInputHelpers;
 
 namespace FsusUI.Avalonia.Controls;
@@ -47,27 +49,51 @@ public sealed record FsusMarkdownPairInputPlan(
 /// </summary>
 public static class FsusMarkdownEditorPairInput
 {
-  /// <summary>
-  /// Mirror of <c>MARKDOWN_PAIR_DEFAULTS</c>. The default pair set is closed;
-  /// native must never drift it or invent an Avalonia-specific list.
-  /// </summary>
-  private static readonly (string Open, string Close)[] MarkdownPairDefaults =
-  [
-    ("(", ")"),
-    ("[", "]"),
-    ("{", "}"),
-    ("\"", "\""),
-    ("'", "'"),
-    ("`", "`"),
-    ("*", "*"),
-    ("_", "_"),
-  ];
+  private static readonly SearchValues<char> FenceChars = SearchValues.Create('`', '~');
+  private static readonly FsusMarkdownPairInputPlan PassthroughPlan = new("passthrough", null);
+  private static readonly FsusMarkdownPairInputPlan ComposingRejectedPlan = new("passthrough", null, "composition-active");
+  private static readonly FsusMarkdownPairInputPlan ReadonlyRejectedPlan = new("passthrough", null, "readonly");
+  private static readonly FsusMarkdownPairInputPlan PreviewRejectedPlan = new("passthrough", null, "preview");
+  private static readonly FsusMarkdownPairInputPlan DisabledContextPlan = new("passthrough", null, "disabled-context");
 
-  private static readonly Dictionary<string, string> OpenToClose =
-    new(MarkdownPairDefaults.ToDictionary(pair => pair.Open, pair => pair.Close), StringComparer.Ordinal);
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static bool TryGetClose(char open, out char close)
+  {
+    switch (open)
+    {
+      case '(': close = ')'; return true;
+      case '[': close = ']'; return true;
+      case '{': close = '}'; return true;
+      case '"': close = '"'; return true;
+      case '\'': close = '\''; return true;
+      case '`': close = '`'; return true;
+      case '*': close = '*'; return true;
+      case '_': close = '_'; return true;
+      default: close = '\0'; return false;
+    }
+  }
 
-  private static readonly Dictionary<string, string> CloseToOpen =
-    new(MarkdownPairDefaults.ToDictionary(pair => pair.Close, pair => pair.Open), StringComparer.Ordinal);
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static bool IsCloseChar(char c) =>
+    c is ')' or ']' or '}' or '"' or '\'' or '`' or '*' or '_';
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static bool IsPairChar(char c) =>
+    c is '(' or ')' or '[' or ']' or '{' or '}' or '"' or '\'' or '`' or '*' or '_';
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static string PairString(char open, char close) => open switch
+  {
+    '(' => "()",
+    '[' => "[]",
+    '{' => "{}",
+    '"' => "\"\"",
+    '\'' => "''",
+    '`' => "``",
+    '*' => "**",
+    '_' => "__",
+    _ => string.Concat(open, close),
+  };
 
   /// <summary>
   /// Resolves one keystroke against the smart-pair contract, in the exact
@@ -87,97 +113,108 @@ public static class FsusMarkdownEditorPairInput
 
     if (context.Composing)
     {
-      return new("passthrough", null, "composition-active");
+      return ComposingRejectedPlan;
     }
     if (context.Readonly)
     {
-      return new("passthrough", null, "readonly");
+      return ReadonlyRejectedPlan;
     }
     if (context.Mode == "preview")
     {
-      return new("passthrough", null, "preview");
+      return PreviewRejectedPlan;
+    }
+
+    var isBackspace = context.Key == "backspace";
+    var inserted = context.Inserted;
+    if (!isBackspace &&
+      (string.IsNullOrEmpty(inserted) || inserted.Length != 1 || !IsPairChar(inserted[0])))
+    {
+      return PassthroughPlan;
     }
 
     var nodes = context.Nodes ?? DeriveNodes(source);
 
     if (ContextDisablesPairing(nodes, start) || IsEscaped(source, start))
     {
-      return new("passthrough", null, "disabled-context");
+      return DisabledContextPlan;
     }
 
-    if (context.Key == "backspace" && collapsed && start > 0 && start < source.Length)
+    if (isBackspace && collapsed && start > 0 && start < source.Length)
     {
-      var before = source.Substring(start - 1, 1);
-      var after = source.Substring(start, 1);
-      if (OpenToClose.TryGetValue(before, out var pairedClose) && pairedClose == after)
+      if (TryGetClose(source[start - 1], out var pairedClose) && pairedClose == source[start])
       {
         return new("delete-pair", TransactionOf(start - 1, start + 1, string.Empty, start - 1));
       }
     }
 
-    var inserted = context.Inserted;
     if (string.IsNullOrEmpty(inserted))
     {
-      return new("passthrough", null);
+      return PassthroughPlan;
     }
 
-    var (lineStart, lineEnd) = LineBoundsAt(source, start);
-    var beforeCaret = source[lineStart..start];
-    if (inserted == "`" &&
-      collapsed &&
-      beforeCaret == "``" &&
-      source[lineStart..lineEnd].Trim() == "``")
+    var ch = inserted[0];
+    if (ch == '`' && collapsed)
     {
-      return new("insert-fence", TransactionOf(start, end, "`\n\n```", start + 2));
+      var (lineStart, lineEnd) = LineBoundsAt(source, start);
+      if (source.AsSpan(lineStart, start - lineStart).SequenceEqual("``") &&
+        source.AsSpan(lineStart, lineEnd - lineStart).Trim().SequenceEqual("``"))
+      {
+        return new("insert-fence", TransactionOf(start, end, "`\n\n```", start + 2));
+      }
     }
 
-    if (inserted == "(" && collapsed && start > 0 && source[start - 1] == ']')
+    if (ch == '(' && collapsed && start > 0 && source[start - 1] == ']')
     {
       if (InsideLinkDestination(nodes, source, start))
       {
-        return new("passthrough", null, "disabled-context");
+        return DisabledContextPlan;
       }
       return new("insert-pair", TransactionOf(start, end, "()", start + 1));
     }
 
     if (InsideLinkDestination(nodes, source, start))
     {
-      return new("passthrough", null, "disabled-context");
+      return DisabledContextPlan;
     }
 
-    if (inserted == "'" && collapsed && start > 0 && IsWordChar(source[start - 1]))
+    if (ch == '\'' && collapsed && start > 0 && IsWordChar(source[start - 1]))
     {
-      return new("passthrough", null);
+      return PassthroughPlan;
     }
 
-    if (inserted.Length == 1 &&
-      CloseToOpen.ContainsKey(inserted) &&
+    if (IsCloseChar(ch) &&
       collapsed &&
       start < source.Length &&
-      source[start] == inserted[0])
+      source[start] == ch)
     {
       return new("skip-close", TransactionOf(start, start, string.Empty, start + 1));
     }
 
-    if (OpenToClose.TryGetValue(inserted, out var close))
+    if (TryGetClose(ch, out var close))
     {
       if (!collapsed)
       {
-        var selected = source[start..end];
+        var selectedLen = end - start;
+        var wrapped = string.Create(selectedLen + 2, (source, start, selectedLen, ch, close), static (dest, state) =>
+        {
+          dest[0] = state.ch;
+          state.source.AsSpan(state.start, state.selectedLen).CopyTo(dest[1..]);
+          dest[^1] = state.close;
+        });
         return new(
           "wrap",
           TransactionOf(
             start,
             end,
-            $"{inserted}{selected}{close}",
+            wrapped,
             start + 1,
             end + 1,
             context.Selection.Direction));
       }
-      return new("insert-pair", TransactionOf(start, end, $"{inserted}{close}", start + 1));
+      return new("insert-pair", TransactionOf(start, end, PairString(ch, close), start + 1));
     }
 
-    return new("passthrough", null);
+    return PassthroughPlan;
   }
 
   private static int LineEndAt(string source, int offset)
@@ -196,7 +233,7 @@ public static class FsusMarkdownEditorPairInput
       slashes += 1;
       index -= 1;
     }
-    return slashes % 2 == 1;
+    return (slashes & 1) == 1;
   }
 
   /// <summary>
@@ -214,57 +251,81 @@ public static class FsusMarkdownEditorPairInput
   /// <summary>Mirror of the Web <c>contextDisablesPairing</c>.</summary>
   private static bool ContextDisablesPairing(
     IReadOnlyList<FsusMarkdownPairInputNode> nodes,
-    int offset) =>
-    nodes.Any(node =>
-      node.RawRange.Start <= offset &&
-      offset <= node.RawRange.End &&
-      (node.Kind == "code" || node.Kind == "malformed"));
+    int offset)
+  {
+    for (var i = 0; i < nodes.Count; i += 1)
+    {
+      var node = nodes[i];
+      if (node.RawRange.Start <= offset &&
+        offset <= node.RawRange.End &&
+        (node.Kind == "code" || node.Kind == "malformed"))
+      {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// <summary>Mirror of the Web <c>insideLinkDestination</c>.</summary>
   private static bool InsideLinkDestination(
     IReadOnlyList<FsusMarkdownPairInputNode> nodes,
     string source,
-    int offset) =>
-    nodes.Any(node =>
+    int offset)
+  {
+    for (var i = 0; i < nodes.Count; i += 1)
     {
+      var node = nodes[i];
       if (node.Kind != "link" && node.Kind != "image")
       {
-        return false;
+        continue;
       }
       if (offset < node.RawRange.Start || offset > node.RawRange.End)
       {
-        return false;
+        continue;
       }
       var sliceStart = Math.Clamp(node.RawRange.Start, 0, source.Length);
       var sliceEnd = Math.Clamp(offset, sliceStart, source.Length);
-      return source[sliceStart..sliceEnd].Contains("](", StringComparison.Ordinal);
-    });
+      if (source.AsSpan(sliceStart, sliceEnd - sliceStart).Contains("](", StringComparison.Ordinal))
+      {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// <summary>
   /// Derives the projection nodes the Web resolver reads (kind + rawRange) when
-  /// no native projection is supplied. The native side has no parser-backed
-  /// projection consumable as a pure function, so this minimal scanner mirrors
-  /// the Web predicates for the frozen vector sources and the Web test suite:
-  /// fenced code blocks (``` or ~~~) become "code" nodes — inline code spans
-  /// deliberately do NOT disable pairing, matching the Web parser behavior
-  /// frozen in the pair-inside-code-span vector; "[text](dest)" becomes "link",
-  /// "![alt](src)" becomes "image", and an unclosed "[text](dest" fragment on
-  /// one line becomes "malformed". Bracket matching is naive (first "]" / first
-  /// ")" on the same line, no nesting); hosts needing parser fidelity pass
-  /// <see cref="FsusMarkdownPairInputContext.Nodes"/> explicitly.
+  /// no native projection is supplied.
   /// </summary>
   private static IReadOnlyList<FsusMarkdownPairInputNode> DeriveNodes(string source)
   {
     var fences = CollectFenceNodes(source);
-    var nodes = new List<FsusMarkdownPairInputNode>(fences);
-    var index = 0;
-    while (index < source.Length)
+    var firstBracket = source.IndexOf('[');
+    if (firstBracket < 0)
     {
-      if (fences.Any(fence => index >= fence.RawRange.Start && index < fence.RawRange.End) ||
-        source[index] != '[' ||
-        IsEscaped(source, index))
+      return fences;
+    }
+
+    var nodes = fences.Count == 0
+      ? new List<FsusMarkdownPairInputNode>()
+      : new List<FsusMarkdownPairInputNode>(fences);
+    var fenceCursor = 0;
+    var index = firstBracket;
+    while (index >= 0 && index < source.Length)
+    {
+      while (fenceCursor < fences.Count && fences[fenceCursor].RawRange.End <= index)
       {
-        index += 1;
+        fenceCursor += 1;
+      }
+      if (fenceCursor < fences.Count && index >= fences[fenceCursor].RawRange.Start)
+      {
+        var nextAfterFence = fences[fenceCursor].RawRange.End;
+        index = nextAfterFence < source.Length ? source.IndexOf('[', nextAfterFence) : -1;
+        continue;
+      }
+      if (IsEscaped(source, index))
+      {
+        index = index + 1 < source.Length ? source.IndexOf('[', index + 1) : -1;
         continue;
       }
       var start = index > 0 && source[index - 1] == '!' && !IsEscaped(source, index - 1)
@@ -273,12 +334,12 @@ public static class FsusMarkdownEditorPairInput
       var labelEnd = source.IndexOf(']', index + 1);
       if (labelEnd == -1)
       {
-        index += 1;
+        index = index + 1 < source.Length ? source.IndexOf('[', index + 1) : -1;
         continue;
       }
       if (labelEnd + 1 >= source.Length || source[labelEnd + 1] != '(')
       {
-        index = labelEnd + 1;
+        index = labelEnd + 1 < source.Length ? source.IndexOf('[', labelEnd + 1) : -1;
         continue;
       }
       var destinationEnd = source.IndexOf(')', labelEnd + 2);
@@ -288,14 +349,14 @@ public static class FsusMarkdownEditorPairInput
         nodes.Add(new FsusMarkdownPairInputNode(
           start == index ? "link" : "image",
           new FsusMarkdownSourceRange(start, destinationEnd + 1)));
-        index = destinationEnd + 1;
+        index = destinationEnd + 1 < source.Length ? source.IndexOf('[', destinationEnd + 1) : -1;
       }
       else
       {
         nodes.Add(new FsusMarkdownPairInputNode(
           "malformed",
           new FsusMarkdownSourceRange(start, lineEnd)));
-        index = lineEnd + 1;
+        index = lineEnd + 1 < source.Length ? source.IndexOf('[', lineEnd + 1) : -1;
       }
     }
     return nodes;
@@ -303,26 +364,35 @@ public static class FsusMarkdownEditorPairInput
 
   private static IReadOnlyList<FsusMarkdownPairInputNode> CollectFenceNodes(string source)
   {
+    if (source.AsSpan().IndexOfAny(FenceChars) < 0)
+    {
+      return Array.Empty<FsusMarkdownPairInputNode>();
+    }
     var fences = new List<FsusMarkdownPairInputNode>();
     var lineStart = 0;
-    string? openMarker = null;
+    var openChar = '\0';
+    var openCount = 0;
     var openStart = 0;
     while (lineStart <= source.Length)
     {
       var newline = lineStart < source.Length ? source.IndexOf('\n', lineStart) : -1;
       var lineEnd = newline == -1 ? source.Length : newline;
-      var trimmed = source[lineStart..lineEnd].Trim();
-      if (openMarker is null)
+      var trimmed = source.AsSpan(lineStart, lineEnd - lineStart).Trim();
+      if (openCount == 0)
       {
-        openMarker = ReadFenceMarker(trimmed);
-        openStart = lineStart;
+        if (TryReadFenceMarker(trimmed, out var markerChar, out var markerCount))
+        {
+          openChar = markerChar;
+          openCount = markerCount;
+          openStart = lineStart;
+        }
       }
-      else if (IsFenceClose(trimmed, openMarker))
+      else if (IsFenceClose(trimmed, openChar, openCount))
       {
         fences.Add(new FsusMarkdownPairInputNode(
           "code",
           new FsusMarkdownSourceRange(openStart, newline == -1 ? source.Length : newline + 1)));
-        openMarker = null;
+        openCount = 0;
       }
       if (newline == -1)
       {
@@ -330,7 +400,7 @@ public static class FsusMarkdownEditorPairInput
       }
       lineStart = newline + 1;
     }
-    if (openMarker is not null)
+    if (openCount > 0)
     {
       fences.Add(new FsusMarkdownPairInputNode(
         "code",
@@ -339,21 +409,42 @@ public static class FsusMarkdownEditorPairInput
     return fences;
   }
 
-  private static string? ReadFenceMarker(string trimmedLine)
+  private static bool TryReadFenceMarker(ReadOnlySpan<char> trimmedLine, out char markerChar, out int count)
   {
     if (trimmedLine.Length < 3 || trimmedLine[0] is not ('`' or '~'))
     {
-      return null;
+      markerChar = '\0';
+      count = 0;
+      return false;
     }
-    var count = 0;
-    while (count < trimmedLine.Length && trimmedLine[count] == trimmedLine[0])
+    markerChar = trimmedLine[0];
+    count = 0;
+    while (count < trimmedLine.Length && trimmedLine[count] == markerChar)
     {
       count += 1;
     }
-    return count >= 3 ? new string(trimmedLine[0], count) : null;
+    if (count >= 3)
+    {
+      return true;
+    }
+    markerChar = '\0';
+    count = 0;
+    return false;
   }
 
-  private static bool IsFenceClose(string trimmedLine, string openMarker) =>
-    trimmedLine.Length >= openMarker.Length &&
-    trimmedLine.All(character => character == openMarker[0]);
+  private static bool IsFenceClose(ReadOnlySpan<char> trimmedLine, char openChar, int openCount)
+  {
+    if (trimmedLine.Length < openCount)
+    {
+      return false;
+    }
+    for (var i = 0; i < trimmedLine.Length; i += 1)
+    {
+      if (trimmedLine[i] != openChar)
+      {
+        return false;
+      }
+    }
+    return true;
+  }
 }

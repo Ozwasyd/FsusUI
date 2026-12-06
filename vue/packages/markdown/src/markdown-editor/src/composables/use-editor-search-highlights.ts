@@ -33,28 +33,29 @@ const renderedSearchRanges = (
     if (node instanceof Text && node.data) textNodes.push(node)
     node = walker.nextNode()
   }
-  const nextOffsets = new Map<Text, number>()
-  const ranges: Array<Range | null> = []
-  for (const needle of needles) {
+  const nextOffsets = new Int32Array(textNodes.length)
+  const ranges: Array<Range | null> = new Array(needles.length)
+  for (let needleIndex = 0; needleIndex < needles.length; needleIndex += 1) {
+    const needle = needles[needleIndex]!
     if (!needle || needle.includes('\n')) {
-      ranges.push(null)
+      ranges[needleIndex] = null
       continue
     }
     let matched: Range | null = null
-    for (const textNode of textNodes) {
-      const index = textNode.data.indexOf(
-        needle,
-        nextOffsets.get(textNode) ?? 0,
-      )
+    for (let i = 0; i < textNodes.length; i += 1) {
+      const textNode = textNodes[i]!
+      const startFrom = nextOffsets[i]!
+      if (startFrom >= textNode.data.length) continue
+      const index = textNode.data.indexOf(needle, startFrom)
       if (index < 0) continue
       const range = owner.createRange()
       range.setStart(textNode, index)
       range.setEnd(textNode, index + needle.length)
-      nextOffsets.set(textNode, index + needle.length)
+      nextOffsets[i] = index + needle.length
       matched = range
       break
     }
-    ranges.push(matched)
+    ranges[needleIndex] = matched
   }
   return ranges
 }
@@ -95,16 +96,37 @@ export const useEditorSearchHighlights = (options: {
       : [],
   )
 
+  const sourceLineStarts = computed(() => {
+    if (!visibleSearchHighlights.value.length) return [0]
+    const source = options.editorValue.value
+    const starts = [0]
+    let index = source.indexOf('\n')
+    while (index !== -1) {
+      starts.push(index + 1)
+      index = source.indexOf('\n', index + 1)
+    }
+    return starts
+  })
+
   const searchHighlightStyle = (range: {
     readonly start: number
     readonly end: number
   }) => {
     const source = options.editorValue.value
-    const lineStart = source.lastIndexOf('\n', Math.max(0, range.start - 1)) + 1
-    const line = source.slice(0, lineStart).split('\n').length - 1
+    const starts = sourceLineStarts.value
+    let lo = 0
+    let hi = starts.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1
+      if (starts[mid]! <= range.start) lo = mid
+      else hi = mid - 1
+    }
+    const line = lo
+    const lineStart = starts[line]!
     const column = range.start - lineStart
-    const lineEnd = source.indexOf('\n', range.start)
-    const visibleEnd = lineEnd < 0 ? range.end : Math.min(range.end, lineEnd)
+    const nextLineStart = starts[line + 1]
+    const lineEnd = nextLineStart !== undefined ? nextLineStart - 1 : source.length
+    const visibleEnd = Math.min(range.end, lineEnd)
     return {
       '--markdown-search-column': String(column),
       '--markdown-search-length': String(Math.max(1, visibleEnd - range.start)),

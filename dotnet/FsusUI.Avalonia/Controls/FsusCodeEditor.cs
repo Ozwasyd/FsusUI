@@ -241,14 +241,22 @@ public class FsusCodeEditor : TemplatedControl
     {
       return null;
     }
-    var index = matches
-      .Select((match, matchIndex) => (match, matchIndex))
-      .FirstOrDefault(item => item.match.Start >= store.Selection.End)
-      .matchIndex;
-    if (index == 0 && matches[0].Start < store.Selection.End)
+    var target = store.Selection.End;
+    var low = 0;
+    var high = matches.Count;
+    while (low < high)
     {
-      index = 0;
+      var mid = low + ((high - low) >> 1);
+      if (matches[mid].Start < target)
+      {
+        low = mid + 1;
+      }
+      else
+      {
+        high = mid;
+      }
     }
+    var index = low < matches.Count ? low : 0;
     return ActivateMatch(index);
   }
 
@@ -259,11 +267,22 @@ public class FsusCodeEditor : TemplatedControl
     {
       return null;
     }
-    var before = matches
-      .Select((match, matchIndex) => (match, matchIndex))
-      .Where(item => item.match.Start < store.Selection.Start)
-      .LastOrDefault();
-    var index = before.match is null ? matches.Count - 1 : before.matchIndex;
+    var target = store.Selection.Start;
+    var low = 0;
+    var high = matches.Count;
+    while (low < high)
+    {
+      var mid = low + ((high - low) >> 1);
+      if (matches[mid].Start < target)
+      {
+        low = mid + 1;
+      }
+      else
+      {
+        high = mid;
+      }
+    }
+    var index = low > 0 ? low - 1 : matches.Count - 1;
     return ActivateMatch(index);
   }
 
@@ -303,12 +322,12 @@ public class FsusCodeEditor : TemplatedControl
       return 0;
     }
     var insert = replacement ?? string.Empty;
-    var changes = found
-      .Select(match => new FsusMarkdownEditorChange(
-        match.Start,
-        match.Start + match.Length,
-        insert))
-      .ToArray();
+    var changes = new FsusMarkdownEditorChange[found.Count];
+    for (var i = 0; i < found.Count; i += 1)
+    {
+      var match = found[i];
+      changes[i] = new FsusMarkdownEditorChange(match.Start, match.Start + match.Length, insert);
+    }
     var finalOffset = found[^1].Start + insert.Length +
       (found.Count - 1) * (insert.Length - found[0].Length);
     if (!ApplyUserChanges(changes, new(finalOffset, finalOffset), "command"))
@@ -950,11 +969,7 @@ public class FsusCodeEditor : TemplatedControl
 
   private static FsusMarkdownEditorChange CreateMinimalChange(string before, string after)
   {
-    var prefix = 0;
-    while (prefix < before.Length && prefix < after.Length && before[prefix] == after[prefix])
-    {
-      prefix += 1;
-    }
+    var prefix = before.AsSpan().CommonPrefixLength(after.AsSpan());
     var beforeSuffix = before.Length;
     var afterSuffix = after.Length;
     while (beforeSuffix > prefix && afterSuffix > prefix &&

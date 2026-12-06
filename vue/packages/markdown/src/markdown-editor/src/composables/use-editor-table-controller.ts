@@ -1,5 +1,6 @@
 import { computed, nextTick, ref } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
+import type { MarkdownStableProjection } from '@fsusui/wasm/markdown-runtime'
 import {
   planMarkdownTableAlignColumn,
   planMarkdownTableDeleteColumn,
@@ -41,6 +42,7 @@ export const useEditorTableController = (options: {
   ) => MarkdownEditorDispatchResult
   documentIdentity: MarkdownEditorDocumentIdentity
   editingBlocked: ComputedRef<boolean>
+  editorProjection?: ComputedRef<MarkdownStableProjection | undefined>
   getRevision: () => number
   getSelection: () => MarkdownEditorSelection
   getSource: () => string
@@ -84,6 +86,7 @@ export const useEditorTableController = (options: {
       options.getSource(),
       options.documentIdentity,
       offset,
+      options.editorProjection?.value,
     )
     currentTableCell.value = nextCell
     if (!nextCell || (previousCellId && nextCell.cellId !== previousCellId)) {

@@ -1,5 +1,5 @@
 import {
-  searchMarkdownRawSource,
+  searchMarkdownRawSourceBounded,
   type MarkdownSearchMatch,
   type MarkdownSearchQuery,
 } from './markdown-search-model'
@@ -90,7 +90,8 @@ export const runMarkdownSearchTask = (input: {
   readonly now?: () => number
 }): MarkdownSearchExecution => {
   const budget = input.budget ?? MARKDOWN_SEARCH_BUDGET
-  const started = (input.now ?? Date.now)()
+  const now = input.now ?? Date.now
+  const started = now()
   if (input.task?.cancelled) {
     return emptySearchExecution(input.requestId, 'aborted')
   }
@@ -103,29 +104,40 @@ export const runMarkdownSearchTask = (input: {
       return emptySearchExecution(input.requestId, 'rejected', 'regex-budget')
     }
   }
-  const found = searchMarkdownRawSource({
-    source: input.source,
-    query: input.query,
-    documentId: input.documentId,
-    documentEpoch: input.documentEpoch,
-    revision: input.revision,
-  })
-  if (input.task?.cancelled) {
+  const found = searchMarkdownRawSourceBounded(
+    {
+      source: input.source,
+      query: input.query,
+      documentId: input.documentId,
+      documentEpoch: input.documentEpoch,
+      revision: input.revision,
+    },
+    {
+      maxMatches: budget.maxMatches,
+      deadlineMs: started + budget.maxMs,
+      now,
+      isCancelled: input.task ? () => Boolean(input.task?.cancelled) : undefined,
+    },
+  )
+  if (input.task?.cancelled || (found.ok && found.aborted)) {
     return emptySearchExecution(input.requestId, 'aborted')
   }
   if (found.ok === false) {
     return emptySearchExecution(input.requestId, 'rejected', found.code)
   }
-  const elapsed = (input.now ?? Date.now)() - started
+  const elapsed = now() - started
   const truncated =
-    found.matches.length > budget.maxMatches || elapsed > budget.maxMs
-  const matches = truncated
-    ? found.matches.slice(0, budget.maxMatches)
-    : found.matches
+    found.truncated ||
+    found.matches.length > budget.maxMatches ||
+    elapsed > budget.maxMs
+  const matches =
+    found.matches.length > budget.maxMatches
+      ? Object.freeze(found.matches.slice(0, budget.maxMatches))
+      : found.matches
   return Object.freeze({
     requestId: input.requestId,
     status: truncated ? 'truncated' : 'complete',
-    matches: Object.freeze(matches),
+    matches,
     total: truncated ? null : found.matches.length,
     truncated,
   })

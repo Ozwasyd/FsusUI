@@ -1026,21 +1026,34 @@ const editorAnchorMap = computed(() => {
   const projection = editorProjection.value
   if (!projection) return undefined
   try {
-    const syntax = projection.nodes.flatMap((node) => [
-      {
+    const syntax: Array<{
+      readonly atomic?: boolean
+      readonly hidden?: boolean
+      readonly id: string
+      readonly parentId?: string
+      readonly projectionId: string
+      readonly range: Readonly<{ start: number; end: number }>
+    }> = []
+    const nodes = projection.nodes
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i]!
+      syntax.push({
         atomic: node.presentation === 'live-atomic',
         id: node.id,
         projectionId: node.id,
         range: node.rawRange,
-      },
-      ...node.rawMarkerRanges.map((range, index) => ({
-        hidden: true,
-        id: `${node.id}:marker:${index}`,
-        parentId: node.id,
-        projectionId: node.id,
-        range,
-      })),
-    ])
+      })
+      const markers = node.rawMarkerRanges
+      for (let j = 0; j < markers.length; j += 1) {
+        syntax.push({
+          hidden: true,
+          id: `${node.id}:marker:${j}`,
+          parentId: node.id,
+          projectionId: node.id,
+          range: markers[j]!,
+        })
+      }
+    }
     return createMarkdownAnchorMap({
       identity: documentIdentity,
       projection,
@@ -1157,7 +1170,7 @@ const syncLanguageToolsState = () => {
   const controller = languageToolsController
   if (!controller) return null
   const config = languageToolsConfig()
-  const configKey = JSON.stringify(config)
+  const configKey = `${config.lang ?? ''}\0${String(config.nativeWritingTools ?? '')}\0${String(config.spellcheck ?? '')}`
   if (
     languageToolsRevision !== kernel.revision ||
     languageToolsSource !== kernel.value ||
@@ -1255,28 +1268,31 @@ const atomicSession = ref<MarkdownAtomicNodeSession | null>(null)
 const liveAtomic = ref<MarkdownAtomicNodePlan | null>(null)
 const atomicActionNodes = computed(() => {
   if (currentMode.value !== 'live') return []
-  return MARKDOWN_ATOMIC_NODE_KINDS.map((kind) =>
-    resolveMarkdownAtomicNodeIntent({
-      action: 'caret-before',
-      documentIdentity,
-      kind,
-      mode: currentMode.value,
-      revision: kernel.revision,
-      selection: kernel.selection,
-      source: editorValue.value,
-    }),
-  )
-    .filter(
-      (
-        plan,
-      ): plan is MarkdownAtomicNodePlan & { kind: string; nodeId: string } =>
-        plan.state === 'current' &&
-        plan.kind !== null &&
-        plan.nodeId !== null &&
-        (plan.kind !== 'attachment' ||
-          editorValue.value.includes('pending://')),
-    )
-    .map((plan) => ({ id: plan.nodeId, kind: plan.kind }))
+  const projection = editorProjection.value
+  const source = editorValue.value
+  if (!projection) return []
+  const firstByKind = new Map<string, string>()
+  const nodes = projection.nodes
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!
+    if (!firstByKind.has(node.kind)) {
+      firstByKind.set(node.kind, node.id)
+    }
+  }
+  const hasPendingAttachment = source.length > 0 && source.includes('pending://')
+  const result: Array<{ id: string; kind: string }> = []
+  for (let i = 0; i < MARKDOWN_ATOMIC_NODE_KINDS.length; i += 1) {
+    const kind = MARKDOWN_ATOMIC_NODE_KINDS[i]!
+    const locatedId = firstByKind.get(kind)
+    if (locatedId !== undefined) {
+      if (kind !== 'attachment' || hasPendingAttachment) {
+        result.push({ id: locatedId, kind })
+      }
+    } else if (kind === 'attachment' && hasPendingAttachment) {
+      result.push({ id: `atomic:${documentIdentity.id}:attachment:0`, kind })
+    }
+  }
+  return result
 })
 
 const {
@@ -1423,6 +1439,7 @@ const setMode = (mode: MarkdownEditorMode) => {
   const retained = retainMarkdownLiveSelection({
     documentIdentity,
     mode: nextMode,
+    projection: editorProjection.value,
     selection: captureSelection(false),
     source: kernel.value,
   })
@@ -1467,6 +1484,7 @@ const {
   dispatchTransaction,
   documentIdentity,
   editingBlocked,
+  editorProjection,
   editorValue,
   getRevision: () => kernel.revision,
   getSelection: () => kernel.selection,
@@ -1537,6 +1555,7 @@ const {
   dispatchTransaction,
   documentIdentity,
   editingBlocked,
+  editorProjection,
   getRevision: () => kernel.revision,
   getSelection: () => kernel.selection,
   getSource: () => kernel.value,
@@ -1619,6 +1638,7 @@ const applyLiveSelectionMotion = (
     mode: currentMode.value,
     motion,
     pointerOffset: extras.pointerOffset,
+    projection: editorProjection.value,
     revision: kernel.revision,
     selection: captureSelection(false),
     session: atomicSession.value,
@@ -1641,6 +1661,7 @@ const applyAtomicIntent = (
     composing: isComposing.value,
     documentIdentity,
     mode: currentMode.value,
+    projection: editorProjection.value,
     revision: kernel.revision,
     selection: captureSelection(),
     session: atomicSession.value,
@@ -1663,6 +1684,7 @@ const invokeAtomicNodeAction = (
     documentIdentity,
     mode: currentMode.value,
     nodeId,
+    projection: editorProjection.value,
     revision: kernel.revision,
     selection: captureSelection(),
     source: kernel.value,

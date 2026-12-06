@@ -30,20 +30,33 @@ const leftChecked = ref<Array<string | number>>([])
 const rightChecked = ref<Array<string | number>>([])
 
 const targetSet = computed(() => new Set(model.value))
-const sourceItems = computed(() =>
-  data.filter(
-    (item) =>
-      !targetSet.value.has(item.key) &&
-      (!leftQuery.value || item.label.toLowerCase().includes(leftQuery.value.toLowerCase())),
-  ),
-)
-const targetItems = computed(() =>
-  data.filter(
-    (item) =>
-      targetSet.value.has(item.key) &&
-      (!rightQuery.value || item.label.toLowerCase().includes(rightQuery.value.toLowerCase())),
-  ),
-)
+const leftCheckedSet = computed(() => new Set(leftChecked.value))
+const rightCheckedSet = computed(() => new Set(rightChecked.value))
+
+const partitioned = computed(() => {
+  const src: FsusTransferItem[] = []
+  const tgt: FsusTransferItem[] = []
+  const tSet = targetSet.value
+  for (let i = 0; i < data.length; i += 1) {
+    const item = data[i]!
+    if (tSet.has(item.key)) tgt.push(item)
+    else src.push(item)
+  }
+  return { src, tgt }
+})
+
+const sourceItems = computed(() => {
+  const q = leftQuery.value.toLowerCase()
+  const base = partitioned.value.src
+  if (!q) return base
+  return base.filter((item) => item.label.toLowerCase().includes(q))
+})
+const targetItems = computed(() => {
+  const q = rightQuery.value.toLowerCase()
+  const base = partitioned.value.tgt
+  if (!q) return base
+  return base.filter((item) => item.label.toLowerCase().includes(q))
+})
 
 const toggleKey = (side: 'left' | 'right', key: string | number) => {
   const bucket = side === 'left' ? leftChecked : rightChecked
@@ -90,7 +103,7 @@ const moveLeft = () => {
         <FsusCheckbox
           v-for="item in sourceItems"
           :key="String(item.key)"
-          :model-value="leftChecked.includes(item.key)"
+          :model-value="leftCheckedSet.has(item.key)"
           :disabled="item.disabled"
           :label="item.label"
           @update:model-value="toggleKey('left', item.key)"
@@ -133,7 +146,7 @@ const moveLeft = () => {
         <FsusCheckbox
           v-for="item in targetItems"
           :key="String(item.key)"
-          :model-value="rightChecked.includes(item.key)"
+          :model-value="rightCheckedSet.has(item.key)"
           :disabled="item.disabled"
           :label="item.label"
           @update:model-value="toggleKey('right', item.key)"

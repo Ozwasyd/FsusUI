@@ -24,10 +24,30 @@ import type {
 export const canCreateWorker = () =>
   typeof Worker !== 'undefined' && typeof URL !== 'undefined'
 
-const supportsCssProperty = (property: string, value: string) =>
-  typeof CSS !== 'undefined' &&
-  typeof CSS.supports === 'function' &&
-  CSS.supports(property, value)
+const cssSupportsCache = new Map<string, boolean>()
+let cachedCssSupportsFn: ((property: string, value: string) => boolean) | undefined
+
+const supportsCssProperty = (property: string, value: string) => {
+  if (typeof CSS === 'undefined' || typeof CSS.supports !== 'function') {
+    return false
+  }
+  if (cachedCssSupportsFn !== CSS.supports) {
+    cachedCssSupportsFn = CSS.supports
+    cssSupportsCache.clear()
+  }
+  const key = `${property}:${value}`
+  let result = cssSupportsCache.get(key)
+  if (result === undefined) {
+    result = CSS.supports(property, value)
+    cssSupportsCache.set(key, result)
+  }
+  return result
+}
+
+const DEFAULT_60HZ_REFRESH_PROFILE: FsusRenderRefreshProfile =
+  /*#__PURE__*/ estimateFsusRenderRefreshProfile(
+    Array.from({ length: 12 }, () => 1000 / 60),
+  )
 
 const supportsCompositorTransforms = () =>
   typeof CSS === 'undefined'
@@ -79,9 +99,7 @@ const resolveAutoHardwareProfile = (): FsusRenderHardwareProfile => {
 }
 
 export const resolveFsusRenderCapabilityProfile = (
-  refreshProfile: FsusRenderRefreshProfile = estimateFsusRenderRefreshProfile(
-    Array.from({ length: 12 }, () => 1000 / 60),
-  ),
+  refreshProfile: FsusRenderRefreshProfile = DEFAULT_60HZ_REFRESH_PROFILE,
   overrides: { lowPower?: boolean; mainOpsPerMs?: number } = {},
 ): FsusRenderCapabilityProfile => {
   const concurrency =
@@ -193,8 +211,7 @@ export const resolveFsusRenderPipelineUnitAttrs = ({
   renderedCount,
   unitIndex,
 }: FsusRenderPipelineUnitAttrsOptions): FsusRenderPipelineDomAttrs => {
-  const attrs: FsusRenderPipelineDomAttrs = { ...(baseAttrs ?? {}) }
-  const attrBudget = Number(attrs['data-fsus-render-layer-budget'])
+  const attrBudget = baseAttrs ? Number(baseAttrs['data-fsus-render-layer-budget']) : Number.NaN
   const normalizedLayerBudget = Math.max(
     1,
     Math.floor(
@@ -210,7 +227,18 @@ export const resolveFsusRenderPipelineUnitAttrs = ({
     Number.isFinite(unitIndex) &&
     unitIndex >= normalizedLayerBudget
 
-  attrs['data-fsus-render-layer-budget'] = String(normalizedLayerBudget)
+  const budgetStr = String(normalizedLayerBudget)
+  if (
+    baseAttrs &&
+    !overRenderedBudget &&
+    !overUnitBudget &&
+    baseAttrs['data-fsus-render-layer-budget'] === budgetStr
+  ) {
+    return baseAttrs
+  }
+
+  const attrs: FsusRenderPipelineDomAttrs = { ...(baseAttrs ?? {}) }
+  attrs['data-fsus-render-layer-budget'] = budgetStr
 
   if (overRenderedBudget || overUnitBudget) {
     attrs['data-fsus-compositor'] = 'disabled'
@@ -225,11 +253,7 @@ export const resolveFsusRenderPipelineUnitAttrs = ({
 export const useFsusRenderPipelineHardwareProfile = (
   config?: MaybeRef<FsusRenderPipelineConfig | null | undefined>,
 ) => {
-  const refreshProfile = shallowRef(
-    estimateFsusRenderRefreshProfile(
-      Array.from({ length: 12 }, () => 1000 / 60),
-    ),
-  )
+  const refreshProfile = shallowRef(DEFAULT_60HZ_REFRESH_PROFILE)
   const visibilityVersion = ref(0)
   const lowPower = ref(renderPipelineLowPower)
   let stopSampler: (() => void) | null = null

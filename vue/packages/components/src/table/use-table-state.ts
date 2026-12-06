@@ -5,6 +5,7 @@ import {
   onMounted,
   reactive,
   ref,
+  shallowRef,
   watch,
   type ComputedRef,
   type Ref,
@@ -41,8 +42,8 @@ export const useTableState = (
   const draftFilters = reactive<Record<string, unknown[]>>({})
   const openFilterKey = ref<string | null>(null)
 
-  const internalExpanded = ref<Set<string | number>>(new Set(props.expandedRowKeys ?? []))
-  const treeExpandedKeys = ref<Set<string | number>>(new Set())
+  const internalExpanded = shallowRef<Set<string | number>>(new Set(props.expandedRowKeys ?? []))
+  const treeExpandedKeys = shallowRef<Set<string | number>>(new Set())
 
   if (props.defaultExpandAll) {
     treeExpandedKeys.value = collectTreeParentKeys(props.data, props.rowKey, props.childrenKey)
@@ -82,8 +83,11 @@ export const useTableState = (
 
   const handleScroll = (event: Event) => {
     const el = event.target as HTMLElement
-    scrollTop.value = el.scrollTop
-    updateScrollEdges(el)
+    const nextTop = el.scrollTop
+    if (scrollTop.value !== nextTop) scrollTop.value = nextTop
+    if (el.scrollLeft !== scrollLeft.value) {
+      updateScrollEdges(el)
+    }
   }
 
   const toggleSort = (col: FsusTableColumnDef) => {

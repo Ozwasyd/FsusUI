@@ -4,11 +4,11 @@
   "source": {
     "toolVersion": "FsusUI.Avalonia.ApiTool@1.8.0",
     "assemblyVersion": "0.0.0.0",
-    "inputTreeHash": "03578d38b6d2df2dd011d670147e896ebb4595d35c208016b7847f4ff0cedbf8",
+    "inputTreeHash": "347e826f05a446bdd8b19015c939a1a3db70eb1ee5a3c36e825b1dc94e2a3ae6",
     "compilerOptionsHash": "7e5271d568360ccb03852002c427b2d740466121049706513eb89a731476ad09",
     "dependencyVersionHash": "b0acaf728062500d48b252b58655a9fad423f83f197e79ddcdfff680a80ab71e",
     "contractSchemaVersion": "2.0.0",
-    "outputHash": "d30e943c350c2f68882e5e4c1823873c372b3d84d4f2f34f1405a973518434b1"
+    "outputHash": "ba7ca8a5a3bb8239c2efcc6606b3d72f3ff009c61a24f0b7fce8e702e887d6f0"
   },
   "semanticTypes": [
     {
@@ -10515,8 +10515,8 @@
             "kind": "class",
             "action": "set",
             "nameKnown": false,
-            "nameExpression": "$\u0022fsus-{State.ToString().ToLowerInvariant()}\u0022",
-            "conditionExpression": "true",
+            "nameExpression": "PaletteStateClasses[i]",
+            "conditionExpression": "false",
             "publicDependencies": [],
             "sourceMember": "SyncState",
             "provider": "Ensure"
@@ -10525,8 +10525,8 @@
             "kind": "class",
             "action": "set",
             "nameKnown": false,
-            "nameExpression": "className",
-            "conditionExpression": "false",
+            "nameExpression": "activeClass",
+            "conditionExpression": "true",
             "publicDependencies": [],
             "sourceMember": "SyncState",
             "provider": "Ensure"
@@ -10698,7 +10698,7 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "State == FsusCommandPaletteState.Closed ? \u0022closed\u0022 : $\u0022{State.ToString().ToLowerInvariant()}, {statusText.Text}\u0022",
+            "valueExpression": "State == FsusCommandPaletteState.Closed ? \u0022closed\u0022 : $\u0022{stateLower}, {statusText.Text}\u0022",
             "publicDependencies": [
               "FsusUI.Avalonia.Controls.FsusCommandPalette.State",
               "FsusUI.Avalonia.Controls.FsusCommandPaletteState.Closed"
@@ -13554,17 +13554,7 @@
             "kind": "class",
             "action": "set",
             "nameKnown": false,
-            "nameExpression": "$\u0022fsus-{stateName}\u0022",
-            "conditionExpression": "true",
-            "publicDependencies": [],
-            "sourceMember": "SyncState",
-            "provider": "Ensure"
-          },
-          {
-            "kind": "class",
-            "action": "set",
-            "nameKnown": false,
-            "nameExpression": "className",
+            "nameExpression": "StateClasses[i]",
             "conditionExpression": "false",
             "publicDependencies": [],
             "sourceMember": "SyncState",
@@ -13632,6 +13622,16 @@
               "FsusUI.Avalonia.Controls.FsusDataTable.IsColumnVirtualized",
               "FsusUI.Avalonia.Controls.FsusDataTable.IsRowVirtualized"
             ],
+            "sourceMember": "SyncState",
+            "provider": "Ensure"
+          },
+          {
+            "kind": "class",
+            "action": "set",
+            "nameKnown": false,
+            "nameExpression": "targetStateClass",
+            "conditionExpression": "true",
+            "publicDependencies": [],
             "sourceMember": "SyncState",
             "provider": "Ensure"
           }
@@ -59851,17 +59851,7 @@
             "kind": "class",
             "action": "set",
             "nameKnown": false,
-            "nameExpression": "$\u0022fsus-{stateName}\u0022",
-            "conditionExpression": "true",
-            "publicDependencies": [],
-            "sourceMember": "SyncState",
-            "provider": "Ensure"
-          },
-          {
-            "kind": "class",
-            "action": "set",
-            "nameKnown": false,
-            "nameExpression": "className",
+            "nameExpression": "StateClasses[i]",
             "conditionExpression": "false",
             "publicDependencies": [],
             "sourceMember": "SyncState",
@@ -59907,6 +59897,16 @@
             "publicDependencies": [
               "FsusUI.Avalonia.Controls.FsusVirtualList.IsVirtualized"
             ],
+            "sourceMember": "SyncState",
+            "provider": "Ensure"
+          },
+          {
+            "kind": "class",
+            "action": "set",
+            "nameKnown": false,
+            "nameExpression": "targetClass",
+            "conditionExpression": "true",
+            "publicDependencies": [],
             "sourceMember": "SyncState",
             "provider": "Ensure"
           }
@@ -68403,18 +68403,6 @@
         "authority": "roslyn-symbol-reference",
         "sourceFile": "dotnet/FsusUI.Avalonia/Controls/Tree/FsusTree.Rendering.cs",
         "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.BuildRow",
-        "dependency": "Space2Thickness",
-        "canonicalName": "space.2",
-        "resolved": true,
-        "ownerType": "FsusUI.Avalonia.Controls.FsusTree",
-        "ownership": "resolved",
-        "ownerExpression": "FsusUI.Avalonia.Controls.FsusTree"
-      },
-      {
-        "kind": "csharp-token-member-reference",
-        "authority": "roslyn-symbol-reference",
-        "sourceFile": "dotnet/FsusUI.Avalonia/Controls/Tree/FsusTree.Rendering.cs",
-        "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.BuildRow",
         "dependency": "Space5Thickness",
         "canonicalName": "space.5",
         "resolved": true,
@@ -68489,6 +68477,18 @@
         "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.ResolveRowMinHeight",
         "dependency": "DensityControlDefaultYResourceKey",
         "canonicalName": "density.control.default.y",
+        "resolved": true,
+        "ownerType": "FsusUI.Avalonia.Controls.FsusTree",
+        "ownership": "resolved",
+        "ownerExpression": "FsusUI.Avalonia.Controls.FsusTree"
+      },
+      {
+        "kind": "csharp-token-member-reference",
+        "authority": "roslyn-symbol-reference",
+        "sourceFile": "dotnet/FsusUI.Avalonia/Controls/Tree/FsusTree.Rendering.cs",
+        "sourceMember": "FsusUI.Avalonia.Controls.FsusTree.ResolveRowPadding",
+        "dependency": "Space2Thickness",
+        "canonicalName": "space.2",
         "resolved": true,
         "ownerType": "FsusUI.Avalonia.Controls.FsusTree",
         "ownership": "resolved",

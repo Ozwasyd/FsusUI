@@ -356,6 +356,10 @@ public partial class FsusCommandPalette : ContentControl, IFsusOverlayLifecycle
     catch (OperationCanceledException) when (localCancellation.IsCancellationRequested)
     {
       // A newer query or palette close owns the next visible state.
+      if (!IsOpen || State != FsusCommandPaletteState.Searching)
+      {
+        SignalSearchSettled();
+      }
     }
     catch (Exception exception)
     {

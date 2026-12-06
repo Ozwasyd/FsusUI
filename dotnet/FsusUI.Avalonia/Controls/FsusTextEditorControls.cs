@@ -4,6 +4,7 @@ using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Input;
+using System.Buffers;
 using System.Globalization;
 using System.Windows.Input;
 
@@ -612,18 +613,38 @@ public class FsusTextEditor : ContentControl
       : $"undo {(CanUndo ? "available" : "unavailable")}, " +
         $"redo {(CanRedo ? "available" : "unavailable")}");
 
+  private static readonly SearchValues<char> LineBreakChars = SearchValues.Create('\r', '\n');
+
   private static List<FsusTextContentBlock> ParseBlocks(
     string source,
     CancellationToken cancellationToken)
   {
     var blocks = new List<FsusTextContentBlock>();
-    var normalized = source.Replace("\r\n", "\n", StringComparison.Ordinal)
-      .Replace('\r', '\n');
-    var lines = normalized.Split('\n');
+    var span = source.AsSpan();
+    var pos = 0;
 
-    foreach (var rawLine in lines)
+    while (pos <= span.Length)
     {
       cancellationToken.ThrowIfCancellationRequested();
+
+      var remaining = span[pos..];
+      var breakIdx = remaining.IndexOfAny(LineBreakChars);
+      ReadOnlySpan<char> rawLine;
+      if (breakIdx < 0)
+      {
+        rawLine = remaining;
+        pos = span.Length + 1;
+      }
+      else
+      {
+        rawLine = remaining[..breakIdx];
+        var nextPos = pos + breakIdx + 1;
+        if (remaining[breakIdx] == '\r' && nextPos < span.Length && span[nextPos] == '\n')
+        {
+          nextPos++;
+        }
+        pos = nextPos;
+      }
 
       var line = rawLine.TrimEnd();
       if (line.Length == 0)
@@ -642,40 +663,44 @@ public class FsusTextEditor : ContentControl
     return blocks;
   }
 
-  private static FsusTextContentBlock ParseBlock(string line)
+  private static FsusTextContentBlock ParseBlock(ReadOnlySpan<char> line)
   {
-    if (line.StartsWith("#", StringComparison.Ordinal))
+    if (line[0] == '#')
     {
-      var level = Math.Min(6, line.TakeWhile(character => character == '#').Count());
+      var level = 0;
+      while (level < 6 && level < line.Length && line[level] == '#')
+      {
+        level++;
+      }
+
       if (line.Length > level && char.IsWhiteSpace(line[level]))
       {
         return new FsusTextContentBlock(
           FsusTextBlockKind.Heading,
-          line[level..].TrimStart(),
+          line[level..].TrimStart().ToString(),
           level);
       }
     }
 
-    if (line.StartsWith("- ", StringComparison.Ordinal) ||
-      line.StartsWith("* ", StringComparison.Ordinal))
+    if (line.Length >= 2 && (line[0] == '-' || line[0] == '*') && line[1] == ' ')
     {
-      return new FsusTextContentBlock(FsusTextBlockKind.ListItem, line[2..]);
+      return new FsusTextContentBlock(FsusTextBlockKind.ListItem, line[2..].ToString());
     }
 
-    if (line.StartsWith("> ", StringComparison.Ordinal))
+    if (line.Length >= 2 && line[0] == '>' && line[1] == ' ')
     {
-      return new FsusTextContentBlock(FsusTextBlockKind.Quote, line[2..]);
+      return new FsusTextContentBlock(FsusTextBlockKind.Quote, line[2..].ToString());
     }
 
-    if (line.StartsWith("    ", StringComparison.Ordinal) ||
-      line.StartsWith('\t'))
+    if (line[0] == '\t' ||
+      (line.Length >= 4 && line[0] == ' ' && line[1] == ' ' && line[2] == ' ' && line[3] == ' '))
     {
       return new FsusTextContentBlock(
         FsusTextBlockKind.Code,
-        line.TrimStart());
+        line.TrimStart().ToString());
     }
 
-    return new FsusTextContentBlock(FsusTextBlockKind.Paragraph, line);
+    return new FsusTextContentBlock(FsusTextBlockKind.Paragraph, line.ToString());
   }
 
   private static string TextAfterReplacement(
@@ -684,9 +709,22 @@ public class FsusTextEditor : ContentControl
     string replacement)
   {
     var normalized = ClampSelection(selection, source);
-    return source
-      .Remove(normalized.Start, normalized.Length)
-      .Insert(normalized.Start, replacement);
+    var totalLen = source.Length - normalized.Length + replacement.Length;
+    if (totalLen == 0)
+    {
+      return string.Empty;
+    }
+
+    return string.Create(
+      totalLen,
+      (source, normalized.Start, normalized.End, replacement),
+      static (dest, state) =>
+      {
+        var prefixLen = state.Start;
+        state.source.AsSpan(0, prefixLen).CopyTo(dest);
+        state.replacement.AsSpan().CopyTo(dest[prefixLen..]);
+        state.source.AsSpan(state.End).CopyTo(dest[(prefixLen + state.replacement.Length)..]);
+      });
   }
 
   private static FsusTextSelection ClampSelection(
@@ -703,9 +741,9 @@ public class FsusTextEditor : ContentControl
     int maxDepth)
   {
     var depth = Math.Max(1, maxDepth);
-    while (stack.Count > depth)
+    if (stack.Count > depth)
     {
-      stack.RemoveAt(0);
+      stack.RemoveRange(0, stack.Count - depth);
     }
   }
 

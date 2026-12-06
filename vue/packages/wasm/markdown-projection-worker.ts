@@ -1,6 +1,5 @@
 import {
   createMarkdownEditorProjection,
-  transferMarkdownEditorProjection,
   type MarkdownEditorProjectionResult,
 } from './markdown-editor-projection'
 import {
@@ -223,9 +222,13 @@ export const bindMarkdownProjectionWorkerScope = (
     const result = handleMarkdownProjectionWorkerMessage(data)
     if (result) scope.postMessage(result)
   }
-  scope.onmessage = onMessage
-  scope.addEventListener?.('message', onMessage)
-  scope.on?.('message', (data) => onMessage({ data }))
+  if (typeof scope.on === 'function') {
+    scope.on('message', (data) => onMessage({ data }))
+  } else if (typeof scope.addEventListener === 'function') {
+    scope.addEventListener('message', onMessage)
+  } else {
+    scope.onmessage = onMessage
+  }
 }
 
 export const connectMarkdownProjectionWorker = (input: {
@@ -300,7 +303,7 @@ export const projectMarkdownOnWorker = (
         (id) => stable.resolve(id).status === 'current',
       ),
     ),
-    projection: transferMarkdownEditorProjection(projection),
+    projection,
   })
 }
 

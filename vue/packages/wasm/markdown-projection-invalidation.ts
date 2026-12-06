@@ -403,46 +403,64 @@ export const planMarkdownProjectionInvalidation = (
     invalidateTo = nextLength
   }
 
-  const invalidatedIds = new Set<string>()
+  const invalidatedNodeIds: string[] = []
+  const retainedNodeIds: string[] = []
   const retained: MarkdownRetainedSyntaxNode[] = []
   const invalidatedRanges: MarkdownSourceRange[] = []
 
   if (expanded && invalidateFrom !== undefined && invalidateTo !== undefined) {
-    for (const node of nodes) {
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i]!
       const remapped = remapThroughChange(node.rawRange, change)
       if (remapped.status === 'deleted') {
-        invalidatedIds.add(node.id)
+        invalidatedNodeIds.push(node.id)
         continue
       }
       const range = remapped.range
       if (range.end > invalidateFrom && range.start < invalidateTo) {
-        invalidatedIds.add(node.id)
+        invalidatedNodeIds.push(node.id)
         invalidatedRanges.push(range)
       } else if (remapped.status === 'mapped') {
-        retained.push({ id: node.id, range })
+        retainedNodeIds.push(node.id)
+        retained.push(
+          Object.freeze({
+            id: node.id,
+            range: Object.freeze({ start: range.start, end: range.end }),
+          }),
+        )
       } else {
-        invalidatedIds.add(node.id)
+        invalidatedNodeIds.push(node.id)
         invalidatedRanges.push(range)
       }
     }
     invalidatedRanges.push({ start: invalidateFrom, end: invalidateTo })
   } else {
-    const { before, after } = neighborsOf(nodes, change)
-    const local = new Set(overlapping)
+    const local = new Set<MarkdownStableSyntaxNode>(overlapping)
     if (overlapping.length === 0) {
+      const { before, after } = neighborsOf(nodes, change)
       reason = 'adjacent-boundary'
       if (before) local.add(before)
       if (after) local.add(after)
     }
 
-    for (const node of nodes) {
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i]!
       const remapped = remapThroughChange(node.rawRange, change)
       if (local.has(node) || remapped.status !== 'mapped') {
-        invalidatedIds.add(node.id)
+        invalidatedNodeIds.push(node.id)
         if (remapped.status !== 'deleted') invalidatedRanges.push(remapped.range)
         else invalidatedRanges.push(node.rawRange)
       } else {
-        retained.push({ id: node.id, range: remapped.range })
+        retainedNodeIds.push(node.id)
+        retained.push(
+          Object.freeze({
+            id: node.id,
+            range: Object.freeze({
+              start: remapped.range.start,
+              end: remapped.range.end,
+            }),
+          }),
+        )
       }
     }
   }
@@ -461,18 +479,9 @@ export const planMarkdownProjectionInvalidation = (
     reason,
     expanded,
     invalidatedRanges: Object.freeze(mergeRanges(invalidatedRanges)),
-    invalidatedNodeIds: Object.freeze(
-      nodes.filter((node) => invalidatedIds.has(node.id)).map((node) => node.id),
-    ),
-    retainedNodeIds: Object.freeze(retained.map((node) => node.id)),
-    retained: Object.freeze(
-      retained.map((node) =>
-        Object.freeze({
-          id: node.id,
-          range: Object.freeze({ start: node.range.start, end: node.range.end }),
-        }),
-      ),
-    ),
+    invalidatedNodeIds: Object.freeze(invalidatedNodeIds),
+    retainedNodeIds: Object.freeze(retainedNodeIds),
+    retained: Object.freeze(retained),
     budget: Object.freeze({
       scannedBytes,
       examinedNodes,

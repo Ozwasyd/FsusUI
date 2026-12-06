@@ -263,9 +263,12 @@ export const parseMarkdownEmbedLine = (
   })
 }
 
+const EMPTY_EMBED_NODES: readonly MarkdownEmbedNode[] = Object.freeze([])
+
 export const collectMarkdownEmbedNodes = (
   source: string,
 ): readonly MarkdownEmbedNode[] => {
+  if (!source.includes('::embed[')) return EMPTY_EMBED_NODES
   const nodes: MarkdownEmbedNode[] = []
   let offset = 0
   while (offset <= source.length) {

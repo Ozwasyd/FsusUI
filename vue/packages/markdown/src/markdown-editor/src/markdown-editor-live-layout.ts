@@ -405,44 +405,77 @@ export const resolveMarkdownLiveVirtualWindow = (input: {
     for (const id of plan.invalidatedNodeIds) invalidated.add(id)
   }
 
-  const ranked = [...projection.nodes].sort(
+  const nodeCount = projection.nodes.length
+  const rankedPairs = new Array<{ node: MarkdownStableSyntaxNode; dist: number }>(
+    nodeCount,
+  )
+  const living = new Set<string>()
+  for (let i = 0; i < nodeCount; i += 1) {
+    const node = projection.nodes[i]!
+    living.add(node.id)
+    rankedPairs[i] = { node, dist: distanceToCaret(node, caret) }
+  }
+  rankedPairs.sort(
     (left, right) =>
-      distanceToCaret(left, caret) - distanceToCaret(right, caret) ||
-      left.id.localeCompare(right.id),
+      left.dist - right.dist || left.node.id.localeCompare(right.node.id),
   )
   const previous = new Set(input.previousMountedNodeIds ?? [])
-  const living = new Set(projection.nodes.map((node) => node.id))
-  const neighborhood = ranked
-    .slice(0, Math.min(8, ranked.length))
-    .map((node) => node.id)
+  const neighborhoodLimit = Math.min(8, nodeCount)
+  const neighborhood: string[] = new Array(neighborhoodLimit)
+  for (let i = 0; i < neighborhoodLimit; i += 1) {
+    neighborhood[i] = rankedPairs[i]!.node.id
+  }
 
-  let remounted: string[] = []
+  const remounted: string[] = []
   let retained: string[] = []
   let mounted: string[] = []
 
   if (input.origin === 'input') {
-    for (const id of [...invalidated, ...neighborhood]) {
-      if (!living.has(id) || remounted.includes(id)) continue
+    const remountSet = new Set<string>()
+    for (const id of invalidated) {
+      if (!living.has(id) || remountSet.has(id)) continue
+      remountSet.add(id)
       remounted.push(id)
       if (remounted.length >= MARKDOWN_LIVE_LAYOUT_BUDGET.maxRemountOnInput) break
     }
-    const remountSet = new Set(remounted)
-    retained = [...previous].filter((id) => living.has(id) && !remountSet.has(id))
-    mounted = [...retained, ...remounted]
+    if (remounted.length < MARKDOWN_LIVE_LAYOUT_BUDGET.maxRemountOnInput) {
+      for (let i = 0; i < neighborhood.length; i += 1) {
+        const id = neighborhood[i]!
+        if (!living.has(id) || remountSet.has(id)) continue
+        remountSet.add(id)
+        remounted.push(id)
+        if (remounted.length >= MARKDOWN_LIVE_LAYOUT_BUDGET.maxRemountOnInput)
+          break
+      }
+    }
+    for (const id of previous) {
+      if (living.has(id) && !remountSet.has(id)) retained.push(id)
+    }
+    mounted = retained.concat(remounted)
     if (mounted.length > MARKDOWN_LIVE_LAYOUT_BUDGET.maxMountedNodes) {
-      const keep = new Set([...neighborhood, ...remounted])
-      mounted = ranked
-        .filter((node) => keep.has(node.id) || previous.has(node.id))
-        .slice(0, MARKDOWN_LIVE_LAYOUT_BUDGET.maxMountedNodes)
-        .map((node) => node.id)
-      retained = mounted.filter((id) => previous.has(id) && !remountSet.has(id))
+      const keep = new Set(neighborhood)
+      for (const id of remounted) keep.add(id)
+      mounted = []
+      retained = []
+      for (let i = 0; i < rankedPairs.length; i += 1) {
+        const id = rankedPairs[i]!.node.id
+        if (!keep.has(id) && !previous.has(id)) continue
+        mounted.push(id)
+        if (previous.has(id) && !remountSet.has(id)) retained.push(id)
+        if (mounted.length >= MARKDOWN_LIVE_LAYOUT_BUDGET.maxMountedNodes) break
+      }
     }
   } else {
-    mounted = ranked
-      .slice(0, MARKDOWN_LIVE_LAYOUT_BUDGET.maxMountedNodes)
-      .map((node) => node.id)
-    remounted = mounted.filter((id) => !previous.has(id))
-    retained = mounted.filter((id) => previous.has(id))
+    const mountLimit = Math.min(
+      MARKDOWN_LIVE_LAYOUT_BUDGET.maxMountedNodes,
+      nodeCount,
+    )
+    for (let i = 0; i < mountLimit; i += 1) {
+      const id = rankedPairs[i]!.node.id
+      mounted.push(id)
+      if (previous.has(id)) retained.push(id)
+      else remounted.push(id)
+    }
   }
 
   const fullRemount =

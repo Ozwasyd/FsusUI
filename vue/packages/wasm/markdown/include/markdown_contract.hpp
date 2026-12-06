@@ -136,6 +136,7 @@ struct render_result final {
 
 inline constexpr std::string_view renderer_version = "markdown-wasm-contract@2026-07-29";
 
+void append_escaped_html(std::string& out, std::string_view input);
 [[nodiscard]] std::string normalize_source(std::string_view input);
 [[nodiscard]] std::string escape_html(std::string_view input);
 [[nodiscard]] bool contains_feature(std::string_view source, feature kind);
@@ -148,5 +149,14 @@ inline constexpr std::string_view renderer_version = "markdown-wasm-contract@202
 [[nodiscard]] render_result build_render_result(const render_request& request);
 [[nodiscard]] render_result build_placeholder_result(const render_request& request);
 [[nodiscard]] std::string render_html(const render_request& request);
+
+// Fast zero-copy export entry points (skip unused syntax_nodes & normalized_source copy)
+[[nodiscard]] std::string render_html_view(std::string_view source, bool allow_latex, bool allow_mermaid);
+[[nodiscard]] render_result build_export_result(
+  std::string_view source,
+  bool allow_latex,
+  bool allow_mermaid,
+  bool include_placeholders
+);
 
 } // namespace fsusblog::wasm::markdown

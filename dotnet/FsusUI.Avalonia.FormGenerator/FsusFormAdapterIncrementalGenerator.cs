@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
+using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -33,13 +35,21 @@ public sealed class FsusFormAdapterIncrementalGenerator : IIncrementalGenerator
 
   public void Initialize(IncrementalGeneratorInitializationContext context)
   {
+    // True incremental syntax-provider pipeline: inspects only AttributeSyntax nodes
+    // whose name matches FsusFormFieldAdapterFor[Attribute], avoiding full-compilation walks.
+    var registrations = context.SyntaxProvider
+      .CreateSyntaxProvider(
+        predicate: static (node, _) => node is AttributeSyntax attr && IsAdapterForAttribute(attr),
+        transform: static (ctx, ct) => CreateRegistration(ctx, ct))
+      .Collect();
+
     context.RegisterSourceOutput(
-      context.CompilationProvider,
-      static (productionContext, compilation) =>
+      registrations,
+      static (productionContext, items) =>
       {
         try
         {
-          Generate(productionContext, compilation);
+          Generate(productionContext, items);
         }
         catch (Exception exception)
         {
@@ -52,24 +62,18 @@ public sealed class FsusFormAdapterIncrementalGenerator : IIncrementalGenerator
       });
   }
 
-  private static void Generate(SourceProductionContext context, Compilation compilation)
+  private static void Generate(
+    SourceProductionContext context,
+    ImmutableArray<RegistrationModel> registrations)
   {
-    var registrations = compilation.SyntaxTrees
-      .SelectMany(tree => tree.GetRoot().DescendantNodes().OfType<AttributeSyntax>())
-      .Where(IsAdapterForAttribute)
-      .Select(attribute => CreateRegistration(compilation, attribute))
-      .Where(registration => registration is not null)
-      .Select(registration => registration!)
-      .ToArray();
-
-    if (registrations.Length == 0)
+    if (registrations.IsDefaultOrEmpty)
     {
       return;
     }
 
-    var controlTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-    var adapterTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-    var valid = new List<Registration>();
+    var controlTypes = new HashSet<string>(StringComparer.Ordinal);
+    var adapterTypes = new HashSet<string>(StringComparer.Ordinal);
+    var valid = new List<RegistrationModel>(registrations.Length);
 
     foreach (var registration in registrations)
     {
@@ -80,8 +84,8 @@ public sealed class FsusFormAdapterIncrementalGenerator : IIncrementalGenerator
         continue;
       }
 
-      controlTypes.Add(registration.ControlType!);
-      adapterTypes.Add(registration.AdapterType!);
+      controlTypes.Add(registration.ControlFqName!);
+      adapterTypes.Add(registration.AdapterFqName!);
       valid.Add(registration);
     }
 
@@ -90,26 +94,26 @@ public sealed class FsusFormAdapterIncrementalGenerator : IIncrementalGenerator
       return;
     }
 
-    var ordered = valid
-      .OrderByDescending(registration => InheritanceDepth(registration.ControlType!))
-      .ThenBy(
-        registration => registration.ControlType!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-        StringComparer.Ordinal)
-      .ToArray();
+    valid.Sort(static (left, right) =>
+    {
+      var depthCmp = right.ControlInheritanceDepth.CompareTo(left.ControlInheritanceDepth);
+      return depthCmp != 0
+        ? depthCmp
+        : StringComparer.Ordinal.Compare(left.ControlFqName, right.ControlFqName);
+    });
 
-    var source = BuildRegistrySource(ordered);
+    var source = BuildRegistrySource(valid);
     context.AddSource("BuiltInFormFieldAdapterRegistry.g.cs", source);
   }
 
-  private static string BuildRegistrySource(IReadOnlyList<Registration> registrations)
+  private static string BuildRegistrySource(IReadOnlyList<RegistrationModel> registrations)
   {
-    var cases = new List<string>();
+    var cases = new string[registrations.Count];
     for (var index = 0; index < registrations.Count; index++)
     {
       var registration = registrations[index];
-      var control = registration.ControlType!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-      var adapter = registration.AdapterType!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-      cases.Add($"      if (control is {control} c{index}) return new {adapter}(c{index});");
+      cases[index] =
+        $"      if (control is {registration.ControlFqName} c{index}) return new {registration.AdapterFqName}(c{index});";
     }
 
     return $$"""
@@ -134,56 +138,74 @@ public sealed class FsusFormAdapterIncrementalGenerator : IIncrementalGenerator
       """;
   }
 
-  private static Registration? CreateRegistration(Compilation compilation, AttributeSyntax attribute)
+  private static RegistrationModel CreateRegistration(
+    GeneratorSyntaxContext ctx,
+    CancellationToken cancellationToken)
   {
+    var attribute = (AttributeSyntax)ctx.Node;
     var location = attribute.GetLocation();
-    var controlType = ResolveControlType(compilation, attribute);
+    var controlType = ResolveControlType(ctx.SemanticModel, attribute, cancellationToken);
     var adapterType =
       attribute.Parent?.Parent is ClassDeclarationSyntax declaration
-        ? compilation.GetSemanticModel(declaration.SyntaxTree).GetDeclaredSymbol(declaration) as INamedTypeSymbol
+        ? ctx.SemanticModel.GetDeclaredSymbol(declaration, cancellationToken) as INamedTypeSymbol
         : null;
 
-    return new Registration(location, controlType, adapterType);
+    var implementsInterface = adapterType is not null &&
+      adapterType.AllInterfaces.Any(static @interface => @interface.Name == AdapterInterfaceName);
+    var hasCanonicalCtor = adapterType is not null &&
+      controlType is not null &&
+      HasCanonicalConstructor(adapterType, controlType);
+
+    return new RegistrationModel(
+      location,
+      controlType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+      controlType?.ToDisplayString(),
+      controlType?.IsAbstract ?? false,
+      controlType is not null ? InheritanceDepth(controlType) : 0,
+      adapterType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+      adapterType?.ToDisplayString(),
+      implementsInterface,
+      hasCanonicalCtor);
   }
 
   private static string? ValidateRegistration(
-    Registration registration,
-    HashSet<INamedTypeSymbol> controlTypes,
-    HashSet<INamedTypeSymbol> adapterTypes)
+    RegistrationModel registration,
+    HashSet<string> controlTypes,
+    HashSet<string> adapterTypes)
   {
-    if (registration.ControlType is null)
+    if (registration.ControlFqName is null)
     {
       return "The FsusFormFieldAdapterFor registration requires a concrete control type.";
     }
 
-    if (registration.AdapterType is null)
+    if (registration.AdapterFqName is null)
     {
       return "The FsusFormFieldAdapterFor attribute must be applied to a class.";
     }
 
-    if (registration.ControlType.IsAbstract)
+    if (registration.ControlIsAbstract)
     {
-      return $"Control type '{registration.ControlType.ToDisplayString()}' must be concrete.";
+      return $"Control type '{registration.ControlDisplayName}' must be concrete.";
     }
 
-    if (controlTypes.Contains(registration.ControlType))
+    if (controlTypes.Contains(registration.ControlFqName))
     {
-      return $"Duplicate control registration for '{registration.ControlType.ToDisplayString()}'.";
+      return $"Duplicate control registration for '{registration.ControlDisplayName}'.";
     }
 
-    if (adapterTypes.Contains(registration.AdapterType))
+    if (adapterTypes.Contains(registration.AdapterFqName))
     {
-      return $"Adapter '{registration.AdapterType.ToDisplayString()}' is registered more than once.";
+      return $"Adapter '{registration.AdapterDisplayName}' is registered more than once.";
     }
 
-    if (!registration.AdapterType.AllInterfaces.Any(@interface => @interface.Name == AdapterInterfaceName))
+    if (!registration.AdapterImplementsInterface)
     {
-      return $"Adapter '{registration.AdapterType.ToDisplayString()}' must implement IFsusFormFieldAdapter.";
+      return $"Adapter '{registration.AdapterDisplayName}' must implement IFsusFormFieldAdapter.";
     }
 
-    if (!HasCanonicalConstructor(registration.AdapterType, registration.ControlType))
+    if (!registration.HasCanonicalConstructor)
     {
-      return $"Adapter '{registration.AdapterType.ToDisplayString()}' must declare exactly one accessible constructor taking a single '{registration.ControlType.ToDisplayString()}' parameter.";
+      return $"Adapter '{registration.AdapterDisplayName}' must declare exactly one accessible constructor taking a single '{registration.ControlDisplayName}' parameter.";
     }
 
     return null;
@@ -196,7 +218,10 @@ public sealed class FsusFormAdapterIncrementalGenerator : IIncrementalGenerator
            name.EndsWith(AdapterForAttributeName + "Attribute", StringComparison.Ordinal);
   }
 
-  private static INamedTypeSymbol? ResolveControlType(Compilation compilation, AttributeSyntax attribute)
+  private static INamedTypeSymbol? ResolveControlType(
+    SemanticModel semanticModel,
+    AttributeSyntax attribute,
+    CancellationToken cancellationToken)
   {
     if (attribute.ArgumentList?.Arguments.Count != 1)
     {
@@ -208,24 +233,30 @@ public sealed class FsusFormAdapterIncrementalGenerator : IIncrementalGenerator
       return null;
     }
 
-    return compilation.GetSemanticModel(typeOf.SyntaxTree).GetTypeInfo(typeOf.Type).Type as INamedTypeSymbol;
+    return semanticModel.GetTypeInfo(typeOf.Type, cancellationToken).Type as INamedTypeSymbol;
   }
 
   private static bool HasCanonicalConstructor(INamedTypeSymbol adapter, INamedTypeSymbol controlType)
   {
-    var constructors = adapter.InstanceConstructors
-      .Where(constructor =>
-        constructor.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal)
-      .ToArray();
-
-    if (constructors.Length != 1)
+    IMethodSymbol? single = null;
+    var count = 0;
+    foreach (var constructor in adapter.InstanceConstructors)
     {
-      return false;
+      if (constructor.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal)
+      {
+        single = constructor;
+        count += 1;
+        if (count > 1)
+        {
+          return false;
+        }
+      }
     }
 
-    var constructor = constructors[0];
-    return constructor.Parameters.Length == 1 &&
-           SymbolEqualityComparer.Default.Equals(constructor.Parameters[0].Type, controlType);
+    return count == 1 &&
+           single is not null &&
+           single.Parameters.Length == 1 &&
+           SymbolEqualityComparer.Default.Equals(single.Parameters[0].Type, controlType);
   }
 
   private static int InheritanceDepth(INamedTypeSymbol type)
@@ -242,19 +273,53 @@ public sealed class FsusFormAdapterIncrementalGenerator : IIncrementalGenerator
   private static void Report(SourceProductionContext context, Location location, string message) =>
     context.ReportDiagnostic(Diagnostic.Create(InvalidRegistration, location, message));
 
-  private sealed class Registration
+  private sealed class RegistrationModel(
+    Location location,
+    string? controlFqName,
+    string? controlDisplayName,
+    bool controlIsAbstract,
+    int controlInheritanceDepth,
+    string? adapterFqName,
+    string? adapterDisplayName,
+    bool adapterImplementsInterface,
+    bool hasCanonicalConstructor) : IEquatable<RegistrationModel>
   {
-    public Registration(Location location, INamedTypeSymbol? controlType, INamedTypeSymbol? adapterType)
+    public Location Location { get; } = location;
+    public string? ControlFqName { get; } = controlFqName;
+    public string? ControlDisplayName { get; } = controlDisplayName;
+    public bool ControlIsAbstract { get; } = controlIsAbstract;
+    public int ControlInheritanceDepth { get; } = controlInheritanceDepth;
+    public string? AdapterFqName { get; } = adapterFqName;
+    public string? AdapterDisplayName { get; } = adapterDisplayName;
+    public bool AdapterImplementsInterface { get; } = adapterImplementsInterface;
+    public bool HasCanonicalConstructor { get; } = hasCanonicalConstructor;
+
+    public bool Equals(RegistrationModel? other) =>
+      other is not null &&
+      ControlIsAbstract == other.ControlIsAbstract &&
+      ControlInheritanceDepth == other.ControlInheritanceDepth &&
+      AdapterImplementsInterface == other.AdapterImplementsInterface &&
+      HasCanonicalConstructor == other.HasCanonicalConstructor &&
+      StringComparer.Ordinal.Equals(ControlFqName, other.ControlFqName) &&
+      StringComparer.Ordinal.Equals(ControlDisplayName, other.ControlDisplayName) &&
+      StringComparer.Ordinal.Equals(AdapterFqName, other.AdapterFqName) &&
+      StringComparer.Ordinal.Equals(AdapterDisplayName, other.AdapterDisplayName);
+
+    public override bool Equals(object? obj) => obj is RegistrationModel other && Equals(other);
+
+    public override int GetHashCode()
     {
-      Location = location;
-      ControlType = controlType;
-      AdapterType = adapterType;
+      unchecked
+      {
+        var hash = 17;
+        hash = hash * 31 + (ControlFqName is null ? 0 : StringComparer.Ordinal.GetHashCode(ControlFqName));
+        hash = hash * 31 + (AdapterFqName is null ? 0 : StringComparer.Ordinal.GetHashCode(AdapterFqName));
+        hash = hash * 31 + ControlInheritanceDepth;
+        hash = hash * 31 + (ControlIsAbstract ? 1 : 0);
+        hash = hash * 31 + (AdapterImplementsInterface ? 2 : 0);
+        hash = hash * 31 + (HasCanonicalConstructor ? 4 : 0);
+        return hash;
+      }
     }
-
-    public Location Location { get; }
-
-    public INamedTypeSymbol? ControlType { get; }
-
-    public INamedTypeSymbol? AdapterType { get; }
   }
 }

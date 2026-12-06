@@ -35,26 +35,83 @@ export interface MarkdownEditorMetricsChange {
 
 const hasIntlSegmenter = () => typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
 
-const graphemeParts = (text: string, locale: string | undefined, mode: 'intl' | 'fallback') => {
-  if (mode === 'intl' && hasIntlSegmenter()) {
-    return [...new Intl.Segmenter(locale, { granularity: 'grapheme' }).segment(text)].map(
-      (part) => part.segment,
-    )
+const graphemeSegmenterCache = new Map<string, Intl.Segmenter>()
+const wordSegmenterCache = new Map<string, Intl.Segmenter>()
+
+const getCachedSegmenter = (
+  locale: string | undefined,
+  granularity: 'grapheme' | 'word',
+): Intl.Segmenter => {
+  const key = locale ?? ''
+  const cache =
+    granularity === 'grapheme' ? graphemeSegmenterCache : wordSegmenterCache
+  let seg = cache.get(key)
+  if (!seg) {
+    if (cache.size >= 32) cache.clear()
+    seg = new Intl.Segmenter(locale, { granularity })
+    cache.set(key, seg)
   }
-  return Array.from(text)
+  return seg
 }
 
-const wordParts = (text: string, locale: string | undefined, mode: 'intl' | 'fallback') => {
+const isPureAsciiNoCr = (text: string): boolean => {
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i)
+    if (c > 0x7f || c === 0x0d) return false
+  }
+  return true
+}
+
+const countGraphemes = (
+  text: string,
+  locale: string | undefined,
+  mode: 'intl' | 'fallback',
+): number => {
+  if (text.length === 0) return 0
+  if (isPureAsciiNoCr(text)) return text.length
   if (mode === 'intl' && hasIntlSegmenter()) {
-    return [...new Intl.Segmenter(locale, { granularity: 'word' }).segment(text)]
-      .filter((part) => part.isWordLike)
-      .map((part) => part.segment)
+    let count = 0
+    const segments = getCachedSegmenter(locale, 'grapheme').segment(text)
+    const iterator = segments[Symbol.iterator]()
+    while (!iterator.next().done) {
+      count += 1
+    }
+    return count
   }
-  const runs = text.match(/[\p{L}\p{N}]+/gu) ?? []
-  if (runs.length <= 1 && text.length > 0 && !/\s/u.test(text)) {
-    return graphemeParts(text, locale, 'fallback')
+  let count = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+    }
+    count += 1
   }
-  return runs
+  return count
+}
+
+const WORD_RUN_RE = /[\p{L}\p{N}]+/gu
+const ANY_SPACE_RE = /\s/u
+
+const countWords = (
+  text: string,
+  locale: string | undefined,
+  mode: 'intl' | 'fallback',
+): number => {
+  if (text.length === 0) return 0
+  if (mode === 'intl' && hasIntlSegmenter()) {
+    let count = 0
+    for (const part of getCachedSegmenter(locale, 'word').segment(text)) {
+      if (part.isWordLike) count += 1
+    }
+    return count
+  }
+  const runs = text.match(WORD_RUN_RE)
+  const runLen = runs ? runs.length : 0
+  if (runLen <= 1 && !ANY_SPACE_RE.test(text)) {
+    return countGraphemes(text, locale, 'fallback')
+  }
+  return runLen
 }
 
 const caretOffset = (source: string, selection?: MarkdownEditorMetricsSelection) => {
@@ -98,15 +155,33 @@ const lineColumnAt = (starts: readonly number[], offset: number) => {
   return { line: index + 1, column: offset - starts[index]! }
 }
 
-const whitespaceCount = (value: string) => value.match(/\s/gu)?.length ?? 0
+const whitespaceCount = (value: string) => {
+  let count = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i)
+    if (c <= 0x20) {
+      if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d || c === 0x0b || c === 0x0c) {
+        count += 1
+      }
+    } else if (c >= 0xa0 && ANY_SPACE_RE.test(value[i]!)) {
+      count += 1
+    }
+  }
+  return count
+}
 
 const SEGMENT_CONTEXT_CODE_UNITS = [64, 128, 256, 512, 1_024, 2_048, 4_096] as const
 
-const isHighSurrogate = (value: string | undefined) =>
-  value !== undefined && /[\uD800-\uDBFF]/u.test(value)
+const isHighSurrogateCode = (code: number) => code >= 0xd800 && code <= 0xdbff
+const isLowSurrogateCode = (code: number) => code >= 0xdc00 && code <= 0xdfff
 
-const isLowSurrogate = (value: string | undefined) =>
-  value !== undefined && /[\uDC00-\uDFFF]/u.test(value)
+const isWsAt = (source: string, index: number) => {
+  const c = source.charCodeAt(index)
+  if (c <= 0x20) {
+    return c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d || c === 0x0b || c === 0x0c
+  }
+  return c >= 0xa0 && ANY_SPACE_RE.test(source[index]!)
+}
 
 const segmentWindow = (
   source: string,
@@ -117,15 +192,25 @@ const segmentWindow = (
   const lowerBound = Math.max(0, from - contextCodeUnits)
   const upperBound = Math.min(source.length, to + contextCodeUnits)
   let start = from
-  while (start > lowerBound && !/\s/u.test(source[start - 1]!)) start -= 1
-  while (start > lowerBound && /\s/u.test(source[start - 1]!)) start -= 1
+  while (start > lowerBound && !isWsAt(source, start - 1)) start -= 1
+  while (start > lowerBound && isWsAt(source, start - 1)) start -= 1
   let end = to
-  while (end < upperBound && !/\s/u.test(source[end]!)) end += 1
-  while (end < upperBound && /\s/u.test(source[end]!)) end += 1
-  if (isLowSurrogate(source[start]) && isHighSurrogate(source[start - 1])) {
+  while (end < upperBound && !isWsAt(source, end)) end += 1
+  while (end < upperBound && isWsAt(source, end)) end += 1
+  if (
+    start > 0 &&
+    start < source.length &&
+    isLowSurrogateCode(source.charCodeAt(start)) &&
+    isHighSurrogateCode(source.charCodeAt(start - 1))
+  ) {
     start -= 1
   }
-  if (isHighSurrogate(source[end - 1]) && isLowSurrogate(source[end])) {
+  if (
+    end > 0 &&
+    end < source.length &&
+    isHighSurrogateCode(source.charCodeAt(end - 1)) &&
+    isLowSurrogateCode(source.charCodeAt(end))
+  ) {
     end += 1
   }
   return { start, end }
@@ -161,11 +246,10 @@ const boundedSegmentDelta = (
     scannedCodeUnits += removed.length + inserted.length
     const current = {
       graphemeCount:
-        graphemeParts(inserted, locale, mode).length -
-        graphemeParts(removed, locale, mode).length,
+        countGraphemes(inserted, locale, mode) -
+        countGraphemes(removed, locale, mode),
       wordCount:
-        wordParts(inserted, locale, mode).length -
-        wordParts(removed, locale, mode).length,
+        countWords(inserted, locale, mode) - countWords(removed, locale, mode),
     }
     const matchesPrevious =
       previous &&
@@ -223,17 +307,43 @@ const updateLineStarts = (
     scanStart,
     Math.min(nextSource.length, oldScanEnd + delta),
   )
-  const starts = [
-    ...previous.filter((start) => start <= scanStart),
-    ...scanLineStarts(nextSource, [], scanStart, newScanEnd),
-    ...previous
-      .filter((start) => start > oldScanEnd)
-      .map((start) => start + delta),
-  ]
+
+  // Binary search prefix count (<= scanStart) and suffix start (> oldScanEnd) in O(log L)
+  let lo = 0
+  let hi = previous.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (previous[mid]! <= scanStart) lo = mid + 1
+    else hi = mid
+  }
+  const prefixCount = lo
+
+  lo = prefixCount
+  hi = previous.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (previous[mid]! <= oldScanEnd) lo = mid + 1
+    else hi = mid
+  }
+  const suffixStart = lo
+
+  const midStarts = scanLineStarts(nextSource, [], scanStart, newScanEnd)
+  const starts: number[] = []
+  let last = -1
+  const pushUnique = (v: number) => {
+    if (starts.length === 0 || v !== last) {
+      starts.push(v)
+      last = v
+    }
+  }
+  for (let i = 0; i < prefixCount; i += 1) pushUnique(previous[i]!)
+  for (let i = 0; i < midStarts.length; i += 1) pushUnique(midStarts[i]!)
+  for (let i = suffixStart; i < previous.length; i += 1) {
+    pushUnique(previous[i]! + delta)
+  }
+
   return {
-    starts: starts.filter(
-      (start, index) => index === 0 || start !== starts[index - 1],
-    ),
+    starts,
     scannedCodeUnits: newScanEnd - scanStart,
   }
 }
@@ -242,6 +352,31 @@ const segmenterMode = (options: MarkdownEditorMetricsOptions): 'intl' | 'fallbac
   if (options.segmenter === 'fallback') return 'fallback'
   if (options.segmenter === 'intl') return hasIntlSegmenter() ? 'intl' : 'fallback'
   return hasIntlSegmenter() ? 'intl' : 'fallback'
+}
+
+const utf8ByteLength = (value: string) => {
+  let bytes = 0
+  const len = value.length
+  for (let i = 0; i < len; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 0x80) {
+      bytes += 1
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < len &&
+      value.charCodeAt(i + 1) >= 0xdc00 &&
+      value.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      bytes += 4
+      i += 1
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
 }
 
 const finish = (
@@ -282,11 +417,13 @@ const finish = (
     caretLine: point.line,
     caretColumn: point.column,
     selectionLength,
-    graphemeSelectionLength: selected ? graphemeParts(selected, options.locale, mode).length : 0,
+    graphemeSelectionLength: selected
+      ? countGraphemes(selected, options.locale, mode)
+      : 0,
     segmenter: mode,
     scannedCodeUnits: counts.scannedCodeUnits,
     ...(options.includeBytes
-      ? { byteCount: counts.byteCount ?? new TextEncoder().encode(source).length }
+      ? { byteCount: counts.byteCount ?? utf8ByteLength(source) }
       : {}),
   })
 }
@@ -299,8 +436,8 @@ export const calculateMarkdownEditorMetrics = (
 ): MarkdownEditorMetrics => {
   const mode = segmenterMode(options)
   return finish(source, options, {
-    graphemeCount: graphemeParts(source, options.locale, mode).length,
-    wordCount: wordParts(source, options.locale, mode).length,
+    graphemeCount: countGraphemes(source, options.locale, mode),
+    wordCount: countWords(source, options.locale, mode),
     scannedCodeUnits: source.length,
     lineStarts: lineStartsInRaw(source),
     whitespaceCount: whitespaceCount(source),
@@ -336,7 +473,7 @@ export const createMarkdownEditorMetricsSession = (
       source = next
       lineStarts = lineStartsInRaw(next)
       metrics = calculateMarkdownEditorMetrics(next, merged)
-      cachedByteCount = new TextEncoder().encode(next).length
+      cachedByteCount = utf8ByteLength(next)
       cachedWhitespaceCount = whitespaceCount(next)
       configuration = nextConfiguration
       return metrics
@@ -378,8 +515,8 @@ export const createMarkdownEditorMetricsSession = (
     cachedByteCount = Math.max(
       0,
       cachedByteCount -
-        new TextEncoder().encode(oldByteWindow).length +
-        new TextEncoder().encode(newByteWindow).length,
+        utf8ByteLength(oldByteWindow) +
+        utf8ByteLength(newByteWindow),
     )
     cachedWhitespaceCount = Math.max(
       0,

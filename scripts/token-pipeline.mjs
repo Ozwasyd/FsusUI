@@ -748,6 +748,24 @@ const renderAvaloniaXaml = (source, tokenMap) => {
   return lines.join('\n')
 }
 
+const csharpColorExpression = (avaloniaColorValue, fallbackConstExpr) => {
+  const raw = String(avaloniaColorValue).trim()
+  if (/^#[0-9A-Fa-f]{6}$/u.test(raw)) {
+    const r = Number.parseInt(raw.slice(1, 3), 16)
+    const g = Number.parseInt(raw.slice(3, 5), 16)
+    const b = Number.parseInt(raw.slice(5, 7), 16)
+    return `Color.FromArgb(255, ${r}, ${g}, ${b})`
+  }
+  if (/^#[0-9A-Fa-f]{8}$/u.test(raw)) {
+    const a = Number.parseInt(raw.slice(1, 3), 16)
+    const r = Number.parseInt(raw.slice(3, 5), 16)
+    const g = Number.parseInt(raw.slice(5, 7), 16)
+    const b = Number.parseInt(raw.slice(7, 9), 16)
+    return `Color.FromArgb(${a}, ${r}, ${g}, ${b})`
+  }
+  return `Color.Parse(${fallbackConstExpr})`
+}
+
 const renderCsharpAccessorLines = (token, tokenMap) => {
   const name = csharpName(token.name)
   const resolvedValue = resolveValue(token, tokenMap)
@@ -759,16 +777,19 @@ const renderCsharpAccessorLines = (token, tokenMap) => {
   const escapedValue = csharpEscape(value)
 
   if (kind === 'color') {
+    const colorExpr = csharpColorExpression(value, `${name}Value`)
     return [
       `    public const string ${name}BrushResourceKey = "${pascalName(token.name)}Brush";`,
-      `    public static Color ${name}Color => Color.Parse(${name}Value);`,
+      `    public static Color ${name}Color { get; } = ${colorExpr};`,
       `    public static SolidColorBrush ${name}Brush => new(${name}Color);`,
     ]
   }
 
   if (kind === 'brush') {
+    const colorExpr = csharpColorExpression(value, `${name}Value`)
     return [
-      `    public static SolidColorBrush ${name}Brush => new(Color.Parse(${name}Value));`,
+      `    private static readonly Color _${name}Color = ${colorExpr};`,
+      `    public static SolidColorBrush ${name}Brush => new(_${name}Color);`,
     ]
   }
 
@@ -786,7 +807,7 @@ const renderCsharpAccessorLines = (token, tokenMap) => {
 
   if (kind === 'fontFamily') {
     return [
-      `    public static FontFamily ${name}FontFamily => FontFamily.Parse(${name}Value);`,
+      `    public static FontFamily ${name}FontFamily { get; } = FontFamily.Parse(${name}Value);`,
     ]
   }
 
@@ -805,10 +826,10 @@ const renderCsharpAccessorLines = (token, tokenMap) => {
   if (kind === 'easing') {
     const easing = parseEasing(value)
     if (easing.type === 'linear') {
-      return [`    public static IEasing ${name}Easing => new LinearEasing();`]
+      return [`    public static IEasing ${name}Easing { get; } = new LinearEasing();`]
     }
     return [
-      `    public static IEasing ${name}Easing => new SplineEasing { X1 = ${easing.x1}d, Y1 = ${easing.y1}d, X2 = ${easing.x2}d, Y2 = ${easing.y2}d };`,
+      `    public static IEasing ${name}Easing { get; } = new SplineEasing { X1 = ${easing.x1}d, Y1 = ${easing.y1}d, X2 = ${easing.x2}d, Y2 = ${easing.y2}d };`,
     ]
   }
 
@@ -817,7 +838,7 @@ const renderCsharpAccessorLines = (token, tokenMap) => {
       return [`    public static BoxShadows ${name}BoxShadows => default;`]
     }
     return [
-      `    public static BoxShadows ${name}BoxShadows => BoxShadows.Parse("${escapedValue}");`,
+      `    public static BoxShadows ${name}BoxShadows { get; } = BoxShadows.Parse("${escapedValue}");`,
     ]
   }
 

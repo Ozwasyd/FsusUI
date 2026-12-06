@@ -16,6 +16,8 @@ namespace FsusUI.Avalonia.Controls;
 public partial class FsusTree : ContentControl
 {
   private readonly List<FsusTreeNodeView> flattenedNodes = [];
+  private readonly ReadOnlyCollection<FsusTreeNodeView> flattenedNodesReadOnly;
+  private readonly Dictionary<string, int> flattenedIndexByKey = new(StringComparer.Ordinal);
   private readonly HashSet<string> expandedKeys = new(StringComparer.Ordinal);
   private readonly HashSet<string> selectedKeys = new(StringComparer.Ordinal);
   private readonly HashSet<string> checkedKeys = new(StringComparer.Ordinal);
@@ -51,8 +53,29 @@ public partial class FsusTree : ContentControl
       l?.MinWidth ?? 0, l?.MinHeight ?? 0, l?.MaxWidth ?? double.PositiveInfinity,
       l?.MaxHeight ?? double.PositiveInfinity, l?.Margin ?? default);
   }).ToArray();
-  private bool HasSimpleViewportGeometry() => this.GetVisualAncestors().Prepend(this).All(v =>
-    v.Clip is null && ReadVisualTransform(v) == Matrix.Identity);
+  private bool HasSimpleViewportGeometry()
+  {
+    for (Visual? v = this; v is not null; v = v.GetVisualParent())
+    {
+      if (v.Clip is not null || ReadVisualTransform(v) != Matrix.Identity)
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private bool HasScrollViewerAncestor()
+  {
+    for (Visual? v = this.GetVisualParent(); v is not null; v = v.GetVisualParent())
+    {
+      if (v is ScrollViewer)
+      {
+        return true;
+      }
+    }
+    return false;
+  }
   // A same-turn remount can retain the viewport proof only when the current
   // ancestry and clipping still contain the full control.
   private bool RevalidateTranslatedAncestorStamp()
@@ -103,7 +126,7 @@ public partial class FsusTree : ContentControl
     var bounded = double.IsFinite(availableSize.Width) && availableSize.Width > 0 &&
       HorizontalAlignment == global::Avalonia.Layout.HorizontalAlignment.Stretch &&
       double.IsFinite(availableSize.Height) && availableSize.Height > 0 &&
-      !this.GetVisualAncestors().Any(x => x is ScrollViewer);
+      !HasScrollViewerAncestor();
     if (bounded != boundedViewport) { boundedViewport = bounded; RefreshRows(); }
     return base.MeasureOverride(availableSize);
   }
@@ -138,6 +161,7 @@ public partial class FsusTree : ContentControl
 
   public FsusTree()
   {
+    flattenedNodesReadOnly = flattenedNodes.AsReadOnly();
     nodePresentationHandler = new NodePresentationSubscription(this).OnInvalidated;
     FsusComponentClasses.SetBaseClasses(this, "fsus-tree");
     Focusable = true;
@@ -206,7 +230,7 @@ public partial class FsusTree : ContentControl
   }
   public string FocusedKey { get; private set; } = string.Empty;
   public bool LastLoadCanceled { get; private set; }
-  public IReadOnlyList<FsusTreeNodeView> FlattenedNodes => flattenedNodes.AsReadOnly();
+  public IReadOnlyList<FsusTreeNodeView> FlattenedNodes => flattenedNodesReadOnly;
   public IReadOnlySet<string> ExpandedKeys => expandedKeys;
   public IReadOnlySet<string> SelectedKeys => selectedKeys;
   public IReadOnlySet<string> CheckedKeys => checkedKeys;
@@ -243,9 +267,15 @@ public partial class FsusTree : ContentControl
       AddFilteredNodes(Nodes, 1);
     }
 
+    flattenedIndexByKey.Clear();
+    for (var i = 0; i < flattenedNodes.Count; i += 1)
+    {
+      flattenedIndexByKey.TryAdd(flattenedNodes[i].Node.Key, i);
+    }
+
     if (
       flattenedNodes.Count > 0 &&
-      !flattenedNodes.Any(node => node.Node.Key == FocusedKey) &&
+      !flattenedIndexByKey.ContainsKey(FocusedKey) &&
       ActiveInlineEdit?.Key != FocusedKey)
     {
       FocusedKey = flattenedNodes[0].Node.Key;
@@ -257,12 +287,16 @@ public partial class FsusTree : ContentControl
 
   public bool RefreshNodePresentation(string key)
   {
-    var view = flattenedNodes.FirstOrDefault(candidate => candidate.Node.Key == key);
-    if (view is null || !renderedRows.TryGetValue(key, out var row))
+    if (string.IsNullOrEmpty(key) ||
+      !flattenedIndexByKey.TryGetValue(key, out var idx) ||
+      idx < 0 ||
+      idx >= flattenedNodes.Count ||
+      !renderedRows.TryGetValue(key, out var row))
     {
       return false;
     }
 
+    var view = flattenedNodes[idx];
     var context = CreateRowContext(view);
     ApplyRowState(row, context);
     if (
@@ -340,13 +374,20 @@ public partial class FsusTree : ContentControl
       return false;
     }
 
+    var previousFocusedKey = FocusedKey;
     var wasSelected = selectedKeys.Contains(key);
     var added = new List<string>();
     var removed = new List<string>();
 
     if (SelectionMode == FsusTreeSelectionMode.Single)
     {
-      removed.AddRange(selectedKeys.Where(existing => existing != key));
+      foreach (var existing in selectedKeys)
+      {
+        if (existing != key)
+        {
+          removed.Add(existing);
+        }
+      }
       selectedKeys.Clear();
       selectedKeys.Add(key);
       if (!wasSelected)
@@ -365,7 +406,25 @@ public partial class FsusTree : ContentControl
     }
 
     FocusedKey = key;
-    RefreshRows();
+    if (renderedRows.Count == 0 && flattenedNodes.Count > 0)
+    {
+      RefreshRows();
+    }
+    else
+    {
+      if (previousFocusedKey != key)
+      {
+        RefreshNodePresentation(previousFocusedKey);
+      }
+      for (var i = 0; i < removed.Count; i += 1)
+      {
+        if (removed[i] != previousFocusedKey && removed[i] != key)
+        {
+          RefreshNodePresentation(removed[i]);
+        }
+      }
+      RefreshNodePresentation(key);
+    }
     SyncState();
     RaiseSelectionChanged(added, removed);
     return true;
@@ -378,13 +437,25 @@ public partial class FsusTree : ContentControl
       return false;
     }
 
+    var previousFocusedKey = FocusedKey;
     if (!checkedKeys.Add(key))
     {
       checkedKeys.Remove(key);
     }
 
     FocusedKey = key;
-    RefreshRows();
+    if (renderedRows.Count == 0 && flattenedNodes.Count > 0)
+    {
+      RefreshRows();
+    }
+    else
+    {
+      if (previousFocusedKey != key)
+      {
+        RefreshNodePresentation(previousFocusedKey);
+      }
+      RefreshNodePresentation(key);
+    }
     SyncState();
     return true;
   }
@@ -415,8 +486,20 @@ public partial class FsusTree : ContentControl
       return false;
     }
 
+    var previousFocusedKey = FocusedKey;
     FocusedKey = key;
-    RefreshRows();
+    if (renderedRows.Count == 0 && flattenedNodes.Count > 0)
+    {
+      RefreshRows();
+    }
+    else
+    {
+      if (previousFocusedKey != key)
+      {
+        RefreshNodePresentation(previousFocusedKey);
+      }
+      RefreshNodePresentation(key);
+    }
     SyncState();
     var activation = new FsusTreeNodeActivatedEventArgs(key, source);
     NodeActivated?.Invoke(this, activation);
@@ -620,7 +703,9 @@ public partial class FsusTree : ContentControl
 
   public FsusTreeNodeState GetNodeState(string key)
   {
-    var view = flattenedNodes.FirstOrDefault(node => node.Node.Key == key);
+    var view = flattenedIndexByKey.TryGetValue(key, out var idx) && idx < flattenedNodes.Count
+      ? flattenedNodes[idx]
+      : null;
     var node = view?.Node ?? FindNode(key);
     var expandedState = node is null || (node.Children.Count == 0 && !node.HasLazyChildren)
       ? "leaf"
@@ -644,19 +729,43 @@ public partial class FsusTree : ContentControl
       return ValueTask.FromResult(false);
     }
 
-    var index = Math.Max(0, flattenedNodes.FindIndex(node => node.Node.Key == FocusedKey));
+    var index = flattenedIndexByKey.TryGetValue(FocusedKey, out var foundIndex) ? foundIndex : 0;
     switch (key)
     {
       case Key.Down:
-        FocusedKey = flattenedNodes[Math.Min(flattenedNodes.Count - 1, index + 1)].Node.Key;
-        RefreshRows();
+      {
+        var previousKey = FocusedKey;
+        var nextKey = flattenedNodes[Math.Min(flattenedNodes.Count - 1, index + 1)].Node.Key;
+        FocusedKey = nextKey;
+        if (renderedRows.Count == 0)
+        {
+          RefreshRows();
+        }
+        else if (previousKey != nextKey)
+        {
+          RefreshNodePresentation(previousKey);
+          RefreshNodePresentation(nextKey);
+        }
         SyncState();
         return ValueTask.FromResult(true);
+      }
       case Key.Up:
-        FocusedKey = flattenedNodes[Math.Max(0, index - 1)].Node.Key;
-        RefreshRows();
+      {
+        var previousKey = FocusedKey;
+        var nextKey = flattenedNodes[Math.Max(0, index - 1)].Node.Key;
+        FocusedKey = nextKey;
+        if (renderedRows.Count == 0)
+        {
+          RefreshRows();
+        }
+        else if (previousKey != nextKey)
+        {
+          RefreshNodePresentation(previousKey);
+          RefreshNodePresentation(nextKey);
+        }
         SyncState();
         return ValueTask.FromResult(true);
+      }
       case Key.Enter:
         return ValueTask.FromResult(Activate(FocusedKey, FsusTreeInteractionSource.Keyboard));
       case Key.Right:

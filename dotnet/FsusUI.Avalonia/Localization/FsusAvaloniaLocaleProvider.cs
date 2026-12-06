@@ -20,6 +20,7 @@ public sealed class FsusAvaloniaLocaleProvider
 {
   private readonly Dictionary<string, FsusAvaloniaLocale> locales = new(StringComparer.OrdinalIgnoreCase);
   private readonly Dictionary<string, string> documentedMissingKeys = new(StringComparer.Ordinal);
+  private string[] currentFallbackChain = ["en"];
 
   private FsusAvaloniaLocaleProvider(IEnumerable<FsusAvaloniaLocale> initialLocales)
   {
@@ -82,6 +83,7 @@ public sealed class FsusAvaloniaLocaleProvider
     }
 
     CurrentLocale = locale;
+    currentFallbackChain = BuildFallbackChain(locale.Name);
     Culture = CultureInfo.GetCultureInfo(locale.CultureName);
     CultureChanged?.Invoke(this, new FsusAvaloniaLocaleChangedEventArgs(locale));
   }
@@ -90,10 +92,10 @@ public sealed class FsusAvaloniaLocaleProvider
     string key,
     IReadOnlyDictionary<string, object?>? replacements = null)
   {
-    var fallbackChain = FallbackChain(CurrentLocale.Name);
-    foreach (var localeName in fallbackChain)
+    var fallbackChain = currentFallbackChain;
+    for (var i = 0; i < fallbackChain.Length; i += 1)
     {
-      if (locales.TryGetValue(localeName, out var locale) &&
+      if (locales.TryGetValue(fallbackChain[i], out var locale) &&
         locale.Messages.TryGetValue(key, out var message))
       {
         return Interpolate(message, replacements);
@@ -120,10 +122,10 @@ public sealed class FsusAvaloniaLocaleProvider
   public string FormatNumber(decimal value, string format = "G") =>
     value.ToString(format, Culture);
 
-  private static IReadOnlyList<string> FallbackChain(string localeName)
+  private static string[] BuildFallbackChain(string localeName)
   {
     var normalized = Normalize(localeName);
-    var chain = new List<string> { normalized };
+    var chain = new List<string>(3) { normalized };
     var dash = normalized.IndexOf('-', StringComparison.Ordinal);
     if (dash > 0)
     {
@@ -135,7 +137,7 @@ public sealed class FsusAvaloniaLocaleProvider
       chain.Add("en");
     }
 
-    return chain;
+    return chain.ToArray();
   }
 
   private static string Interpolate(
@@ -181,7 +183,27 @@ public class FsusLocalizedText : TextBlock
   public FsusLocalizedText(FsusAvaloniaLocaleProvider provider)
   {
     this.provider = provider;
-    provider.CultureChanged += (_, _) => RefreshText();
+    var subscription = new WeakCultureSubscription(provider, this);
+    provider.CultureChanged += subscription.OnCultureChanged;
+  }
+
+  private sealed class WeakCultureSubscription(
+    FsusAvaloniaLocaleProvider provider,
+    FsusLocalizedText target)
+  {
+    private readonly WeakReference<FsusLocalizedText> weakTarget = new(target);
+
+    public void OnCultureChanged(object? sender, FsusAvaloniaLocaleChangedEventArgs args)
+    {
+      if (weakTarget.TryGetTarget(out var text))
+      {
+        text.RefreshText();
+      }
+      else
+      {
+        provider.CultureChanged -= OnCultureChanged;
+      }
+    }
   }
 
   public string Key

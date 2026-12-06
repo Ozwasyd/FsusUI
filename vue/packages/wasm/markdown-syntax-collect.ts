@@ -43,6 +43,8 @@ type SyntaxCollectExports = {
   markdown_syntax_json_len: () => number
   markdown_syntax_kinds_json_ptr: () => number
   markdown_syntax_kinds_json_len: () => number
+  markdown_syntax_tape_ptr?: () => number
+  markdown_syntax_tape_len?: () => number
   _initialize?: () => void
 }
 
@@ -57,22 +59,54 @@ const wasmImports = {
   },
 }
 
-let cachedExports: SyntaxCollectExports | undefined
+const UTF8_ENCODER = new TextEncoder()
+const UTF8_DECODER = new TextDecoder()
 
-const decodeBase64 = (value: string): Uint8Array => {
+const DIAG_CODES: readonly (string | null)[] = [
+  null,
+  'unclosed-explicit-paragraph',
+  'unclosed-mermaid',
+  'unclosed-code-fence',
+  'unclosed-latex',
+  'malformed-syntax',
+]
+
+const TABLE_ALIGNMENTS: readonly MarkdownParserTableAlignment[] = [
+  'none',
+  'left',
+  'center',
+  'right',
+]
+
+const BASE64_LUT = (() => {
+  const lut = new Int8Array(128).fill(-1)
   const alphabet =
     'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  for (let i = 0; i < alphabet.length; i += 1) {
+    lut[alphabet.charCodeAt(i)] = i
+  }
+  return lut
+})()
+
+let cachedExports: SyntaxCollectExports | undefined
+let cachedSyntaxKinds: readonly string[] | undefined
+let persistentInputPtr = 0
+let persistentInputCap = 0
+
+const decodeBase64 = (value: string): Uint8Array => {
+  const len = value.length
   const decodedLength =
-    Math.floor((value.length * 3) / 4) -
+    Math.floor((len * 3) / 4) -
     (value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0)
   const output = new Uint8Array(decodedLength)
   let outputIndex = 0
   let chunk = 0
   let chunkLength = 0
 
-  for (const character of value) {
-    if (character === '=') break
-    const digit = alphabet.indexOf(character)
+  for (let i = 0; i < len; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code === 61) break // '='
+    const digit = code < 128 ? BASE64_LUT[code]! : -1
     if (digit < 0) {
       throw new Error('markdown syntax collector embedded bytes are invalid')
     }
@@ -80,8 +114,7 @@ const decodeBase64 = (value: string): Uint8Array => {
     chunkLength += 6
     if (chunkLength >= 8) {
       chunkLength -= 8
-      output[outputIndex] = (chunk >> chunkLength) & 0xff
-      outputIndex += 1
+      output[outputIndex++] = (chunk >> chunkLength) & 0xff
     }
   }
 
@@ -137,9 +170,130 @@ const readWasmString = (
   pointer: number,
   length: number,
 ) =>
-  new TextDecoder().decode(
+  UTF8_DECODER.decode(
     new Uint8Array(exports.memory.buffer, pointer, length),
   )
+
+const ensureInputBuffer = (
+  exports: SyntaxCollectExports,
+  maxBytes: number,
+): number => {
+  const required = maxBytes > 64 ? maxBytes : 64
+  if (persistentInputPtr !== 0 && persistentInputCap >= required) {
+    return persistentInputPtr
+  }
+  if (persistentInputPtr !== 0) {
+    exports.markdown_syntax_free(persistentInputPtr)
+    persistentInputPtr = 0
+    persistentInputCap = 0
+  }
+  let cap = 256
+  while (cap < required) cap *= 2
+  const ptr = exports.markdown_syntax_alloc(cap)
+  if (ptr <= 0) {
+    throw new Error('markdown syntax collector failed to allocate')
+  }
+  persistentInputPtr = ptr
+  persistentInputCap = cap
+  return ptr
+}
+
+const decodeSyntaxTape = (
+  tape: Uint32Array,
+  kinds: readonly string[],
+): MarkdownParserSyntaxNode[] => {
+  if (tape.length === 0) return []
+  const nodeCount = tape[0]!
+  const nodes = new Array<MarkdownParserSyntaxNode>(nodeCount)
+  let pos = 1
+
+  for (let i = 0; i < nodeCount; i += 1) {
+    const kindIdx = tape[pos++]!
+    const start = tape[pos++]!
+    const end = tape[pos++]!
+    const status: 'valid' | 'malformed' = tape[pos++]! === 1 ? 'malformed' : 'valid'
+    const diagId = tape[pos++]!
+    const hasParent = tape[pos++]! === 1
+    const parentStart = tape[pos++]!
+    const parentEnd = tape[pos++]!
+
+    const contentCount = tape[pos++]!
+    const contentRanges = new Array<MarkdownParserSyntaxRange>(contentCount)
+    for (let j = 0; j < contentCount; j += 1) {
+      contentRanges[j] = { start: tape[pos++]!, end: tape[pos++]! }
+    }
+
+    const markerCount = tape[pos++]!
+    const markerRanges = new Array<MarkdownParserSyntaxRange>(markerCount)
+    for (let j = 0; j < markerCount; j += 1) {
+      markerRanges[j] = { start: tape[pos++]!, end: tape[pos++]! }
+    }
+
+    const childCount = tape[pos++]!
+    const children = new Array<MarkdownParserSyntaxRange>(childCount)
+    for (let j = 0; j < childCount; j += 1) {
+      children[j] = { start: tape[pos++]!, end: tape[pos++]! }
+    }
+
+    const tableRowCount = tape[pos++]!
+    const node: {
+      kind: string
+      start: number
+      end: number
+      status: 'valid' | 'malformed'
+      diagnosticCode: string | null
+      contentRanges: MarkdownParserSyntaxRange[]
+      markerRanges: MarkdownParserSyntaxRange[]
+      parentStart?: number
+      parentEnd?: number
+      children: MarkdownParserSyntaxRange[]
+      tableRows?: MarkdownParserTableRow[]
+      tableSeparatorRow?: number
+      tableAlignments?: MarkdownParserTableAlignment[]
+    } = {
+      kind: kinds[kindIdx] ?? 'malformed',
+      start,
+      end,
+      status,
+      diagnosticCode: DIAG_CODES[diagId] ?? null,
+      contentRanges,
+      markerRanges,
+      children,
+    }
+
+    if (hasParent) {
+      node.parentStart = parentStart
+      node.parentEnd = parentEnd
+    }
+
+    if (tableRowCount > 0) {
+      node.tableSeparatorRow = tape[pos++]!
+      const alignCount = tape[pos++]!
+      const tableAlignments = new Array<MarkdownParserTableAlignment>(alignCount)
+      for (let a = 0; a < alignCount; a += 1) {
+        tableAlignments[a] = TABLE_ALIGNMENTS[tape[pos++]!] ?? 'none'
+      }
+      node.tableAlignments = tableAlignments
+
+      const tableRows = new Array<MarkdownParserTableRow>(tableRowCount)
+      for (let r = 0; r < tableRowCount; r += 1) {
+        const rStart = tape[pos++]!
+        const rEnd = tape[pos++]!
+        const cellCount = tape[pos++]!
+        const cells = new Array<MarkdownParserSyntaxRange>(cellCount)
+        for (let c = 0; c < cellCount; c += 1) {
+          cells[c] = { start: tape[pos++]!, end: tape[pos++]! }
+        }
+        tableRows[r] = { start: rStart, end: rEnd, cells }
+      }
+      node.tableRows = tableRows
+    }
+
+    nodes[i] = node
+  }
+
+  return nodes
+}
 
 export const collectMarkdownSyntaxNodesFromParser = (
   source: string,
@@ -148,35 +302,43 @@ export const collectMarkdownSyntaxNodesFromParser = (
   if (!exports) {
     return []
   }
-  const encoded = new TextEncoder().encode(source)
-  const pointer = exports.markdown_syntax_alloc(encoded.byteLength || 1)
-  if (pointer <= 0) {
-    throw new Error('markdown syntax collector failed to allocate')
+
+  const maxBytes = source.length * 3
+  const pointer = ensureInputBuffer(exports, maxBytes)
+  const dest = new Uint8Array(exports.memory.buffer, pointer, persistentInputCap)
+  const { written } = UTF8_ENCODER.encodeInto(source, dest)
+
+  const ok = exports.markdown_syntax_collect(pointer, written)
+  if (ok !== 1) {
+    throw new Error('markdown syntax collector rejected the source')
   }
-  try {
-    new Uint8Array(exports.memory.buffer, pointer, encoded.byteLength).set(
-      encoded,
-    )
-    const ok = exports.markdown_syntax_collect(pointer, encoded.byteLength)
-    if (ok !== 1) {
-      throw new Error('markdown syntax collector rejected the source')
+
+  if (exports.markdown_syntax_tape_ptr && exports.markdown_syntax_tape_len) {
+    const tapeLen = exports.markdown_syntax_tape_len()
+    if (tapeLen > 0) {
+      const tapePtr = exports.markdown_syntax_tape_ptr()
+      const tape = new Uint32Array(exports.memory.buffer, tapePtr, tapeLen)
+      return decodeSyntaxTape(tape, readMarkdownParserSyntaxKinds())
     }
-    const json = readWasmString(
-      exports,
-      exports.markdown_syntax_json_ptr(),
-      exports.markdown_syntax_json_len(),
-    )
-    const parsed = JSON.parse(json) as MarkdownParserSyntaxNode[]
-    if (!Array.isArray(parsed)) {
-      throw new Error('markdown syntax collector returned a non-array payload')
-    }
-    return parsed
-  } finally {
-    exports.markdown_syntax_free(pointer)
+    return []
   }
+
+  const json = readWasmString(
+    exports,
+    exports.markdown_syntax_json_ptr(),
+    exports.markdown_syntax_json_len(),
+  )
+  const parsed = JSON.parse(json) as MarkdownParserSyntaxNode[]
+  if (!Array.isArray(parsed)) {
+    throw new Error('markdown syntax collector returned a non-array payload')
+  }
+  return parsed
 }
 
 export const readMarkdownParserSyntaxKinds = (): readonly string[] => {
+  if (cachedSyntaxKinds) {
+    return cachedSyntaxKinds
+  }
   const exports = loadSyntaxCollectExports()
   if (!exports) {
     return Object.freeze([])
@@ -196,5 +358,6 @@ export const readMarkdownParserSyntaxKinds = (): readonly string[] => {
       'markdown syntax collector returned invalid supported kinds',
     )
   }
-  return Object.freeze(parsed)
+  cachedSyntaxKinds = Object.freeze(parsed)
+  return cachedSyntaxKinds
 }

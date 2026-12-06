@@ -234,21 +234,53 @@ export const FsusSelect = defineComponent({
       return [...base, ...createdOptions.value.filter((o) => !seen.has(o.value))]
     })
 
+    const optionLabelMap = computed(() => {
+      const map = new Map<FsusSelectPrimitive, string>()
+      const list = allOptions.value
+      for (let i = 0; i < list.length; i += 1) {
+        const o = list[i]!
+        if (!map.has(o.value)) map.set(o.value, o.label)
+      }
+      return map
+    })
+
     const filteredOptions = computed<FsusSelectOption[]>(() => {
       const rawQuery = query.value.trim()
       const q = rawQuery.toLowerCase()
-      const matched =
-        props.remote || !q
-          ? allOptions.value
-          : allOptions.value.filter((o) => o.label.toLowerCase().includes(q))
-
-      if (props.allowCreate && rawQuery) {
-        const hasExact = allOptions.value.some(
-          (o) => o.label.toLowerCase() === q || String(o.value).toLowerCase() === q,
-        )
-        if (!hasExact) {
-          return [{ value: rawQuery, label: rawQuery, created: true }, ...matched]
+      const all = allOptions.value
+      if (props.remote || !q) {
+        if (props.allowCreate && rawQuery) {
+          let hasExact = false
+          for (let i = 0; i < all.length; i += 1) {
+            const o = all[i]!
+            if (o.label.toLowerCase() === q || String(o.value).toLowerCase() === q) {
+              hasExact = true
+              break
+            }
+          }
+          if (!hasExact) {
+            return [{ value: rawQuery, label: rawQuery, created: true }, ...all]
+          }
         }
+        return all
+      }
+
+      const matched: FsusSelectOption[] = []
+      let hasExact = false
+      const checkCreate = props.allowCreate
+      for (let i = 0; i < all.length; i += 1) {
+        const o = all[i]!
+        const lowerLabel = o.label.toLowerCase()
+        if (lowerLabel.includes(q)) {
+          matched.push(o)
+          if (checkCreate && !hasExact && lowerLabel === q) hasExact = true
+        }
+        if (checkCreate && !hasExact && String(o.value).toLowerCase() === q) {
+          hasExact = true
+        }
+      }
+      if (checkCreate && !hasExact) {
+        matched.unshift({ value: rawQuery, label: rawQuery, created: true })
       }
       return matched
     })
@@ -258,11 +290,16 @@ export const FsusSelect = defineComponent({
         (props.options.length > 0 || props.allowCreate) &&
         filteredOptions.value.length > props.virtualThreshold,
     )
-    const visibleRange = computed(() => {
-      if (!isVirtualized.value) return { start: 0, end: filteredOptions.value.length }
+    const visibleRange = computed<{ start: number; end: number }>((previous) => {
+      const len = filteredOptions.value.length
+      if (!isVirtualized.value) {
+        if (previous && previous.start === 0 && previous.end === len) return previous
+        return { start: 0, end: len }
+      }
       const visibleCount = Math.ceil(props.maxDropdownHeight / props.itemHeight) + 4
       const start = Math.max(0, Math.floor(scrollTop.value / props.itemHeight) - 2)
-      const end = Math.min(filteredOptions.value.length, start + visibleCount)
+      const end = Math.min(len, start + visibleCount)
+      if (previous && previous.start === start && previous.end === end) return previous
       return { start, end }
     })
 
@@ -273,7 +310,15 @@ export const FsusSelect = defineComponent({
         : []
     })
 
-    const isSelected = (val: FsusSelectPrimitive) => selectedValues.value.includes(val)
+    const selectedSet = computed(() =>
+      selectedValues.value.length > 1 ? new Set(selectedValues.value) : null,
+    )
+
+    const isSelected = (val: FsusSelectPrimitive) => {
+      const set = selectedSet.value
+      if (set !== null) return set.has(val)
+      return selectedValues.value.length === 1 && selectedValues.value[0] === val
+    }
 
     const triggerRemoteQuery = (val: string) => {
       if (!props.remote || !props.remoteMethod) return
@@ -442,7 +487,7 @@ export const FsusSelect = defineComponent({
       const defaultSlotVNodes = props.options.length === 0 ? slots.default?.() : undefined
       const initialSlotOptions = extractSlotOptions(defaultSlotVNodes)
       const resolveLabel = (val: FsusSelectPrimitive) =>
-        allOptions.value.find((o) => o.value === val)?.label ??
+        optionLabelMap.value.get(val) ??
         initialSlotOptions.find((o) => o.value === val)?.label ??
         String(val)
 

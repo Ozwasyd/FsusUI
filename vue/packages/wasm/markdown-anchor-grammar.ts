@@ -81,15 +81,44 @@ const splitLines = (source: string) => {
     readonly start: number
     readonly end: number
   }[] = []
-  // Match the renderer's newline rules without normalizing away raw offsets.
+  const len = source.length
   let offset = 0
-  for (const newline of source.matchAll(/\r\n?|\n/g)) {
-    const end = newline.index
-    lines.push({ text: source.slice(offset, end), start: offset, end })
-    offset = end + newline[0].length
+  let i = 0
+  while (i < len) {
+    const code = source.charCodeAt(i)
+    if (code === 0x0a) {
+      lines.push({ text: source.slice(offset, i), start: offset, end: i })
+      i += 1
+      offset = i
+    } else if (code === 0x0d) {
+      lines.push({ text: source.slice(offset, i), start: offset, end: i })
+      i += i + 1 < len && source.charCodeAt(i + 1) === 0x0a ? 2 : 1
+      offset = i
+    } else {
+      i += 1
+    }
   }
-  lines.push({ text: source.slice(offset), start: offset, end: source.length })
+  lines.push({ text: source.slice(offset), start: offset, end: len })
   return lines
+}
+
+const utf8ByteLengthOf = (text: string): number => {
+  const len = text.length
+  let bytes = 0
+  for (let i = 0; i < len; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code <= 0x7f) {
+      bytes += 1
+    } else if (code <= 0x7ff) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4
+      i += 1
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
 }
 
 type AnchorLine = ReturnType<typeof splitLines>[number]
@@ -199,17 +228,24 @@ export const parseMarkdownAnchorMarker = (
   })
 }
 
+const EMPTY_ANCHOR_NODES: readonly MarkdownAnchorNode[] = Object.freeze([])
+
 export const collectMarkdownAnchorNodes = (
   source: string,
 ): readonly MarkdownAnchorNode[] => {
-  if (!source.includes('^')) return Object.freeze([])
+  if (!source.includes('^')) return EMPTY_ANCHOR_NODES
   const lines = splitLines(source)
   const insideAtomic = markAtomicRegionLines(lines)
-  const encoder = new TextEncoder()
-  const byteOffsets = [0]
-  for (const [index, line] of lines.entries()) {
-    const text = index === 0 ? line.text.replace(/^\uFEFF/, '') : line.text
-    byteOffsets.push(byteOffsets[index]! + encoder.encode(text).byteLength + 1)
+  const byteOffsets = new Uint32Array(lines.length + 1)
+  let runningBytes = 0
+  for (let index = 0; index < lines.length; index += 1) {
+    const rawLine = lines[index]!.text
+    const text =
+      index === 0 && rawLine.charCodeAt(0) === 0xfeff
+        ? rawLine.slice(1)
+        : rawLine
+    runningBytes += utf8ByteLengthOf(text) + 1
+    byteOffsets[index + 1] = runningBytes
   }
   const ownerNodes = readMarkdownAnchorOwnerBlocks(
     normalizeMarkdownSource(source),

@@ -142,31 +142,71 @@ export const MARKDOWN_RENDERER_SURFACE_CLASSES: MarkdownRendererSurfaceContract 
   })
 
 export function normalizeMarkdownSource(input: string): string {
-  const raw = typeof input === 'string' ? input : ''
-  return raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  if (typeof input !== 'string' || input.length === 0) return ''
+  const hasBom = input.charCodeAt(0) === 0xfeff
+  const hasCr = input.includes('\r')
+  if (!hasBom && !hasCr) return input
+  let result = hasBom ? input.slice(1) : input
+  if (hasCr) {
+    result = result.replace(/\r\n?/g, '\n')
+  }
+  return result
+}
+
+const fnv1aUpdate = (hash: number, value: string): number => {
+  let h = hash
+  for (let i = 0; i < value.length; i += 1) {
+    h ^= value.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return h
+}
+
+export function resolveMarkdownSourceIdentityFromNormalized(
+  normalizedSource: string,
+  payload: Pick<
+    MarkdownRenderRequest,
+    'baseUrl' | 'mode' | 'allowLatex' | 'allowMermaid'
+  >,
+): string {
+  const baseUrl = payload.baseUrl ?? ''
+  const mode = payload.mode ?? 'article'
+  const latexFlag = payload.allowLatex === false ? 'no-latex' : 'latex'
+  const mermaidFlag = payload.allowMermaid === false ? 'no-mermaid' : 'mermaid'
+
+  let hash = 0x811c9dc5
+  hash = fnv1aUpdate(hash, MARKDOWN_RENDERER_VERSION)
+  hash = Math.imul(hash ^ 0, 0x01000193)
+  hash = fnv1aUpdate(hash, normalizedSource)
+  hash = Math.imul(hash ^ 0, 0x01000193)
+  hash = fnv1aUpdate(hash, baseUrl)
+  hash = Math.imul(hash ^ 0, 0x01000193)
+  hash = fnv1aUpdate(hash, mode)
+  hash = Math.imul(hash ^ 0, 0x01000193)
+  hash = fnv1aUpdate(hash, latexFlag)
+  hash = Math.imul(hash ^ 0, 0x01000193)
+  hash = fnv1aUpdate(hash, mermaidFlag)
+
+  const totalLen =
+    MARKDOWN_RENDERER_VERSION.length +
+    normalizedSource.length +
+    baseUrl.length +
+    mode.length +
+    latexFlag.length +
+    mermaidFlag.length +
+    5
+
+  return `markdown:${totalLen}:${(hash >>> 0).toString(36)}`
 }
 
 export function resolveMarkdownSourceIdentity(
   request: MarkdownRenderRequest | string,
 ): string {
   const payload = typeof request === 'string' ? { source: request } : request
-  const source = normalizeMarkdownSource(payload.source)
-  let hash = 0x811c9dc5
-  const identityInput = [
-    MARKDOWN_RENDERER_VERSION,
-    source,
-    payload.baseUrl ?? '',
-    payload.mode ?? 'article',
-    payload.allowLatex === false ? 'no-latex' : 'latex',
-    payload.allowMermaid === false ? 'no-mermaid' : 'mermaid',
-  ].join('\u0000')
-
-  for (let index = 0; index < identityInput.length; index += 1) {
-    hash ^= identityInput.charCodeAt(index)
-    hash = Math.imul(hash, 0x01000193)
-  }
-
-  return `markdown:${identityInput.length}:${(hash >>> 0).toString(36)}`
+  return resolveMarkdownSourceIdentityFromNormalized(
+    normalizeMarkdownSource(payload.source),
+    payload,
+  )
 }
 
 export function escapeMarkdownHtml(input: string): string {

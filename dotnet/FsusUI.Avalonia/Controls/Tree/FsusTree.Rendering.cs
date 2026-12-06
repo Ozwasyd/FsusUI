@@ -24,11 +24,13 @@ public partial class FsusTree
     }
     renderedRows.Clear();
     RowChildren.Clear();
+    var resolvedMinHeight = ResolveRowMinHeight();
+    var resolvedPadding = ResolveRowPadding();
     foreach (var view in flattenedNodes)
     {
       var node = view.Node;
       var context = CreateRowContext(view);
-      var row = BuildRow(view, context);
+      var row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
       renderedRows[node.Key] = row;
       RowChildren.Add(row);
 
@@ -62,13 +64,15 @@ public partial class FsusTree
       renderedRows.Remove(key);
     }
 
+    var resolvedMinHeight = ResolveRowMinHeight();
+    var resolvedPadding = ResolveRowPadding();
     for (var index = 0; index < flattenedNodes.Count; index++)
     {
       var view = flattenedNodes[index];
       var context = CreateRowContext(view);
       if (!renderedRows.TryGetValue(context.Key, out var row))
       {
-        row = BuildRow(view, context);
+        row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
         renderedRows.Add(context.Key, row);
         RowChildren.Insert(index, row);
       }
@@ -79,7 +83,7 @@ public partial class FsusTree
           previous.Position != context.Position || previous.SetSize != context.SetSize)
         {
           RowChildren.Remove(row);
-          row = BuildRow(view, context);
+          row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
           renderedRows[context.Key] = row;
           RowChildren.Insert(index, row);
         }
@@ -92,7 +96,7 @@ public partial class FsusTree
           }
           if (previous != context)
           {
-            ApplyRowState(row, context);
+            ApplyRowState(row, context, resolvedMinHeight, resolvedPadding);
             row.Child = BuildNodeContent(view, context);
           }
         }
@@ -101,18 +105,32 @@ public partial class FsusTree
     return true;
   }
 
-  private Border BuildRow(FsusTreeNodeView view, FsusTreeRowContext context)
+  private Thickness ResolveRowPadding() =>
+    RowPadding ?? global::FsusUI.Avalonia.FsusTokens.Space2Thickness;
+
+  private Border BuildRow(FsusTreeNodeView view, FsusTreeRowContext context) =>
+    BuildRow(
+      view,
+      context,
+      ResolveRowMinHeight(),
+      ResolveRowPadding());
+
+  private Border BuildRow(
+    FsusTreeNodeView view,
+    FsusTreeRowContext context,
+    double minHeight,
+    Thickness padding)
   {
     var label = BuildNodeContent(view, context);
     Border row = usingViewport ? new FsusTreeViewportRow(viewportItems!) : new Border();
     row.Child = label;
-    row.MinHeight = ResolveRowMinHeight();
-    row.Padding = RowPadding ?? global::FsusUI.Avalonia.FsusTokens.Space2Thickness;
+    row.MinHeight = minHeight;
+    row.Padding = padding;
     row.Margin = new Thickness(Math.Max(0, view.Level - 1) * global::FsusUI.Avalonia.FsusTokens.Space5Thickness.Left, 0, 0, 0);
     row.Focusable = false;
     row.IsEnabled = !view.Node.IsDisabled;
     FsusComponentClasses.SetBaseClasses(row, "fsus-tree-row");
-    ApplyRowState(row, context);
+    ApplyRowState(row, context, minHeight, padding);
     row.PointerPressed += (_, e) => HandleRowPointerPressed(view, row, e);
     return row;
   }
@@ -165,10 +183,21 @@ public partial class FsusTree
       lazyLoadStates.TryGetValue(node.Key, out var lazyLoadState) ? lazyLoadState : null);
   }
 
-  private void ApplyRowState(Border row, FsusTreeRowContext context)
+  private void ApplyRowState(Border row, FsusTreeRowContext context) =>
+    ApplyRowState(
+      row,
+      context,
+      ResolveRowMinHeight(),
+      RowPadding ?? global::FsusUI.Avalonia.FsusTokens.Space2Thickness);
+
+  private static void ApplyRowState(
+    Border row,
+    FsusTreeRowContext context,
+    double minHeight,
+    Thickness padding)
   {
-    row.MinHeight = ResolveRowMinHeight();
-    row.Padding = RowPadding ?? global::FsusUI.Avalonia.FsusTokens.Space2Thickness;
+    row.MinHeight = minHeight;
+    row.Padding = padding;
     row.IsEnabled = !context.IsDisabled;
     FsusComponentClasses.Ensure(row, "fsus-selected", context.IsSelected);
     FsusComponentClasses.Ensure(row, "fsus-focused", context.IsFocused);
@@ -180,7 +209,14 @@ public partial class FsusTree
     AutomationProperties.SetPositionInSet(row, context.Position);
     AutomationProperties.SetSizeOfSet(row, context.SetSize);
     AutomationProperties.SetLiveSetting(row, AutomationLiveSetting.Polite);
-    var loadState = context.LazyLoadState?.ToString().ToLowerInvariant() ?? "idle";
+    var loadState = context.LazyLoadState switch
+    {
+      FsusTreeLazyLoadState.Started => "started",
+      FsusTreeLazyLoadState.Completed => "completed",
+      FsusTreeLazyLoadState.Canceled => "canceled",
+      FsusTreeLazyLoadState.Failed => "failed",
+      _ => "idle",
+    };
     AutomationProperties.SetItemStatus(
       row,
       $"{(context.IsSelected ? "selected" : "not selected")}, " +

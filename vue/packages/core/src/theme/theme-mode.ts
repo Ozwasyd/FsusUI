@@ -16,10 +16,20 @@ const clearSystemThemeListener = () => {
   removeSystemThemeListener = undefined
 }
 
-const getSystemThemeMedia = () =>
-  typeof window === 'undefined' || typeof window.matchMedia !== 'function'
-    ? undefined
-    : window.matchMedia(prefersDarkQuery)
+let cachedSystemThemeMedia: MediaQueryList | undefined
+let cachedMatchMediaFn: typeof window.matchMedia | undefined
+
+const getSystemThemeMedia = () => {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return undefined
+  }
+  // Re-query if tests stubbed/swapped window.matchMedia
+  if (cachedMatchMediaFn !== window.matchMedia || !cachedSystemThemeMedia) {
+    cachedMatchMediaFn = window.matchMedia
+    cachedSystemThemeMedia = window.matchMedia(prefersDarkQuery)
+  }
+  return cachedSystemThemeMedia
+}
 
 const resolveThemeModeStorage = (
   storage: Storage | null | undefined,
@@ -73,15 +83,15 @@ const emitThemeModeChange = (
 }
 
 const setResolvedThemeMode = (root: HTMLElement, mode: ResolvedTheme) => {
-  root.dataset.themeResolved = mode
-  root.dataset.fsusTheme = mode
-  root.style.colorScheme = mode
+  if (root.dataset.themeResolved !== mode) root.dataset.themeResolved = mode
+  if (root.dataset.fsusTheme !== mode) root.dataset.fsusTheme = mode
+  if (root.style.colorScheme !== mode) root.style.colorScheme = mode
 }
 
 const resolveSystemThemeMode = (): ResolvedTheme =>
   getSystemThemeMedia()?.matches ? 'dark' : 'light'
 
-const getCurrentResolvedTheme = (root: HTMLElement): ResolvedTheme => {
+const getCurrentResolvedTheme = (root: HTMLElement): ResolvedTheme | undefined => {
   if (root.classList.contains('dark')) return 'dark'
   if (root.classList.contains('light')) return 'light'
   if (
@@ -90,7 +100,7 @@ const getCurrentResolvedTheme = (root: HTMLElement): ResolvedTheme => {
   ) {
     return root.dataset.themeResolved
   }
-  return resolveSystemThemeMode()
+  return undefined
 }
 
 const withThemeTransitionSuppressed = (
@@ -151,9 +161,10 @@ export const syncThemeMode = (
   clearSystemThemeListener()
 
   if (normalized === 'light') {
-    const shouldSuppress = getCurrentResolvedTheme(root) !== 'light'
+    const prevResolved = getCurrentResolvedTheme(root)
+    const shouldSuppress = prevResolved !== undefined && prevResolved !== 'light'
     withThemeTransitionSuppressed(root, shouldSuppress, () => {
-      root.dataset.themeMode = normalized
+      if (root.dataset.themeMode !== normalized) root.dataset.themeMode = normalized
       root.classList.add('light')
       root.classList.remove('dark')
       setResolvedThemeMode(root, 'light')
@@ -163,9 +174,10 @@ export const syncThemeMode = (
   }
 
   if (normalized === 'dark') {
-    const shouldSuppress = getCurrentResolvedTheme(root) !== 'dark'
+    const prevResolved = getCurrentResolvedTheme(root)
+    const shouldSuppress = prevResolved !== undefined && prevResolved !== 'dark'
     withThemeTransitionSuppressed(root, shouldSuppress, () => {
-      root.dataset.themeMode = normalized
+      if (root.dataset.themeMode !== normalized) root.dataset.themeMode = normalized
       root.classList.add('dark')
       root.classList.remove('light')
       setResolvedThemeMode(root, 'dark')
@@ -177,9 +189,10 @@ export const syncThemeMode = (
   const media = getSystemThemeMedia()
   const applyResolvedThemeMode = (clearExplicitClasses = false) => {
     const resolved = resolveSystemThemeMode()
-    const shouldSuppress = getCurrentResolvedTheme(root) !== resolved
+    const prevResolved = getCurrentResolvedTheme(root)
+    const shouldSuppress = prevResolved !== undefined && prevResolved !== resolved
     withThemeTransitionSuppressed(root, shouldSuppress, () => {
-      root.dataset.themeMode = normalized
+      if (root.dataset.themeMode !== normalized) root.dataset.themeMode = normalized
       if (clearExplicitClasses) {
         root.classList.remove('dark', 'light')
       }

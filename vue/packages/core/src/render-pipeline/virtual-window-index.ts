@@ -1,7 +1,6 @@
 const nextPowerOfTwo = (value: number) => {
-  let capacity = 1
-  while (capacity < Math.max(1, value)) capacity *= 2
-  return capacity
+  if (value <= 1) return 1
+  return 1 << (32 - Math.clz32((value - 1) >>> 0))
 }
 
 /**
@@ -26,17 +25,24 @@ export class FsusVirtualSizeIndex {
   }
 
   append(value: number) {
-    if (this.countValue === this.capacity) {
-      const values = Array.from({ length: this.countValue }, (_, index) =>
-        this.get(index),
-      )
-      values.push(value)
-      this.rebuild(values)
+    const index = this.countValue
+    if (index === this.capacity) {
+      const oldCap = this.capacity
+      const newCap = oldCap << 1
+      const nextTree = new Float64Array(newCap << 1)
+      nextTree.set(this.tree.subarray(oldCap, oldCap + index), newCap)
+      nextTree[newCap + index] = value
+      for (let i = newCap - 1; i > 0; i -= 1) {
+        const left = i << 1
+        nextTree[i] = nextTree[left]! + nextTree[left | 1]!
+      }
+      this.capacity = newCap
+      this.countValue = index + 1
+      this.tree = nextTree
       return
     }
 
-    const index = this.countValue
-    this.countValue += 1
+    this.countValue = index + 1
     this.writeLeaf(index, value)
   }
 
@@ -50,36 +56,46 @@ export class FsusVirtualSizeIndex {
 
   get(index: number) {
     if (index < 0 || index >= this.countValue) return 0
-    return this.tree[this.capacity + index] ?? 0
+    return this.tree[this.capacity + index]!
   }
 
   prefixSize(endExclusive: number) {
-    let left = this.capacity
-    let right =
-      this.capacity + Math.min(this.countValue, Math.max(0, endExclusive))
+    const cap = this.capacity
+    const clamped =
+      endExclusive <= 0
+        ? 0
+        : endExclusive >= this.countValue
+          ? this.countValue
+          : endExclusive | 0
+    let left = cap
+    let right = cap + clamped
     let sum = 0
+    const tree = this.tree
 
     while (left < right) {
-      if (left % 2 === 1) sum += this.tree[left++] ?? 0
-      if (right % 2 === 1) sum += this.tree[--right] ?? 0
-      left = Math.floor(left / 2)
-      right = Math.floor(right / 2)
+      if ((left & 1) === 1) sum += tree[left++]!
+      if ((right & 1) === 1) sum += tree[--right]!
+      left >>>= 1
+      right >>>= 1
     }
 
     return sum
   }
 
   rebuild(values: readonly number[]) {
-    this.countValue = values.length
-    this.capacity = nextPowerOfTwo(values.length)
-    this.tree = new Float64Array(this.capacity * 2)
-    for (let index = 0; index < values.length; index += 1) {
-      this.tree[this.capacity + index] = values[index] ?? 0
+    const len = values.length
+    this.countValue = len
+    const cap = nextPowerOfTwo(len)
+    this.capacity = cap
+    const tree = new Float64Array(cap << 1)
+    for (let index = 0; index < len; index += 1) {
+      tree[cap + index] = values[index] ?? 0
     }
-    for (let index = this.capacity - 1; index > 0; index -= 1) {
-      this.tree[index] =
-        (this.tree[index * 2] ?? 0) + (this.tree[index * 2 + 1] ?? 0)
+    for (let index = cap - 1; index > 0; index -= 1) {
+      const left = index << 1
+      tree[index] = tree[left]! + tree[left | 1]!
     }
+    this.tree = tree
   }
 
   truncate(nextCount: number) {
@@ -95,42 +111,61 @@ export class FsusVirtualSizeIndex {
 
   update(index: number, value: number) {
     if (index < 0 || index >= this.countValue) return false
-    if (this.get(index) === value) return false
+    const leaf = this.capacity + index
+    if (this.tree[leaf] === value) return false
     this.writeLeaf(index, value)
     return true
   }
 
   private findByEnd(target: number, strict: boolean) {
-    if (this.countValue === 0) return 0
-    if (strict ? this.total <= target : this.total < target) {
-      return this.countValue
+    const count = this.countValue
+    if (count === 0) return 0
+    const tree = this.tree
+    const total = tree[1]!
+    if (strict ? total <= target : total < target) {
+      return count
     }
 
+    const cap = this.capacity
     let node = 1
     let remaining = target
-    while (node < this.capacity) {
-      const left = node * 2
-      const leftTotal = this.tree[left] ?? 0
-      const chooseLeft = strict ? leftTotal > remaining : leftTotal >= remaining
-      if (chooseLeft) {
-        node = left
-      } else {
-        remaining -= leftTotal
-        node = left + 1
+    if (strict) {
+      while (node < cap) {
+        const left = node << 1
+        const leftTotal = tree[left]!
+        if (leftTotal > remaining) {
+          node = left
+        } else {
+          remaining -= leftTotal
+          node = left | 1
+        }
+      }
+    } else {
+      while (node < cap) {
+        const left = node << 1
+        const leftTotal = tree[left]!
+        if (leftTotal >= remaining) {
+          node = left
+        } else {
+          remaining -= leftTotal
+          node = left | 1
+        }
       }
     }
 
-    return Math.min(this.countValue, node - this.capacity)
+    const idx = node - cap
+    return idx < count ? idx : count
   }
 
   private writeLeaf(index: number, value: number) {
+    const tree = this.tree
     let node = this.capacity + index
-    this.tree[node] = value
-    node = Math.floor(node / 2)
+    tree[node] = value
+    node >>>= 1
     while (node > 0) {
-      this.tree[node] =
-        (this.tree[node * 2] ?? 0) + (this.tree[node * 2 + 1] ?? 0)
-      node = Math.floor(node / 2)
+      const left = node << 1
+      tree[node] = tree[left]! + tree[left | 1]!
+      node >>>= 1
     }
   }
 }

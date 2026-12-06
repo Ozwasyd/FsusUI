@@ -80,10 +80,11 @@ export const playFlipMotion = (
   options: FlipMotionOptions = {},
 ): MotionRuntimeControls => {
   const noop: MotionRuntimeControls = { cancel: () => undefined, finish: () => undefined }
+  if (!from || isMotionReducedOrDisabled(options.disabled)) return noop
   const el = toHtmlElement(target)
-  if (!el || !from) return noop
+  if (!el) return noop
   const to = measureFlipState(el)
-  if (!to || isMotionReducedOrDisabled(options.disabled)) return noop
+  if (!to) return noop
 
   const dx = from.left - to.left
   const dy = from.top - to.top
@@ -176,6 +177,9 @@ export const useFsusTimeline = () => {
           fill: 'forwards',
         })
         animations.add(anim)
+        const cleanup = () => animations.delete(anim)
+        anim.addEventListener?.('finish', cleanup, { once: true })
+        anim.addEventListener?.('cancel', cleanup, { once: true })
       }
       cursorMs = delay + duration
     }

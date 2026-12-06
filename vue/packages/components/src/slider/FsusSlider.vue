@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, ref, type CSSProperties } from 'vue'
+import { computed, inject, onBeforeUnmount, ref, type CSSProperties } from 'vue'
 import { addUnit, clamp } from '@fsusui/core'
 import { FSUS_FORM_ITEM_KEY } from '../form/context'
 
@@ -88,21 +88,22 @@ const formatTip = (val: number) => (props.formatTooltip ? props.formatTooltip(va
 const updateAtIndex = (idx: 0 | 1, nextVal: number) => {
   const snapped = snap(nextVal)
   if (props.range) {
-    const next: [number, number] =
-      idx === 0
-        ? [Math.min(snapped, values.value[1]), values.value[1]]
-        : [values.value[0], Math.max(snapped, values.value[0])]
+    const cur = values.value
+    const next0 = idx === 0 ? Math.min(snapped, cur[1]) : cur[0]
+    const next1 = idx === 0 ? cur[1] : Math.max(snapped, cur[0])
+    if (next0 === cur[0] && next1 === cur[1]) return
+    const next: [number, number] = [next0, next1]
     model.value = next
     emit('change', next)
   } else {
+    if (snapped === values.value[1]) return
     model.value = snapped
     emit('change', snapped)
   }
   formItem?.value.notifyTrigger('change')
 }
 
-const valueFromPointer = (clientX: number, clientY: number) => {
-  const rect = trackRef.value?.getBoundingClientRect()
+const valueFromRect = (rect: DOMRect | undefined, clientX: number, clientY: number) => {
   if (!rect) return props.min
   if (props.vertical) {
     if (rect.height <= 0) return props.min
@@ -113,6 +114,9 @@ const valueFromPointer = (clientX: number, clientY: number) => {
   const ratio = clamp((clientX - rect.left) / rect.width, 0, 1)
   return snap(props.min + ratio * span.value)
 }
+
+const valueFromPointer = (clientX: number, clientY: number) =>
+  valueFromRect(trackRef.value?.getBoundingClientRect(), clientX, clientY)
 
 const onTrackClick = (event: MouseEvent) => {
   if (isDisabled.value) return
@@ -126,16 +130,28 @@ const onTrackClick = (event: MouseEvent) => {
   updateAtIndex(dist0 <= dist1 ? 0 : 1, clicked)
 }
 
+let stopActiveDrag: (() => void) | null = null
+onBeforeUnmount(() => {
+  stopActiveDrag?.()
+  stopActiveDrag = null
+})
+
 const startDrag = (idx: 0 | 1, event: PointerEvent) => {
   if (isDisabled.value) return
   event.preventDefault()
+  stopActiveDrag?.()
   activeThumb.value = idx
-  const onMove = (e: PointerEvent) => updateAtIndex(idx, valueFromPointer(e.clientX, e.clientY))
+  // Cache track geometry once on pointerdown to avoid forced layout on every pointermove
+  const cachedRect = trackRef.value?.getBoundingClientRect()
+  const onMove = (e: PointerEvent) =>
+    updateAtIndex(idx, valueFromRect(cachedRect, e.clientX, e.clientY))
   const onUp = () => {
     activeThumb.value = null
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', onUp)
+    if (stopActiveDrag === onUp) stopActiveDrag = null
   }
+  stopActiveDrag = onUp
   window.addEventListener('pointermove', onMove)
   window.addEventListener('pointerup', onUp)
 }

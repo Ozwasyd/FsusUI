@@ -3,6 +3,7 @@ using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using Avalonia.Media.TextFormatting;
 using Avalonia.Utilities;
 
@@ -13,8 +14,11 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
   private const int VirtualizationCharacterThreshold = 100_000;
   private const int VirtualizationLineThreshold = 3_000;
   private const int VirtualizationOverscanLines = 12;
+  private static readonly IBrush SelectionBrush = new ImmutableSolidColorBrush(Color.FromArgb(72, 66, 133, 244));
 
   private TextLayout? layout;
+  private Pen? cachedCaretPen;
+  private IBrush? cachedCaretForeground;
   private string text = string.Empty;
   private string layoutText = string.Empty;
   private readonly List<int> lineStarts = [0];
@@ -124,7 +128,7 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       }
       styleOverrides = null;
       decorations = null;
-      layout = null;
+      DisposeLayout();
       lineMetricsWidth = double.NaN;
       InvalidateMeasure();
     }
@@ -144,14 +148,14 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     viewportHeight = nextHeight;
     if (IsVirtualized)
     {
-      layout = null;
+      DisposeLayout();
       InvalidateVisual();
     }
   }
 
   public void ReleaseRetainedState()
   {
-    layout = null;
+    DisposeLayout();
     layoutText = string.Empty;
     styleOverrides = null;
     decorations = null;
@@ -160,6 +164,12 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     layoutStartLine = 0;
     layoutEndLine = 0;
     lineMetricsWidth = double.NaN;
+  }
+
+  private void DisposeLayout()
+  {
+    layout?.Dispose();
+    layout = null;
   }
 
   public void UpdateAdjacent(
@@ -184,25 +194,12 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     {
       return 0;
     }
-    var bestOffset = 0;
-    var bestDistance = double.PositiveInfinity;
     var localPoint = point.WithY(point.Y - layoutOriginY);
-    for (var offset = 0; offset <= layoutText.Length; offset += 1)
-    {
-      var rectangle = layout.HitTestTextPosition(offset);
-      var dx = localPoint.X < rectangle.Left
-        ? rectangle.Left - localPoint.X
-        : localPoint.X > rectangle.Right ? localPoint.X - rectangle.Right : 0;
-      var dy = localPoint.Y < rectangle.Top
-        ? rectangle.Top - localPoint.Y
-        : localPoint.Y > rectangle.Bottom ? localPoint.Y - rectangle.Bottom : 0;
-      var distance = dx * dx + dy * dy;
-      if (distance < bestDistance)
-      {
-        bestDistance = distance;
-        bestOffset = offset;
-      }
-    }
+    var hit = layout.HitTestPoint(localPoint);
+    var bestOffset = Math.Clamp(
+      hit.TextPosition + (hit.IsTrailing ? 1 : 0),
+      0,
+      layoutText.Length);
     return map.VisualToSource(layoutStart + bestOffset, 1);
   }
 
@@ -297,19 +294,16 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       globalVisualEnd > layoutStart &&
       globalVisualStart < layoutEnd)
     {
-      var selectionBrush = new SolidColorBrush(Color.FromArgb(72, 66, 133, 244));
-      for (var offset = visualStart;
-        offset < visualEnd;
-        offset += 1)
+      var minHeight = FontSize * 1.2;
+      foreach (var rectangle in layout.HitTestTextRange(visualStart, visualEnd - visualStart))
       {
-        var start = layout.HitTestTextPosition(offset);
-        var end = layout.HitTestTextPosition(offset + 1);
-        var width = Math.Abs(start.Top - end.Top) < 0.5
-          ? Math.Max(1, end.Left - start.Left)
-          : Math.Max(1, start.Width);
         context.FillRectangle(
-          selectionBrush,
-          new Rect(start.Left, start.Top, width, Math.Max(start.Height, FontSize * 1.2)));
+          SelectionBrush,
+          new Rect(
+            rectangle.Left,
+            rectangle.Top,
+            Math.Max(1, rectangle.Width),
+            Math.Max(rectangle.Height, minHeight)));
       }
     }
     DrawProjectionText(context, layout);
@@ -318,8 +312,14 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       globalVisualStart <= layoutEnd)
     {
       var caret = layout.HitTestTextPosition(visualStart);
+      var fg = Foreground ?? Brushes.Black;
+      if (cachedCaretPen is null || !ReferenceEquals(cachedCaretForeground, fg))
+      {
+        cachedCaretForeground = fg;
+        cachedCaretPen = new Pen(fg, 1);
+      }
       context.DrawLine(
-        new Pen(Foreground ?? Brushes.Black, 1),
+        cachedCaretPen,
         new Point(caret.Left, caret.Top),
         new Point(caret.Left, caret.Bottom));
     }
@@ -432,7 +432,7 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     {
       styleOverrides = null;
       decorations = null;
-      layout = null;
+      DisposeLayout();
       lineMetricsWidth = double.NaN;
       InvalidateMeasure();
       InvalidateVisual();
@@ -448,6 +448,7 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     EnsureLineMetrics(width);
     ResolveLayoutWindow();
     BuildProsePresentation(layoutStart, layoutEnd);
+    DisposeLayout();
     layout = new TextLayout(
       layoutText,
       new Typeface(FontFamily, FontStyle, FontWeight, FontStretch),
@@ -607,9 +608,8 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
 
     if (runs.Count > 0)
     {
-      styleOverrides = runs
-        .OrderBy(run => run.Start)
-        .ToList();
+      runs.Sort(static (left, right) => left.Start.CompareTo(right.Start));
+      styleOverrides = runs;
     }
     if (decorationsToDraw.Count > 0)
     {
@@ -658,13 +658,7 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       return;
     }
 
-    var prefix = 0;
-    while (prefix < previous.Length &&
-      prefix < current.Length &&
-      previous[prefix] == current[prefix])
-    {
-      prefix += 1;
-    }
+    var prefix = previous.AsSpan().CommonPrefixLength(current.AsSpan());
     var previousSuffix = previous.Length;
     var currentSuffix = current.Length;
     while (previousSuffix > prefix &&
@@ -731,12 +725,21 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
   {
     lineStarts.Clear();
     lineStarts.Add(0);
-    for (var index = 0; index < source.Length; index += 1)
+    var span = source.AsSpan();
+    var pos = 0;
+    while (pos < span.Length)
     {
-      if (source[index] == '\n' && index + 1 < source.Length)
+      var rel = span[pos..].IndexOf('\n');
+      if (rel < 0)
       {
-        lineStarts.Add(index + 1);
+        break;
       }
+      var nextStart = pos + rel + 1;
+      if (nextStart < span.Length)
+      {
+        lineStarts.Add(nextStart);
+      }
+      pos = nextStart;
     }
     lineMetricsWidth = double.NaN;
     fullIndexBuildCount += 1;
@@ -752,22 +755,44 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     }
     lineMetricsWidth = width;
     lineTops.Clear();
+    if (lineTops.Capacity < lineStarts.Count + 1)
+    {
+      lineTops.Capacity = lineStarts.Count + 1;
+    }
     lineTops.Add(0);
     var latinColumnWidth = Math.Max(1, FontSize * 0.56);
     var cjkColumnWidth = Math.Max(latinColumnWidth, FontSize);
-    for (var line = 0; line < lineStarts.Count; line += 1)
+    var invWidth = 1d / Math.Max(1, width);
+    var estimatedLineHeight = EstimatedLineHeight;
+    var textSpan = text.AsSpan();
+    var lineCount = lineStarts.Count;
+    for (var line = 0; line < lineCount; line += 1)
     {
       var start = lineStarts[line];
-      var end = line + 1 < lineStarts.Count
+      var end = line + 1 < lineCount
         ? Math.Max(start, lineStarts[line + 1] - 1)
-        : text.Length;
-      var columns = 0d;
-      foreach (var rune in text.AsSpan(start, Math.Max(0, end - start)).EnumerateRunes())
+        : textSpan.Length;
+      var length = Math.Max(0, end - start);
+      var lineSpan = textSpan.Slice(start, length);
+      double columns;
+      if (length == 0)
       {
-        columns += rune.Value >= 0x2E80 ? cjkColumnWidth : latinColumnWidth;
+        columns = 0d;
       }
-      var wraps = Math.Max(1, (int)Math.Ceiling(columns / Math.Max(1, width)));
-      lineTops.Add(lineTops[^1] + (wraps * EstimatedLineHeight));
+      else if (Ascii.IsValid(lineSpan))
+      {
+        columns = length * latinColumnWidth;
+      }
+      else
+      {
+        columns = 0d;
+        foreach (var rune in lineSpan.EnumerateRunes())
+        {
+          columns += rune.Value >= 0x2E80 ? cjkColumnWidth : latinColumnWidth;
+        }
+      }
+      var wraps = Math.Max(1, (int)Math.Ceiling(columns * invWidth));
+      lineTops.Add(lineTops[^1] + (wraps * estimatedLineHeight));
     }
   }
 

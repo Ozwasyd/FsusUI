@@ -20,11 +20,21 @@ export const resolveMarkdownEditorProjection = (
 export const findNarrowestMarkdownSyntaxNode = (
   nodes: readonly MarkdownStableSyntaxNode[],
   matches: (node: MarkdownStableSyntaxNode) => boolean,
-): MarkdownStableSyntaxNode | null =>
-  [...nodes.filter(matches)].sort((left, right) => {
-    const span =
-      left.rawRange.end -
-      left.rawRange.start -
-      (right.rawRange.end - right.rawRange.start)
-    return span !== 0 ? span : left.id.localeCompare(right.id)
-  })[0] ?? null
+): MarkdownStableSyntaxNode | null => {
+  let best: MarkdownStableSyntaxNode | null = null
+  let bestSpan = Infinity
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index]!
+    if (!matches(node)) continue
+    const span = node.rawRange.end - node.rawRange.start
+    if (
+      best === null ||
+      span < bestSpan ||
+      (span === bestSpan && node.id.localeCompare(best.id) < 0)
+    ) {
+      best = node
+      bestSpan = span
+    }
+  }
+  return best
+}

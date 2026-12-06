@@ -55,29 +55,84 @@ internal sealed class FsusMarkdownEditorProjectionState
       return Reject(revision, invalidReason);
     }
 
-    var previous = snapshot?.Spans
-      .GroupBy(span => span.NodeId, StringComparer.Ordinal)
-      .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.Ordinal)
-      ?? new Dictionary<string, FsusMarkdownProjectionSpan[]>(StringComparer.Ordinal);
-    var next = candidate.Spans
-      .GroupBy(span => span.NodeId, StringComparer.Ordinal)
-      .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.Ordinal);
-    var nextIds = candidate.Spans.Select(span => span.NodeId).ToHashSet(StringComparer.Ordinal);
-    var retained = next
-      .Where(entry =>
-        previous.TryGetValue(entry.Key, out var existing) &&
-        existing.SequenceEqual(entry.Value))
-      .Select(entry => entry.Key)
-      .ToArray();
-    var rebuilt = next.Keys
-      .Where(nodeId => !retained.Contains(nodeId, StringComparer.Ordinal))
-      .ToArray();
-    var removed = previous.Keys.Where(id => !nextIds.Contains(id)).ToArray();
-    snapshot = candidate with { Spans = candidate.Spans.ToArray() };
+    var previous = GroupSpansByNode(snapshot?.Spans);
+    var next = GroupSpansByNode(candidate.Spans);
+    var retainedList = new List<string>(next.Count);
+    var retainedSet = new HashSet<string>(StringComparer.Ordinal);
+    var rebuiltList = new List<string>(next.Count);
+    foreach (var entry in next)
+    {
+      if (previous.TryGetValue(entry.Key, out var existing) &&
+        SpanListsEqual(existing, entry.Value))
+      {
+        retainedList.Add(entry.Key);
+        retainedSet.Add(entry.Key);
+      }
+      else
+      {
+        rebuiltList.Add(entry.Key);
+      }
+    }
+    var removedList = new List<string>();
+    foreach (var id in previous.Keys)
+    {
+      if (!next.ContainsKey(id))
+      {
+        removedList.Add(id);
+      }
+    }
+    var retained = retainedList.ToArray();
+    var rebuilt = rebuiltList.ToArray();
+    var removed = removedList.ToArray();
+    var copiedSpans = candidate.Spans is FsusMarkdownProjectionSpan[] existingArr
+      ? (FsusMarkdownProjectionSpan[])existingArr.Clone()
+      : candidate.Spans.ToArray();
+    snapshot = candidate with { Spans = copiedSpans };
     retainedNodeIds = retained;
     RequiresRefresh = false;
     RebuildPresentation();
     return new(true, revision, retained, rebuilt, removed);
+  }
+
+  private static Dictionary<string, List<FsusMarkdownProjectionSpan>> GroupSpansByNode(
+    IReadOnlyList<FsusMarkdownProjectionSpan>? spans)
+  {
+    var groups = new Dictionary<string, List<FsusMarkdownProjectionSpan>>(
+      spans?.Count ?? 0,
+      StringComparer.Ordinal);
+    if (spans is null)
+    {
+      return groups;
+    }
+    for (var i = 0; i < spans.Count; i += 1)
+    {
+      var span = spans[i];
+      if (!groups.TryGetValue(span.NodeId, out var list))
+      {
+        list = new List<FsusMarkdownProjectionSpan>(2);
+        groups.Add(span.NodeId, list);
+      }
+      list.Add(span);
+    }
+    return groups;
+  }
+
+  private static bool SpanListsEqual(
+    List<FsusMarkdownProjectionSpan> first,
+    List<FsusMarkdownProjectionSpan> second)
+  {
+    if (first.Count != second.Count)
+    {
+      return false;
+    }
+    for (var i = 0; i < first.Count; i += 1)
+    {
+      if (!first[i].Equals(second[i]))
+      {
+        return false;
+      }
+    }
+    return true;
   }
 
   public void Advance(
@@ -92,9 +147,13 @@ internal sealed class FsusMarkdownEditorProjectionState
       return;
     }
 
-    var retainedCandidates = new List<FsusMarkdownProjectionSpan>();
-    foreach (var span in snapshot.Spans)
+    var retainedCandidates = new List<FsusMarkdownProjectionSpan>(snapshot.Spans.Count);
+    var originalCounts = new Dictionary<string, int>(snapshot.Spans.Count, StringComparer.Ordinal);
+    var candidateCounts = new Dictionary<string, int>(snapshot.Spans.Count, StringComparer.Ordinal);
+    for (var i = 0; i < snapshot.Spans.Count; i += 1)
     {
+      var span = snapshot.Spans[i];
+      originalCounts[span.NodeId] = originalCounts.GetValueOrDefault(span.NodeId) + 1;
       var mapped = positionMap.MapRange(span.SourceRange);
       if (mapped.Range is null || mapped.Deleted || mapped.PartiallyDeleted)
       {
@@ -111,18 +170,25 @@ internal sealed class FsusMarkdownEditorProjectionState
         continue;
       }
       retainedCandidates.Add(span with { SourceRange = mapped.Range });
+      candidateCounts[span.NodeId] = candidateCounts.GetValueOrDefault(span.NodeId) + 1;
     }
-    var originalCounts = snapshot.Spans
-      .GroupBy(span => span.NodeId, StringComparer.Ordinal)
-      .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
-    var retainedNodeIds = retainedCandidates
-      .GroupBy(span => span.NodeId, StringComparer.Ordinal)
-      .Where(group => group.Count() == originalCounts[group.Key])
-      .Select(group => group.Key)
-      .ToHashSet(StringComparer.Ordinal);
-    var retained = retainedCandidates
-      .Where(span => retainedNodeIds.Contains(span.NodeId))
-      .ToArray();
+    var retainedNodeIdSet = new HashSet<string>(candidateCounts.Count, StringComparer.Ordinal);
+    foreach (var entry in candidateCounts)
+    {
+      if (entry.Value == originalCounts[entry.Key])
+      {
+        retainedNodeIdSet.Add(entry.Key);
+      }
+    }
+    var retainedList = new List<FsusMarkdownProjectionSpan>(retainedCandidates.Count);
+    for (var i = 0; i < retainedCandidates.Count; i += 1)
+    {
+      if (retainedNodeIdSet.Contains(retainedCandidates[i].NodeId))
+      {
+        retainedList.Add(retainedCandidates[i]);
+      }
+    }
+    var retained = retainedList.ToArray();
 
     snapshot = new(
       snapshot.DocumentIdentity,
@@ -130,7 +196,9 @@ internal sealed class FsusMarkdownEditorProjectionState
       source,
       retained,
       snapshot.FeatureRevision);
-    this.retainedNodeIds = retainedNodeIds.ToArray();
+    var retainedIdsArr = new string[retainedNodeIdSet.Count];
+    retainedNodeIdSet.CopyTo(retainedIdsArr);
+    retainedNodeIds = retainedIdsArr;
     RequiresRefresh = true;
     RebuildPresentation();
   }

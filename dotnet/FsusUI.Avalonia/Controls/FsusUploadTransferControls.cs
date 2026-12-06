@@ -195,8 +195,17 @@ public class FsusTransfer : ContentControl
   private readonly List<FsusTransferItem> filteredRightItems = [];
   private readonly List<FsusTransferItem> virtualizedLeftItems = [];
   private readonly List<object?> targetValues = [];
+  private readonly HashSet<object?> targetValueSet = [];
   private readonly List<object?> selectedLeftValues = [];
+  private readonly HashSet<object?> selectedLeftValueSet = [];
   private readonly List<object?> selectedRightValues = [];
+  private readonly HashSet<object?> selectedRightValueSet = [];
+  private readonly ReadOnlyCollection<object?> targetValuesReadOnly;
+  private readonly ReadOnlyCollection<object?> selectedLeftValuesReadOnly;
+  private readonly ReadOnlyCollection<object?> selectedRightValuesReadOnly;
+  private readonly ReadOnlyCollection<FsusTransferItem> filteredLeftItemsReadOnly;
+  private readonly ReadOnlyCollection<FsusTransferItem> filteredRightItemsReadOnly;
+  private readonly ReadOnlyCollection<FsusTransferItem> virtualizedLeftItemsReadOnly;
   private readonly ListBox sourceList = new();
   private readonly ListBox targetList = new();
   private readonly FsusButton moveRight = new();
@@ -209,6 +218,12 @@ public class FsusTransfer : ContentControl
 
   public FsusTransfer()
   {
+    targetValuesReadOnly = targetValues.AsReadOnly();
+    selectedLeftValuesReadOnly = selectedLeftValues.AsReadOnly();
+    selectedRightValuesReadOnly = selectedRightValues.AsReadOnly();
+    filteredLeftItemsReadOnly = filteredLeftItems.AsReadOnly();
+    filteredRightItemsReadOnly = filteredRightItems.AsReadOnly();
+    virtualizedLeftItemsReadOnly = virtualizedLeftItems.AsReadOnly();
     FsusComponentClasses.SetBaseClasses(this, "fsus-transfer");
     Focusable = true;
     InitializeDefaultView();
@@ -234,13 +249,26 @@ public class FsusTransfer : ContentControl
   public int VirtualizedLeftStartIndex { get; private set; }
   public bool IsVirtualized { get; private set; }
   public int EstimatedRetainedItemControls => IsVirtualized ? VirtualizedLeftItems.Count + FilteredRightItems.Count + 8 : SourceCount + TargetValues.Count;
-  public int SourceCount => Items.Count((item) => !TargetValues.Any((value) => ValuesEqual(value, item.Value)));
-  public IReadOnlyList<object?> TargetValues => targetValues.AsReadOnly();
-  public IReadOnlyList<object?> SelectedLeftValues => selectedLeftValues.AsReadOnly();
-  public IReadOnlyList<object?> SelectedRightValues => selectedRightValues.AsReadOnly();
-  public IReadOnlyList<FsusTransferItem> FilteredLeftItems => filteredLeftItems.AsReadOnly();
-  public IReadOnlyList<FsusTransferItem> FilteredRightItems => filteredRightItems.AsReadOnly();
-  public IReadOnlyList<FsusTransferItem> VirtualizedLeftItems => virtualizedLeftItems.AsReadOnly();
+  public int SourceCount => CountSourceItems();
+  public IReadOnlyList<object?> TargetValues => targetValuesReadOnly;
+  public IReadOnlyList<object?> SelectedLeftValues => selectedLeftValuesReadOnly;
+  public IReadOnlyList<object?> SelectedRightValues => selectedRightValuesReadOnly;
+  public IReadOnlyList<FsusTransferItem> FilteredLeftItems => filteredLeftItemsReadOnly;
+  public IReadOnlyList<FsusTransferItem> FilteredRightItems => filteredRightItemsReadOnly;
+  public IReadOnlyList<FsusTransferItem> VirtualizedLeftItems => virtualizedLeftItemsReadOnly;
+
+  private int CountSourceItems()
+  {
+    var count = 0;
+    for (var i = 0; i < Items.Count; i += 1)
+    {
+      if (!targetValueSet.Contains(Items[i].Value))
+      {
+        count += 1;
+      }
+    }
+    return count;
+  }
 
   public void RefreshLists()
   {
@@ -272,7 +300,7 @@ public class FsusTransfer : ContentControl
       return false;
     }
 
-    ToggleValue(selectedLeftValues, value);
+    ToggleValue(selectedLeftValues, selectedLeftValueSet, value);
     SyncState();
     return true;
   }
@@ -290,7 +318,7 @@ public class FsusTransfer : ContentControl
       return false;
     }
 
-    ToggleValue(selectedRightValues, value);
+    ToggleValue(selectedRightValues, selectedRightValueSet, value);
     SyncState();
     return true;
   }
@@ -303,12 +331,13 @@ public class FsusTransfer : ContentControl
     }
 
     var moved = false;
-    foreach (var item in filteredLeftItems)
+    for (var i = 0; i < filteredLeftItems.Count; i += 1)
     {
+      var item = filteredLeftItems[i];
       if (
-        selectedLeftValues.Any((value) => ValuesEqual(value, item.Value)) &&
+        selectedLeftValueSet.Contains(item.Value) &&
         !item.IsDisabled &&
-        !targetValues.Any((value) => ValuesEqual(value, item.Value)))
+        targetValueSet.Add(item.Value))
       {
         targetValues.Add(item.Value);
         moved = true;
@@ -316,6 +345,7 @@ public class FsusTransfer : ContentControl
     }
 
     selectedLeftValues.Clear();
+    selectedLeftValueSet.Clear();
     RebuildFilteredLists();
     SyncState();
     return moved;
@@ -329,10 +359,25 @@ public class FsusTransfer : ContentControl
     }
 
     var before = targetValues.Count;
-    targetValues.RemoveAll((value) =>
-      selectedRightValues.Any((selected) => ValuesEqual(selected, value)) &&
-      filteredRightItems.Any((item) => ValuesEqual(item.Value, value) && !item.IsDisabled));
+    var movableRightValues = new HashSet<object?>();
+    for (var i = 0; i < filteredRightItems.Count; i += 1)
+    {
+      var item = filteredRightItems[i];
+      if (!item.IsDisabled && selectedRightValueSet.Contains(item.Value))
+      {
+        movableRightValues.Add(item.Value);
+      }
+    }
+    if (movableRightValues.Count > 0)
+    {
+      targetValues.RemoveAll(value => movableRightValues.Contains(value));
+      foreach (var removed in movableRightValues)
+      {
+        targetValueSet.Remove(removed);
+      }
+    }
     selectedRightValues.Clear();
+    selectedRightValueSet.Clear();
     RebuildFilteredLists();
     SyncState();
     return targetValues.Count != before;
@@ -413,18 +458,42 @@ public class FsusTransfer : ContentControl
   private void SyncSelectedItemSubscriptions()
   {
     if (!isViewAttached) return;
-    var selectedItems = Items.Where(item =>
-      selectedLeftValues.Any(value => ValuesEqual(value, item.Value)) ||
-      selectedRightValues.Any(value => ValuesEqual(value, item.Value))).ToHashSet();
-    foreach (var item in observedSelections.Except(selectedItems).ToArray())
+    var selectedItems = new HashSet<FsusTransferItem>();
+    for (var i = 0; i < Items.Count; i += 1)
     {
-      item.DisabledChanged -= OnSelectedItemDisabledChanged;
-      observedSelections.Remove(item);
+      var item = Items[i];
+      if (selectedLeftValueSet.Contains(item.Value) || selectedRightValueSet.Contains(item.Value))
+      {
+        selectedItems.Add(item);
+      }
     }
-    foreach (var item in selectedItems.Except(observedSelections))
+    if (observedSelections.Count > 0)
     {
-      item.DisabledChanged += OnSelectedItemDisabledChanged;
-      observedSelections.Add(item);
+      List<FsusTransferItem>? toRemove = null;
+      foreach (var item in observedSelections)
+      {
+        if (!selectedItems.Contains(item))
+        {
+          toRemove ??= [];
+          toRemove.Add(item);
+        }
+      }
+      if (toRemove is not null)
+      {
+        for (var i = 0; i < toRemove.Count; i += 1)
+        {
+          var item = toRemove[i];
+          item.DisabledChanged -= OnSelectedItemDisabledChanged;
+          observedSelections.Remove(item);
+        }
+      }
+    }
+    foreach (var item in selectedItems)
+    {
+      if (observedSelections.Add(item))
+      {
+        item.DisabledChanged += OnSelectedItemDisabledChanged;
+      }
     }
   }
 
@@ -440,15 +509,15 @@ public class FsusTransfer : ContentControl
   {
     filteredLeftItems.Clear();
     filteredRightItems.Clear();
-    foreach (var item in Items)
+    for (var i = 0; i < Items.Count; i += 1)
     {
-      var inTarget = targetValues.Any((value) => ValuesEqual(value, item.Value));
+      var item = Items[i];
       if (!MatchesFilter(item))
       {
         continue;
       }
 
-      if (inTarget)
+      if (targetValueSet.Contains(item.Value))
       {
         filteredRightItems.Add(item);
       }
@@ -510,12 +579,12 @@ public class FsusTransfer : ContentControl
     }
     var row = new CheckBox { Content = item.Label, Tag = item, IsEnabled = !item.IsDisabled };
     row.Classes.Add("fsus-transfer-row");
-    var selected = source ? selectedLeftValues : selectedRightValues;
-    row.IsChecked = selected.Any(value => ValuesEqual(value, item.Value));
+    var selectedSet = source ? selectedLeftValueSet : selectedRightValueSet;
+    row.IsChecked = selectedSet.Contains(item.Value);
     row.PropertyChanged += (_, change) =>
     {
       if (change.Property != ToggleButton.IsCheckedProperty) return;
-      bool isSelected = selected.Any(value => ValuesEqual(value, item.Value));
+      var isSelected = selectedSet.Contains(item.Value);
       if (isSelected != (row.IsChecked == true))
       {
         if (source) ToggleLeftSelection(item.Value);
@@ -551,7 +620,12 @@ public class FsusTransfer : ContentControl
       return;
     }
 
-    virtualizedLeftItems.AddRange(filteredLeftItems.Skip(VirtualizedLeftStartIndex).Take(Math.Max(1, VisibleItemLimit)));
+    var start = VirtualizedLeftStartIndex;
+    var end = Math.Min(filteredLeftItems.Count, start + Math.Max(1, VisibleItemLimit));
+    for (var i = start; i < end; i += 1)
+    {
+      virtualizedLeftItems.Add(filteredLeftItems[i]);
+    }
   }
 
   private bool MatchesFilter(FsusTransferItem item) =>
@@ -596,16 +670,34 @@ public class FsusTransfer : ContentControl
     return -1;
   }
 
-  private static void ToggleValue(List<object?> values, object? value)
+  private static void ToggleValue(List<object?> values, HashSet<object?> valueSet, object? value)
   {
-    var index = values.FindIndex((candidate) => ValuesEqual(candidate, value));
-    if (index >= 0)
+    if (!valueSet.Add(value))
     {
-      values.RemoveAt(index);
+      valueSet.Remove(value);
+      var index = values.FindIndex((candidate) => ValuesEqual(candidate, value));
+      if (index >= 0)
+      {
+        values.RemoveAt(index);
+      }
       return;
     }
 
     values.Add(value);
+  }
+
+  private static bool HasMovableSelection(List<FsusTransferItem> items, HashSet<object?> selectedSet)
+  {
+    if (selectedSet.Count == 0) return false;
+    for (var i = 0; i < items.Count; i += 1)
+    {
+      var item = items[i];
+      if (!item.IsDisabled && selectedSet.Contains(item.Value))
+      {
+        return true;
+      }
+    }
+    return false;
   }
 
   private void SyncState()
@@ -621,14 +713,14 @@ public class FsusTransfer : ContentControl
       this,
       $"{SourceCount.ToString(CultureInfo.InvariantCulture)} source, {TargetValues.Count.ToString(CultureInfo.InvariantCulture)} target");
     filter.IsVisible = IsFilterable;
-    moveRight.IsEnabled = selectedLeftValues.Any(value => filteredLeftItems.Any(item => !item.IsDisabled && ValuesEqual(item.Value, value)));
-    moveLeft.IsEnabled = selectedRightValues.Any(value => filteredRightItems.Any(item => !item.IsDisabled && ValuesEqual(item.Value, value)));
+    moveRight.IsEnabled = HasMovableSelection(filteredLeftItems, selectedLeftValueSet);
+    moveLeft.IsEnabled = HasMovableSelection(filteredRightItems, selectedRightValueSet);
     foreach (var row in sourceList.GetVisualDescendants().OfType<CheckBox>())
     {
       if (row.Tag is FsusTransferItem item)
       {
         row.IsEnabled = !item.IsDisabled;
-        row.IsChecked = selectedLeftValues.Any(value => ValuesEqual(value, item.Value));
+        row.IsChecked = selectedLeftValueSet.Contains(item.Value);
       }
     }
     foreach (var row in targetList.GetVisualDescendants().OfType<CheckBox>())
@@ -636,7 +728,7 @@ public class FsusTransfer : ContentControl
       if (row.Tag is FsusTransferItem item)
       {
         row.IsEnabled = !item.IsDisabled;
-        row.IsChecked = selectedRightValues.Any(value => ValuesEqual(value, item.Value));
+        row.IsChecked = selectedRightValueSet.Contains(item.Value);
       }
     }
   }
