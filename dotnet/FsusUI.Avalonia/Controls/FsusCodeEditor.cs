@@ -60,6 +60,7 @@ public class FsusCodeEditor : TemplatedControl
   private FsusCodeEditorPresentation? presentation;
   private bool synchronizingText;
   private bool synchronizingInput;
+  private double lastInputGutterWidth = double.NaN;
   private FsusCodeEditorScrollPosition? pendingScrollPosition;
   private CompositionState? composition;
 
@@ -457,7 +458,7 @@ public class FsusCodeEditor : TemplatedControl
     {
       return;
     }
-    composition = new(store.Value, store.Selection);
+    composition = new(store.Value, store.Selection, documentMap);
     FsusComponentClasses.Ensure(this, "fsus-composing", true);
   }
 
@@ -495,7 +496,7 @@ public class FsusCodeEditor : TemplatedControl
     {
       synchronizingText = false;
     }
-    documentMap = FsusCodeEditorDocumentMap.Create(preview);
+    documentMap = composition.DocumentMap.ApplyEdit(preview, selStart, selEnd, insert);
     SynchronizeInput(preview, new(
       composition.Selection.Start + insert.Length,
       composition.Selection.Start + insert.Length));
@@ -520,6 +521,7 @@ public class FsusCodeEditor : TemplatedControl
     {
       store.SwitchDocument(CurrentIdentity, baseline.Value, baseline.Selection);
     }
+    documentMap = baseline.DocumentMap;
     var insert = text ?? string.Empty;
     _ = ApplyUserChanges(
       [new(baseline.Selection.Start, baseline.Selection.End, insert)],
@@ -535,6 +537,7 @@ public class FsusCodeEditor : TemplatedControl
     {
       return false;
     }
+    var baselineMap = composition.DocumentMap;
     ClearCompositionState();
     synchronizingText = true;
     try
@@ -545,7 +548,15 @@ public class FsusCodeEditor : TemplatedControl
     {
       synchronizingText = false;
     }
-    DocumentStateChanged();
+    if (ReferenceEquals(baselineMap.Text, store.Value))
+    {
+      documentMap = baselineMap;
+      DocumentStateChanged(reuseExistingMap: true);
+    }
+    else
+    {
+      DocumentStateChanged();
+    }
     return true;
   }
 
@@ -719,6 +730,7 @@ public class FsusCodeEditor : TemplatedControl
       return;
     }
     var gutterWidth = ShowLineNumbers ? CalculateGutterWidth() : 0;
+    lastInputGutterWidth = gutterWidth;
     inputOwner.IsReadOnly = IsReadOnly;
     inputOwner.TextWrapping = WordWrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
     inputOwner.Padding = new Thickness(gutterWidth, 0, 0, 0);
@@ -771,7 +783,8 @@ public class FsusCodeEditor : TemplatedControl
     {
       return;
     }
-    var change = CreateMinimalChange(store.Value, next);
+    var previousText = store.Value;
+    var change = CreateMinimalChange(previousText, next);
     var selection = new FsusMarkdownEditorSelection(
       inputOwner.SelectionStart,
       inputOwner.SelectionEnd);
@@ -785,7 +798,7 @@ public class FsusCodeEditor : TemplatedControl
     var result = store.Dispatch(transaction, new(direction));
     if (result.Accepted)
     {
-      _ = ApplyStoreResult(FsusCodeEditorChangeOrigin.User);
+      _ = ApplyStoreResult(FsusCodeEditorChangeOrigin.User, change, previousText);
     }
   }
 
@@ -829,16 +842,21 @@ public class FsusCodeEditor : TemplatedControl
     FsusMarkdownEditorSelection selection,
     string origin)
   {
+    var previousText = store.Value;
     var result = store.Dispatch(new(
       changes,
       History: "separate",
       Origin: origin,
       Selection: selection,
       DocumentIdentity: store.Identity));
-    return result.Accepted && ApplyStoreResult(FsusCodeEditorChangeOrigin.User);
+    var singleChange = changes.Count == 1 ? changes[0] : null;
+    return result.Accepted && ApplyStoreResult(FsusCodeEditorChangeOrigin.User, singleChange, previousText);
   }
 
-  private bool ApplyStoreResult(FsusCodeEditorChangeOrigin origin)
+  private bool ApplyStoreResult(
+    FsusCodeEditorChangeOrigin origin,
+    FsusMarkdownEditorChange? singleChange = null,
+    string? previousText = null)
   {
     synchronizingText = true;
     try
@@ -849,21 +867,39 @@ public class FsusCodeEditor : TemplatedControl
     {
       synchronizingText = false;
     }
-    DocumentStateChanged();
+    DocumentStateChanged(singleChange, previousText);
     RaiseDocumentChanged(origin);
     return true;
   }
 
-  private void DocumentStateChanged()
+  private void DocumentStateChanged(
+    FsusMarkdownEditorChange? singleChange = null,
+    string? previousText = null,
+    bool reuseExistingMap = false)
   {
-    documentMap = FsusCodeEditorDocumentMap.Create(store.Value);
+    if (!reuseExistingMap)
+    {
+      documentMap = singleChange is not null &&
+        previousText is not null &&
+        ReferenceEquals(documentMap.Text, previousText)
+        ? documentMap.ApplyEdit(store.Value, singleChange.From, singleChange.To, singleChange.Insert)
+        : FsusCodeEditorDocumentMap.Create(store.Value);
+    }
     if (!string.IsNullOrEmpty(findQuery))
     {
       matches = BuildMatches(store.Value, findQuery, findMatchCase);
       CurrentMatchIndex = -1;
     }
     SynchronizeInput(store.Value, store.Selection);
-    UpdateNativeConfiguration();
+    if (inputOwner is not null)
+    {
+      var gutterWidth = ShowLineNumbers ? CalculateGutterWidth() : 0;
+      if (gutterWidth != lastInputGutterWidth)
+      {
+        lastInputGutterWidth = gutterWidth;
+        inputOwner.Padding = new Thickness(gutterWidth, 0, 0, 0);
+      }
+    }
     UpdatePresentation();
     SyncAutomation();
     RaiseSelectionChanged();
@@ -878,10 +914,28 @@ public class FsusCodeEditor : TemplatedControl
     synchronizingInput = true;
     try
     {
-      inputOwner.Text = value;
-      inputOwner.CaretIndex = selection.End;
-      inputOwner.SelectionStart = selection.Start;
-      inputOwner.SelectionEnd = selection.End;
+      if (!string.Equals(inputOwner.Text, value, StringComparison.Ordinal))
+      {
+        inputOwner.Text = value;
+        inputOwner.CaretIndex = selection.End;
+        inputOwner.SelectionStart = selection.Start;
+        inputOwner.SelectionEnd = selection.End;
+      }
+      else
+      {
+        if (inputOwner.CaretIndex != selection.End)
+        {
+          inputOwner.CaretIndex = selection.End;
+        }
+        if (inputOwner.SelectionStart != selection.Start)
+        {
+          inputOwner.SelectionStart = selection.Start;
+        }
+        if (inputOwner.SelectionEnd != selection.End)
+        {
+          inputOwner.SelectionEnd = selection.End;
+        }
+      }
     }
     finally
     {
@@ -1137,10 +1191,12 @@ public class FsusCodeEditor : TemplatedControl
 
   private sealed class CompositionState(
     string value,
-    FsusMarkdownEditorSelection selection)
+    FsusMarkdownEditorSelection selection,
+    FsusCodeEditorDocumentMap documentMap)
   {
     public string Value { get; } = value;
     public FsusMarkdownEditorSelection Selection { get; } = selection;
+    public FsusCodeEditorDocumentMap DocumentMap { get; } = documentMap;
   }
 
   private sealed class RelayCommand(

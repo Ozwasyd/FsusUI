@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue'
 import { useFsusLocale } from '@fsusui/core'
-import FsusButton from '../button/FsusButton.vue'
+import { FsusIconArrowLeft, FsusIconArrowRight } from '@fsusui/icons'
+import FsusButton from '../button/button-base.vue'
 import { FsusCheckbox } from '../checkbox'
 
 defineOptions({ name: 'FsusTransfer' })
@@ -138,6 +139,7 @@ const moveLeft = () => {
         <FsusCheckbox
           v-for="item in sourceItems"
           :key="String(item.key)"
+          v-memo="[item.key, leftCheckedSet.has(item.key), item.disabled, item.label]"
           :model-value="leftCheckedSet.has(item.key)"
           :disabled="item.disabled"
           :label="item.label"
@@ -149,14 +151,14 @@ const moveLeft = () => {
     <div class="fsus-transfer__actions">
       <FsusButton
         size="sm"
-        icon="arrow-right"
+        :icon="FsusIconArrowRight"
         :disabled="leftCheckedSet.size === 0"
         ariaLabel="Move to target"
         @click="moveRight"
       />
       <FsusButton
         size="sm"
-        icon="arrow-left"
+        :icon="FsusIconArrowLeft"
         :disabled="rightCheckedSet.size === 0"
         ariaLabel="Move to source"
         @click="moveLeft"
@@ -181,6 +183,7 @@ const moveLeft = () => {
         <FsusCheckbox
           v-for="item in targetItems"
           :key="String(item.key)"
+          v-memo="[item.key, rightCheckedSet.has(item.key), item.disabled, item.label]"
           :model-value="rightCheckedSet.has(item.key)"
           :disabled="item.disabled"
           :label="item.label"

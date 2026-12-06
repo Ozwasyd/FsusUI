@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { useFsusLocale, type FsusPlacement, type FsusVariant } from '@fsusui/core'
 import { FsusIconWarningFilled } from '@fsusui/icons'
 import FsusPopover from '../popover/FsusPopover.vue'
-import FsusButton from '../button/FsusButton.vue'
+import FsusButton from '../button/button-base.vue'
 
 defineOptions({ name: 'FsusPopconfirm' })
 

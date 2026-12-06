@@ -53,7 +53,6 @@ const isEmptyValue = (value: unknown): boolean => {
   return false
 }
 
-const HAS_URL_CAN_PARSE = typeof URL !== 'undefined' && typeof URL.canParse === 'function'
 const VALID_RESULT: FsusFieldValidationResult = { valid: true, message: '' }
 
 const checkType = (value: unknown, type: NonNullable<FsusValidationRule['type']>): boolean => {
@@ -72,7 +71,7 @@ const checkType = (value: unknown, type: NonNullable<FsusValidationRule['type']>
       return isString(value) && EMAIL_RE.test(value)
     case 'url':
       if (!isString(value)) return false
-      if (HAS_URL_CAN_PARSE) return URL.canParse(value)
+      if (typeof URL !== 'undefined' && typeof URL.canParse === 'function') return URL.canParse(value)
       try {
         new URL(value)
         return true

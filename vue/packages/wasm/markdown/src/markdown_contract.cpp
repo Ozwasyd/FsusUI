@@ -6,6 +6,7 @@
 #include <array>
 #include <charconv>
 #include <cstring>
+#include <deque>
 #include <iterator>
 #include <memory>
 #include <unordered_map>
@@ -1901,6 +1902,36 @@ std::string render_table_block(
   return html;
 }
 
+std::pair<std::string_view, std::size_t> strip_blockquote_prefix_view(
+  std::string_view line,
+  std::size_t column,
+  std::deque<std::string>& tab_arena
+) {
+  const std::string_view trimmed = trim_left(line);
+  if (trimmed.empty() || trimmed.front() != '>') {
+    return {{}, 0};
+  }
+
+  const std::size_t marker = line.size() - trimmed.size();
+  for (std::size_t cursor = 0; cursor <= marker; ++cursor) {
+    column += line[cursor] == '\t' ? 4 - column % 4 : 1;
+  }
+  std::size_t index = marker + 1;
+  if (index < line.size() && line[index] == '\t') {
+    const std::size_t remainder = 4 - column % 4 - 1;
+    std::string& expanded = tab_arena.emplace_back();
+    expanded.reserve(remainder + (line.size() - (index + 1)));
+    expanded.append(remainder, ' ');
+    expanded.append(line.data() + index + 1, line.size() - (index + 1));
+    return {std::string_view(expanded), column + 1};
+  }
+  if (index < line.size() && line[index] == ' ') {
+    ++index;
+    ++column;
+  }
+  return {line.substr(index), column};
+}
+
 std::string render_blockquote(
   const std::vector<std::string_view>& lines,
   std::size_t& index,
@@ -1908,9 +1939,9 @@ std::string render_blockquote(
   document_tables& tables,
   const std::vector<std::size_t>& line_columns
 ) {
-  std::string inner;
-  std::vector<std::size_t> inner_columns;
-  bool first_line = true;
+  std::vector<std::string_view> cur_lines;
+  std::vector<std::size_t> cur_columns;
+  std::deque<std::string> tab_arena;
 
   while (index < lines.size()) {
     const std::string_view raw_line = lines[index];
@@ -1918,22 +1949,65 @@ std::string render_blockquote(
     if (trimmed.empty() || trimmed.front() != '>') {
       break;
     }
-
-    const auto content = strip_blockquote_prefix(raw_line, line_columns[index]);
-    if (!first_line) {
-      inner.push_back('\n');
-    }
-    inner.append(content.source);
-    inner_columns.push_back(content.column);
-    first_line = false;
+    const auto [stripped, col] = strip_blockquote_prefix_view(raw_line, line_columns[index], tab_arena);
+    cur_lines.push_back(stripped);
+    cur_columns.push_back(col);
     ++index;
   }
 
-  if (inner.empty()) {
+  if (cur_lines.empty() || (cur_lines.size() == 1 && cur_lines[0].empty())) {
     return {};
   }
 
-  return "<blockquote>" + render_document_v2(inner, request, tables, false, &inner_columns) + "</blockquote>";
+  // Iteratively peel uniform nested '>' layers in O(N) time and O(1) WASM stack.
+  std::size_t depth = 1;
+  while (true) {
+    bool all_quoted = true;
+    for (std::size_t k = 0; k < cur_lines.size(); ++k) {
+      const std::string_view trimmed = trim_left(cur_lines[k]);
+      if (trimmed.empty() || trimmed.front() != '>') {
+        all_quoted = false;
+        break;
+      }
+    }
+    if (!all_quoted) {
+      break;
+    }
+    for (std::size_t k = 0; k < cur_lines.size(); ++k) {
+      const auto [stripped, col] = strip_blockquote_prefix_view(cur_lines[k], cur_columns[k], tab_arena);
+      cur_lines[k] = stripped;
+      cur_columns[k] = col;
+    }
+    if (cur_lines.size() == 1 && cur_lines[0].empty()) {
+      // Mirrors recursive behavior where the innermost empty '>' returns {}
+      // while the `depth` outer blockquotes still emit empty <blockquote></blockquote>.
+      std::string out;
+      out.reserve(depth * 25);
+      for (std::size_t d = 0; d < depth; ++d) out.append("<blockquote>");
+      for (std::size_t d = 0; d < depth; ++d) out.append("</blockquote>");
+      return out;
+    }
+    ++depth;
+  }
+
+  std::size_t inner_size = cur_lines.size() > 1 ? cur_lines.size() - 1 : 0;
+  for (std::size_t k = 0; k < cur_lines.size(); ++k) {
+    inner_size += cur_lines[k].size();
+  }
+  std::string inner;
+  inner.reserve(inner_size);
+  for (std::size_t k = 0; k < cur_lines.size(); ++k) {
+    if (k > 0) inner.push_back('\n');
+    inner.append(cur_lines[k].data(), cur_lines[k].size());
+  }
+
+  const std::string body = render_document_v2(inner, request, tables, false, &cur_columns);
+  std::string out;
+  out.reserve(depth * 25 + body.size());
+  for (std::size_t d = 0; d < depth; ++d) out.append("<blockquote>");
+  out.append(body);
+  for (std::size_t d = 0; d < depth; ++d) out.append("</blockquote>");
+  return out;
 }
 
 std::string render_paragraph_group_known(
@@ -1941,8 +2015,21 @@ std::string render_paragraph_group_known(
   std::size_t open_index,
   std::size_t close_index,
   const render_request& request,
-  document_tables& tables
+  document_tables& tables,
+  const std::unordered_map<std::size_t, std::size_t>& pg_match
 ) {
+  std::size_t depth = 1;
+  while (open_index + 1 < close_index) {
+    const auto it = pg_match.find(open_index + 1);
+    if (it != pg_match.end() && it->second == close_index - 1) {
+      ++open_index;
+      --close_index;
+      ++depth;
+    } else {
+      break;
+    }
+  }
+
   std::size_t inner_size = 0;
   for (std::size_t k = open_index + 1; k < close_index; ++k) {
     inner_size += lines[k].size() + 1;
@@ -1956,9 +2043,15 @@ std::string render_paragraph_group_known(
     inner.append(lines[k].data(), lines[k].size());
   }
 
-  return "<section class=\"markdown-renderer__paragraph\" data-fsus-paragraph>"
-    + render_document_v2(inner, request, tables, false)
-    + "</section>";
+  const std::string body = render_document_v2(inner, request, tables, false);
+  constexpr std::string_view kOpen = "<section class=\"markdown-renderer__paragraph\" data-fsus-paragraph>";
+  constexpr std::string_view kClose = "</section>";
+  std::string out;
+  out.reserve(depth * (kOpen.size() + kClose.size()) + body.size());
+  for (std::size_t d = 0; d < depth; ++d) out.append(kOpen);
+  out.append(body);
+  for (std::size_t d = 0; d < depth; ++d) out.append(kClose);
+  return out;
 }
 
 bool is_valid_block_anchor_id(std::string_view id) {
@@ -2569,7 +2662,7 @@ std::string render_document_v2(
         }
       }
       if (const auto it = pg_match.find(index); it != pg_match.end()) {
-        html.append(render_paragraph_group_known(lines, index, it->second, request, tables));
+        html.append(render_paragraph_group_known(lines, index, it->second, request, tables, pg_match));
         index = it->second;
         continue;
       }

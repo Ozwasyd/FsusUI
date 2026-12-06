@@ -78,7 +78,7 @@ const TABLE_ALIGNMENTS: readonly MarkdownParserTableAlignment[] = [
   'right',
 ]
 
-const BASE64_LUT = (() => {
+const BASE64_LUT = /*#__PURE__*/ (() => {
   const lut = new Int8Array(128).fill(-1)
   const alphabet =
     'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'

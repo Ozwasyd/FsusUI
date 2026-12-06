@@ -39,7 +39,7 @@ public sealed record FsusNativeMenuOptions
 
 public sealed class FsusNativeMenuBuilder : IDisposable
 {
-  private readonly List<Action> cleanupActions = [];
+  private readonly List<MenuCommandBinding> commandBindings = [];
   private readonly IFsusMacOSNativeMenuAdapter macOSAdapter;
 
   public FsusNativeMenuBuilder()
@@ -53,7 +53,7 @@ public sealed class FsusNativeMenuBuilder : IDisposable
       throw new ArgumentNullException(nameof(macOSAdapter));
   }
 
-  public int ActiveSubscriptionCount => cleanupActions.Count;
+  public int ActiveSubscriptionCount => commandBindings.Count;
 
   public NativeMenu Build(
     IEnumerable<FsusNativeMenuItemModel> rootModels,
@@ -131,11 +131,11 @@ public sealed class FsusNativeMenuBuilder : IDisposable
 
   public void Dispose()
   {
-    foreach (var cleanup in cleanupActions)
+    for (var i = 0; i < commandBindings.Count; i += 1)
     {
-      cleanup();
+      commandBindings[i].Detach();
     }
-    cleanupActions.Clear();
+    commandBindings.Clear();
   }
 
   private NativeMenuItemBase? BuildItem(
@@ -178,60 +178,58 @@ public sealed class FsusNativeMenuBuilder : IDisposable
       return submenuItem;
     }
 
+    var cmd = model.Command;
     var item = new NativeMenuItem
     {
-      Header = model.Header ?? model.Command?.Label,
-      ToolTip = model.AccessibleDescription ?? model.Command?.Description,
-      IsEnabled = model.Command?.IsEnabled ?? true,
-      IsChecked = model.Command?.IsChecked ?? false,
-      ToggleType = (MenuItemToggleType)(int)(model.Command?.ToggleType ?? FsusMenuItemToggleType.None),
-      Gesture = model.Command?.Gesture?.ToNativeMenuKeyGesture(platform),
+      Header = model.Header ?? cmd?.Label,
     };
-
-    if (model.Command is not null)
+    var tooltip = model.AccessibleDescription ?? cmd?.Description;
+    if (tooltip is not null)
     {
-      var cmd = model.Command;
+      item.ToolTip = tooltip;
+    }
+    if (cmd is not null)
+    {
+      if (!cmd.IsEnabled)
+      {
+        item.IsEnabled = false;
+      }
+      if (cmd.IsChecked)
+      {
+        item.IsChecked = true;
+      }
+      if (cmd.ToggleType != FsusMenuItemToggleType.None)
+      {
+        item.ToggleType = (MenuItemToggleType)(int)cmd.ToggleType;
+      }
+      var gesture = cmd.Gesture?.ToNativeMenuKeyGesture(platform);
+      if (gesture is not null)
+      {
+        item.Gesture = gesture;
+      }
+    }
+
+    if (cmd is not null)
+    {
       var role = cmd.Role != FsusPlatformRole.None
         ? cmd.Role
         : model.Role;
-      var itemCommand = new ActionCommand(
-        () => cmd.IsEnabled &&
-          (cmd.Command?.CanExecute(cmd.CommandParameter) ?? true),
-        _ => ExecuteRoleOrCommand(role, platform, cmd));
-      item.Command = itemCommand;
+      var binding = new MenuCommandBinding(this, item, cmd, role, platform, model.AccessibleName);
+      item.Command = binding;
       FsusNativeMenuMetadata.Set(
         item,
         role,
         cmd.Id,
         model.AccessibleName ?? cmd.Label);
-
-      EventHandler onStateChanged = (_, _) =>
-      {
-        itemCommand.RaiseCanExecuteChanged();
-        item.Header = cmd.Label;
-        item.IsEnabled = cmd.IsEnabled;
-        item.IsChecked = cmd.IsChecked;
-        item.ToggleType = (MenuItemToggleType)(int)cmd.ToggleType;
-        item.Gesture = cmd.Gesture?.ToNativeMenuKeyGesture(platform);
-        item.ToolTip = cmd.Description;
-        FsusNativeMenuMetadata.Set(
-          item,
-          role,
-          cmd.Id,
-          model.AccessibleName ?? cmd.Label);
-      };
-
-      cmd.StateChanged += onStateChanged;
-      cleanupActions.Add(() => cmd.StateChanged -= onStateChanged);
+      binding.Attach();
+      commandBindings.Add(binding);
     }
     else
     {
       if (platform == FsusShortcutPlatform.macOS &&
           IsMacOSNativeResponderRole(model.Role))
       {
-        item.Command = new ActionCommand(
-          () => true,
-          _ => macOSAdapter.TryExecuteRole(model.Role));
+        item.Command = new RoleResponderCommand(macOSAdapter, model.Role);
       }
       FsusNativeMenuMetadata.Set(
         item,
@@ -258,33 +256,36 @@ public sealed class FsusNativeMenuBuilder : IDisposable
 
   private void BindMacOSServicesMenu(NativeMenu menu)
   {
-    foreach (var item in EnumerateNativeItems(menu))
+    var servicesMenu = FindServicesSubmenu(menu);
+    if (servicesMenu is not null)
     {
-      if (FsusNativeMenuMetadata.GetRole(item) == FsusPlatformRole.Services &&
-          item.Menu is not null)
-      {
-        macOSAdapter.BindServicesMenu(item.Menu);
-        return;
-      }
+      macOSAdapter.BindServicesMenu(servicesMenu);
     }
   }
 
-  private static IEnumerable<NativeMenuItem> EnumerateNativeItems(
-    NativeMenu menu)
+  private static NativeMenu? FindServicesSubmenu(NativeMenu menu)
   {
-    foreach (var item in menu.Items.OfType<NativeMenuItem>())
+    for (var i = 0; i < menu.Items.Count; i += 1)
     {
-      yield return item;
-      if (item.Menu is null)
+      if (menu.Items[i] is not NativeMenuItem item)
       {
         continue;
       }
-
-      foreach (var child in EnumerateNativeItems(item.Menu))
+      if (FsusNativeMenuMetadata.GetRole(item) == FsusPlatformRole.Services &&
+          item.Menu is not null)
       {
-        yield return child;
+        return item.Menu;
+      }
+      if (item.Menu is not null)
+      {
+        var nested = FindServicesSubmenu(item.Menu);
+        if (nested is not null)
+        {
+          return nested;
+        }
       }
     }
+    return null;
   }
 
   private static bool IsMacOSNativeResponderRole(FsusPlatformRole role) =>
@@ -376,14 +377,14 @@ public sealed class FsusNativeMenuBuilder : IDisposable
     };
   }
 
-  private static IEnumerable<FsusNativeMenuItemModel> AdaptForPlatform(
+  private static List<FsusNativeMenuItemModel> AdaptForPlatform(
     IEnumerable<FsusNativeMenuItemModel> roots,
     FsusNativeMenuOptions options,
     FsusShortcutPlatform platform)
   {
     if (options.Profile == FsusNativeMenuProfile.PreserveRoots)
     {
-      return roots.Select(CloneModel);
+      return CloneRoots(roots);
     }
 
     if (platform == FsusShortcutPlatform.macOS)
@@ -394,12 +395,32 @@ public sealed class FsusNativeMenuBuilder : IDisposable
     return AdaptForWindowsLinux(roots, options.SynthesizedRoots);
   }
 
-  private static IEnumerable<FsusNativeMenuItemModel> AdaptForMac(
+  private static List<FsusNativeMenuItemModel> CloneRoots(IEnumerable<FsusNativeMenuItemModel> roots)
+  {
+    var list = roots is ICollection<FsusNativeMenuItemModel> coll
+      ? new List<FsusNativeMenuItemModel>(coll.Count)
+      : new List<FsusNativeMenuItemModel>();
+    foreach (var root in roots)
+    {
+      list.Add(CloneModel(root));
+    }
+    return list;
+  }
+
+  private static List<FsusNativeMenuItemModel> AdaptForMac(
     IEnumerable<FsusNativeMenuItemModel> roots,
     FsusNativeMenuSynthesizedRoots synthesized)
   {
-    var list = roots.Select(CloneModel).ToList();
-    var appMenu = list.FirstOrDefault(IsApplicationMenu);
+    var list = CloneRoots(roots);
+    FsusNativeMenuItemModel? appMenu = null;
+    for (var i = 0; i < list.Count; i += 1)
+    {
+      if (IsApplicationMenu(list[i]))
+      {
+        appMenu = list[i];
+        break;
+      }
+    }
     if (appMenu is not null)
     {
       appMenu.Header ??= "Application";
@@ -419,54 +440,59 @@ public sealed class FsusNativeMenuBuilder : IDisposable
 
     if (appMenu is not null)
     {
-      var existingItems = appMenu.Items.ToList();
-      var standaloneRoleItems = list
-        .Where(item =>
-          !ReferenceEquals(item, appMenu) &&
-          IsMacApplicationRole(item.Role))
-        .ToArray();
-      foreach (var item in standaloneRoleItems)
+      var existingItems = new List<FsusNativeMenuItemModel>(appMenu.Items.Count + 4);
+      for (var i = 0; i < appMenu.Items.Count; i += 1)
       {
-        existingItems.Add(item);
-        list.Remove(item);
+        existingItems.Add(appMenu.Items[i]);
       }
-      var customItems = existingItems
-        .Where(item =>
-          !item.IsSeparator &&
-          item.Role is FsusPlatformRole.None or FsusPlatformRole.Application)
-        .ToArray();
+      for (var i = 0; i < list.Count;)
+      {
+        var item = list[i];
+        if (!ReferenceEquals(item, appMenu) && IsMacApplicationRole(item.Role))
+        {
+          existingItems.Add(item);
+          list.RemoveAt(i);
+        }
+        else
+        {
+          i += 1;
+        }
+      }
+      var customItems = new List<FsusNativeMenuItemModel>();
+      for (var i = 0; i < existingItems.Count; i += 1)
+      {
+        var item = existingItems[i];
+        if (!item.IsSeparator && item.Role is FsusPlatformRole.None or FsusPlatformRole.Application)
+        {
+          customItems.Add(item);
+        }
+      }
       appMenu.Items.Clear();
 
       AppendSeparated(
         appMenu.Items,
-        [
-          ResolveRoleItem(
-            existingItems,
-            FsusPlatformRole.About,
-            "app.about",
-            "About Application"),
-        ]);
+        ResolveRoleItem(
+          existingItems,
+          FsusPlatformRole.About,
+          "app.about",
+          "About Application"));
       AppendSeparated(
         appMenu.Items,
-        [
-          ResolveRoleItem(
-            existingItems,
-            FsusPlatformRole.Preferences,
-            "app.preferences",
-            "Preferences...",
-            new FsusShortcutGesture(Key.OemComma, KeyModifiers.Control)),
-        ]);
+        ResolveRoleItem(
+          existingItems,
+          FsusPlatformRole.Preferences,
+          "app.preferences",
+          "Preferences...",
+          new FsusShortcutGesture(Key.OemComma, KeyModifiers.Control)));
       AppendSeparated(appMenu.Items, customItems);
       AppendSeparated(
         appMenu.Items,
-        [
-          ResolveRoleItem(
-            existingItems,
-            FsusPlatformRole.Services,
-            "app.services",
-            "Services",
-            createCommand: false),
-        ]);
+        ResolveRoleItem(
+          existingItems,
+          FsusPlatformRole.Services,
+          "app.services",
+          "Services",
+          createCommand: false));
       AppendSeparated(
         appMenu.Items,
         [
@@ -493,38 +519,56 @@ public sealed class FsusNativeMenuBuilder : IDisposable
         ]);
       AppendSeparated(
         appMenu.Items,
-        [
-          ResolveRoleItem(
-            existingItems,
-            FsusPlatformRole.Quit,
-            "app.quit",
-            "Quit Application",
-            new FsusShortcutGesture(Key.Q, KeyModifiers.Control)),
-        ]);
+        ResolveRoleItem(
+          existingItems,
+          FsusPlatformRole.Quit,
+          "app.quit",
+          "Quit Application",
+          new FsusShortcutGesture(Key.Q, KeyModifiers.Control)));
     }
 
     NormalizeMacWindowMenu(list, synthesized);
     return SortTopLevelMenus(list, includeApplication: true);
   }
 
-  private static IEnumerable<FsusNativeMenuItemModel> AdaptForWindowsLinux(
+  private static List<FsusNativeMenuItemModel> AdaptForWindowsLinux(
     IEnumerable<FsusNativeMenuItemModel> roots,
     FsusNativeMenuSynthesizedRoots synthesized)
   {
-    var fileMenuAvailable = roots.Any(IsFileMenu) ||
-      synthesized.HasFlag(FsusNativeMenuSynthesizedRoots.File);
-    var helpMenuAvailable = roots.Any(IsHelpMenu) ||
-      synthesized.HasFlag(FsusNativeMenuSynthesizedRoots.Help);
+    var fileMenuAvailable = synthesized.HasFlag(FsusNativeMenuSynthesizedRoots.File);
+    var helpMenuAvailable = synthesized.HasFlag(FsusNativeMenuSynthesizedRoots.Help);
+    if (!fileMenuAvailable || !helpMenuAvailable)
+    {
+      foreach (var root in roots)
+      {
+        if (!fileMenuAvailable && IsFileMenu(root))
+        {
+          fileMenuAvailable = true;
+        }
+        if (!helpMenuAvailable && IsHelpMenu(root))
+        {
+          helpMenuAvailable = true;
+        }
+        if (fileMenuAvailable && helpMenuAvailable)
+        {
+          break;
+        }
+      }
+    }
 
     if (!fileMenuAvailable || !helpMenuAvailable)
     {
       return AdaptConstrainedForWindowsLinux(roots);
     }
 
-    var result = new List<FsusNativeMenuItemModel>();
+    var result = roots is ICollection<FsusNativeMenuItemModel> rootColl
+      ? new List<FsusNativeMenuItemModel>(rootColl.Count + 2)
+      : new List<FsusNativeMenuItemModel>();
     FsusNativeMenuItemModel? aboutItem = null;
     FsusNativeMenuItemModel? preferencesItem = null;
     FsusNativeMenuItemModel? quitItem = null;
+    FsusNativeMenuItemModel? fileMenu = null;
+    FsusNativeMenuItemModel? helpMenu = null;
 
     foreach (var root in roots)
     {
@@ -534,14 +578,21 @@ public sealed class FsusNativeMenuBuilder : IDisposable
         continue;
       }
 
-      var filtered = FilterMenu(root, ref aboutItem, ref preferencesItem, ref quitItem);
+      var filtered = FilterMenu(root, ref aboutItem, ref preferencesItem, ref quitItem, isRoot: true);
       if (filtered is not null)
       {
         result.Add(filtered);
+        if (fileMenu is null && IsFileMenu(filtered))
+        {
+          fileMenu = filtered;
+        }
+        if (helpMenu is null && IsHelpMenu(filtered))
+        {
+          helpMenu = filtered;
+        }
       }
     }
 
-    var fileMenu = result.FirstOrDefault(IsFileMenu);
     if (fileMenu is null)
     {
       fileMenu = new FsusNativeMenuItemModel
@@ -561,7 +612,7 @@ public sealed class FsusNativeMenuBuilder : IDisposable
     if (preferencesItem is not null)
     {
       preferencesItem.Header = "Preferences";
-      AppendSeparated(fileMenu.Items, [preferencesItem]);
+      AppendSeparated(fileMenu.Items, preferencesItem);
     }
 
     var exitItem = quitItem ?? FsusNativeMenuItemModel.Action(
@@ -570,9 +621,8 @@ public sealed class FsusNativeMenuBuilder : IDisposable
         Gesture = new FsusShortcutGesture(Key.F4, KeyModifiers.Alt),
       });
     exitItem.Header = "Exit";
-    AppendSeparated(fileMenu.Items, [exitItem]);
+    AppendSeparated(fileMenu.Items, exitItem);
 
-    var helpMenu = result.FirstOrDefault(IsHelpMenu);
     if (helpMenu is null)
     {
       helpMenu = new FsusNativeMenuItemModel { Header = "Help", Role = FsusPlatformRole.Help };
@@ -581,19 +631,19 @@ public sealed class FsusNativeMenuBuilder : IDisposable
     helpMenu.Role = FsusPlatformRole.Help;
     helpMenu.AccessibleName ??= "Help menu";
 
-    AppendSeparated(helpMenu.Items, [aboutItem ?? new FsusNativeMenuItemModel
+    AppendSeparated(helpMenu.Items, aboutItem ?? new FsusNativeMenuItemModel
     {
       Header = "About",
       AccessibleName = "About",
       Role = FsusPlatformRole.About,
-    }]);
+    });
 
     NormalizeSeparators(fileMenu.Items);
     NormalizeSeparators(helpMenu.Items);
     return SortTopLevelMenus(result, includeApplication: false);
   }
 
-  private static IEnumerable<FsusNativeMenuItemModel>
+  private static List<FsusNativeMenuItemModel>
     AdaptConstrainedForWindowsLinux(IEnumerable<FsusNativeMenuItemModel> roots)
   {
     var result = new List<FsusNativeMenuItemModel>();
@@ -608,7 +658,8 @@ public sealed class FsusNativeMenuBuilder : IDisposable
         ref unusedPreferences,
         ref unusedQuit,
         relocateAbout: false,
-        relocatePreferencesQuit: false);
+        relocatePreferencesQuit: false,
+        isRoot: true);
       if (filtered is not null)
       {
         result.Add(filtered);
@@ -652,7 +703,8 @@ public sealed class FsusNativeMenuBuilder : IDisposable
     ref FsusNativeMenuItemModel? preferences,
     ref FsusNativeMenuItemModel? quit,
     bool relocateAbout = true,
-    bool relocatePreferencesQuit = true)
+    bool relocatePreferencesQuit = true,
+    bool isRoot = false)
   {
     if (source.Role is FsusPlatformRole.Services or
                        FsusPlatformRole.Hide or
@@ -684,16 +736,23 @@ public sealed class FsusNativeMenuBuilder : IDisposable
       return null;
     }
 
+    if (!isRoot && source.Items.Count == 0)
+    {
+      return source;
+    }
+
     var copy = CopyWithoutChildren(source);
-    foreach (var item in source.Items)
+    var sourceItems = source.Items;
+    for (var i = 0; i < sourceItems.Count; i += 1)
     {
       var filtered = FilterMenu(
-        item,
+        sourceItems[i],
         ref about,
         ref preferences,
         ref quit,
         relocateAbout,
-        relocatePreferencesQuit);
+        relocatePreferencesQuit,
+        isRoot: false);
       if (filtered is not null)
       {
         copy.Items.Add(filtered);
@@ -704,10 +763,18 @@ public sealed class FsusNativeMenuBuilder : IDisposable
   }
 
   private static void NormalizeMacWindowMenu(
-    IList<FsusNativeMenuItemModel> menus,
+    List<FsusNativeMenuItemModel> menus,
     FsusNativeMenuSynthesizedRoots synthesized)
   {
-    var windowMenu = menus.FirstOrDefault(IsWindowMenu);
+    FsusNativeMenuItemModel? windowMenu = null;
+    for (var i = 0; i < menus.Count; i += 1)
+    {
+      if (IsWindowMenu(menus[i]))
+      {
+        windowMenu = menus[i];
+        break;
+      }
+    }
     if (windowMenu is null)
     {
       if (!synthesized.HasFlag(FsusNativeMenuSynthesizedRoots.Window))
@@ -730,19 +797,27 @@ public sealed class FsusNativeMenuBuilder : IDisposable
       windowMenu.Role = FsusPlatformRole.Window;
     }
 
-    var existingItems = windowMenu.Items.ToList();
-    var customItems = existingItems
-      .Where(item =>
-        !item.IsSeparator &&
-        !IsMacWindowRole(item.Role))
-      .ToArray();
-    var close = existingItems.FirstOrDefault(
-      item => item.Role == FsusPlatformRole.WindowClose);
+    var existingItems = new List<FsusNativeMenuItemModel>(windowMenu.Items.Count);
+    var customItems = new List<FsusNativeMenuItemModel>();
+    FsusNativeMenuItemModel? close = null;
+    for (var i = 0; i < windowMenu.Items.Count; i += 1)
+    {
+      var item = windowMenu.Items[i];
+      existingItems.Add(item);
+      if (!item.IsSeparator && !IsMacWindowRole(item.Role))
+      {
+        customItems.Add(item);
+      }
+      if (close is null && item.Role == FsusPlatformRole.WindowClose)
+      {
+        close = item;
+      }
+    }
     windowMenu.Items.Clear();
 
     if (close is not null)
     {
-      AppendSeparated(windowMenu.Items, [close]);
+      AppendSeparated(windowMenu.Items, close);
     }
     AppendSeparated(
       windowMenu.Items,
@@ -763,14 +838,12 @@ public sealed class FsusNativeMenuBuilder : IDisposable
     AppendSeparated(windowMenu.Items, customItems);
     AppendSeparated(
       windowMenu.Items,
-      [
-        ResolveRoleItem(
-          existingItems,
-          FsusPlatformRole.WindowBringAllToFront,
-          "window.bringAllToFront",
-          "Bring All to Front",
-          createCommand: false),
-      ]);
+      ResolveRoleItem(
+        existingItems,
+        FsusPlatformRole.WindowBringAllToFront,
+        "window.bringAllToFront",
+        "Bring All to Front",
+        createCommand: false));
   }
 
   private static FsusNativeMenuItemModel ResolveRoleItem(
@@ -781,7 +854,15 @@ public sealed class FsusNativeMenuBuilder : IDisposable
     FsusShortcutGesture? gesture = null,
     bool createCommand = true)
   {
-    var existing = items.FirstOrDefault(item => item.Role == role);
+    FsusNativeMenuItemModel? existing = null;
+    for (var i = 0; i < items.Count; i += 1)
+    {
+      if (items[i].Role == role)
+      {
+        existing = items[i];
+        break;
+      }
+    }
     if (existing is null && createCommand)
     {
       return FsusNativeMenuItemModel.Action(
@@ -812,10 +893,34 @@ public sealed class FsusNativeMenuBuilder : IDisposable
 
   private static void AppendSeparated(
     IList<FsusNativeMenuItemModel> destination,
-    IEnumerable<FsusNativeMenuItemModel> items)
+    FsusNativeMenuItemModel item)
   {
-    var materialized = items.Where(item => !item.IsSeparator).ToArray();
-    if (materialized.Length == 0)
+    if (item.IsSeparator)
+    {
+      return;
+    }
+
+    if (destination.Count > 0 && !destination[^1].IsSeparator)
+    {
+      destination.Add(FsusNativeMenuItemModel.Separator());
+    }
+    destination.Add(item);
+  }
+
+  private static void AppendSeparated(
+    IList<FsusNativeMenuItemModel> destination,
+    IReadOnlyList<FsusNativeMenuItemModel> items)
+  {
+    var hasNonSeparator = false;
+    for (var i = 0; i < items.Count; i += 1)
+    {
+      if (!items[i].IsSeparator)
+      {
+        hasNonSeparator = true;
+        break;
+      }
+    }
+    if (!hasNonSeparator)
     {
       return;
     }
@@ -825,9 +930,13 @@ public sealed class FsusNativeMenuBuilder : IDisposable
       destination.Add(FsusNativeMenuItemModel.Separator());
     }
 
-    foreach (var item in materialized)
+    for (var i = 0; i < items.Count; i += 1)
     {
-      destination.Add(item);
+      var item = items[i];
+      if (!item.IsSeparator)
+      {
+        destination.Add(item);
+      }
     }
   }
 
@@ -849,24 +958,35 @@ public sealed class FsusNativeMenuBuilder : IDisposable
     }
   }
 
-  private static IEnumerable<FsusNativeMenuItemModel> SortTopLevelMenus(
-    IEnumerable<FsusNativeMenuItemModel> menus,
+  private static List<FsusNativeMenuItemModel> SortTopLevelMenus(
+    List<FsusNativeMenuItemModel> menus,
     bool includeApplication)
   {
-    var materialized = menus
-      .Where(menu => includeApplication || !IsApplicationMenu(menu))
-      .ToArray();
-    foreach (var menu in materialized)
+    var result = new List<FsusNativeMenuItemModel>(menus.Count);
+    for (var i = 0; i < menus.Count; i += 1)
     {
-      NormalizeTopLevelRole(menu);
+      var menu = menus[i];
+      if (includeApplication || !IsApplicationMenu(menu))
+      {
+        NormalizeTopLevelRole(menu);
+        result.Add(menu);
+      }
     }
 
-    return materialized
-      .Select((menu, index) => (Menu: menu, Index: index))
-      .OrderBy(entry => TopLevelRank(entry.Menu, includeApplication))
-      .ThenBy(entry => entry.Index)
-      .Select(entry => entry.Menu)
-      .ToArray();
+    // Stable insertion sort preserves relative order for equal ranks.
+    for (var i = 1; i < result.Count; i += 1)
+    {
+      var current = result[i];
+      var currentRank = TopLevelRank(current, includeApplication);
+      var j = i - 1;
+      while (j >= 0 && TopLevelRank(result[j], includeApplication) > currentRank)
+      {
+        result[j + 1] = result[j];
+        j -= 1;
+      }
+      result[j + 1] = current;
+    }
+    return result;
   }
 
   private static void NormalizeTopLevelRole(
@@ -1022,6 +1142,59 @@ public sealed class FsusNativeMenuBuilder : IDisposable
     }
 
     return FsusShortcutPlatform.Linux;
+  }
+
+  private sealed class MenuCommandBinding(
+    FsusNativeMenuBuilder owner,
+    NativeMenuItem item,
+    FsusPlatformCommand command,
+    FsusPlatformRole role,
+    FsusShortcutPlatform platform,
+    string? accessibleName) : ICommand
+  {
+    public event EventHandler? CanExecuteChanged;
+
+    public void Attach() => command.StateChanged += OnStateChanged;
+
+    public void Detach() => command.StateChanged -= OnStateChanged;
+
+    public bool CanExecute(object? parameter) =>
+      command.IsEnabled &&
+      (command.Command?.CanExecute(command.CommandParameter) ?? true);
+
+    public void Execute(object? parameter) =>
+      owner.ExecuteRoleOrCommand(role, platform, command);
+
+    private void OnStateChanged(object? sender, EventArgs e)
+    {
+      CanExecuteChanged?.Invoke(this, EventArgs.Empty);
+      item.Header = command.Label;
+      item.IsEnabled = command.IsEnabled;
+      item.IsChecked = command.IsChecked;
+      item.ToggleType = (MenuItemToggleType)(int)command.ToggleType;
+      item.Gesture = command.Gesture?.ToNativeMenuKeyGesture(platform);
+      item.ToolTip = command.Description;
+      FsusNativeMenuMetadata.Set(
+        item,
+        role,
+        command.Id,
+        accessibleName ?? command.Label);
+    }
+  }
+
+  private sealed class RoleResponderCommand(
+    IFsusMacOSNativeMenuAdapter adapter,
+    FsusPlatformRole role) : ICommand
+  {
+    public event EventHandler? CanExecuteChanged
+    {
+      add { }
+      remove { }
+    }
+
+    public bool CanExecute(object? parameter) => true;
+
+    public void Execute(object? parameter) => adapter.TryExecuteRole(role);
   }
 
   private sealed class ActionCommand(Func<bool> canExecute, Action<object?> action)

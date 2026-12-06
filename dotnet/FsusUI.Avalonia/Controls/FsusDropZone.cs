@@ -37,15 +37,15 @@ public class FsusFileDropEventArgs : RoutedEventArgs
     IEnumerable<IStorageItem> storageItems,
     IEnumerable<IStorageItem>? rejectedItems = null,
     DragDropEffects dragEffects = DragDropEffects.Copy)
-    : this(
-      routedEvent,
-      source,
-      (storageItems ?? []).ToList().AsReadOnly(),
-      (storageItems ?? []).Select(FsusDropZone.GetStorageItemPath).ToList().AsReadOnly(),
-      (rejectedItems ?? []).ToList().AsReadOnly(),
-      (rejectedItems ?? []).Select(FsusDropZone.GetStorageItemPath).ToList().AsReadOnly(),
-      dragEffects)
+    : base(routedEvent, source)
   {
+    var accepted = Materialize(storageItems);
+    var rejected = Materialize(rejectedItems);
+    StorageItems = accepted.AsReadOnly();
+    Files = ExtractPaths(accepted);
+    RejectedItems = rejected.AsReadOnly();
+    RejectedFiles = ExtractPaths(rejected);
+    DragEffects = dragEffects;
   }
 
   public FsusFileDropEventArgs(
@@ -58,11 +58,39 @@ public class FsusFileDropEventArgs : RoutedEventArgs
       routedEvent,
       source,
       [],
-      (files ?? []).ToList().AsReadOnly(),
+      Materialize(files).AsReadOnly(),
       [],
-      (rejectedFiles ?? []).ToList().AsReadOnly(),
+      Materialize(rejectedFiles).AsReadOnly(),
       dragEffects)
   {
+  }
+
+  private static List<T> Materialize<T>(IEnumerable<T>? source)
+  {
+    if (source is null)
+    {
+      return [];
+    }
+    var list = source is ICollection<T> coll ? new List<T>(coll.Count) : new List<T>();
+    foreach (var item in source)
+    {
+      list.Add(item);
+    }
+    return list;
+  }
+
+  private static IReadOnlyList<string> ExtractPaths(List<IStorageItem> items)
+  {
+    if (items.Count == 0)
+    {
+      return [];
+    }
+    var paths = new string[items.Count];
+    for (var i = 0; i < items.Count; i += 1)
+    {
+      paths[i] = FsusDropZone.GetStorageItemPath(items[i]);
+    }
+    return paths;
   }
 
   public IReadOnlyList<IStorageItem> StorageItems { get; }
@@ -356,15 +384,20 @@ public class FsusDropZone : ContentControl
     if (items is null or IStorageItem[] { Length: 0 } || !CanHandleDrop())
       return;
 
-    var itemList = items.ToList();
+    var itemList = new List<IStorageItem>();
+    foreach (var item in items)
+      itemList.Add(item);
     if (itemList.Count == 0)
       return;
 
     ResetDropResult();
     var accepted = new List<IStorageItem>();
     var rejected = new List<IStorageItem>();
-    foreach (var item in itemList)
+    for (var i = 0; i < itemList.Count; i += 1)
+    {
+      var item = itemList[i];
       (IsItemAccepted(item) ? accepted : rejected).Add(item);
+    }
 
     CompleteDrop(
       accepted, rejected, static item => item.Name,
@@ -377,15 +410,23 @@ public class FsusDropZone : ContentControl
     if (filePaths is null or string[] { Length: 0 } || !CanHandleDrop())
       return;
 
-    var pathList = filePaths.Where(path => !string.IsNullOrWhiteSpace(path)).ToList();
+    var pathList = new List<string>();
+    foreach (var path in filePaths)
+    {
+      if (!string.IsNullOrWhiteSpace(path))
+        pathList.Add(path);
+    }
     if (pathList.Count == 0)
       return;
 
     ResetDropResult();
     var accepted = new List<string>();
     var rejected = new List<string>();
-    foreach (var path in pathList)
+    for (var i = 0; i < pathList.Count; i += 1)
+    {
+      var path = pathList[i];
       (IsPathAccepted(path) ? accepted : rejected).Add(path);
+    }
 
     CompleteDrop(
       accepted, rejected, System.IO.Path.GetFileName,
@@ -418,7 +459,12 @@ public class FsusDropZone : ContentControl
       HasFilterError = true;
       if (string.IsNullOrEmpty(FilterErrorMessage))
       {
-        var rejectedNames = string.Join(", ", rejected.Select(getName));
+        var names = new string?[rejected.Count];
+        for (var i = 0; i < rejected.Count; i += 1)
+        {
+          names[i] = getName(rejected[i]);
+        }
+        var rejectedNames = string.Join(", ", names);
         FilterErrorMessage = $"Files [{rejectedNames}] were rejected. Accepted formats: {Accepts ?? "All"}.";
       }
 
@@ -448,8 +494,19 @@ public class FsusDropZone : ContentControl
     return new FsusFileDropEventArgs(
       routedEvent, this, accepted.AsReadOnly(), acceptedFiles, rejected.AsReadOnly(), rejectedFiles);
 
-    static IReadOnlyList<string> Paths(List<IStorageItem> items) =>
-      items.Select(GetStorageItemPath).ToList().AsReadOnly();
+    static IReadOnlyList<string> Paths(List<IStorageItem> items)
+    {
+      if (items.Count == 0)
+      {
+        return [];
+      }
+      var result = new string[items.Count];
+      for (var i = 0; i < items.Count; i += 1)
+      {
+        result[i] = GetStorageItemPath(items[i]);
+      }
+      return result;
+    }
   }
 
   public static string GetStorageItemPath(IStorageItem item)

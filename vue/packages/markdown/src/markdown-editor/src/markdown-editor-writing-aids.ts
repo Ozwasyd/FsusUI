@@ -595,14 +595,14 @@ export interface MarkdownEditorSourceAnchorLayoutInput {
   readonly source: string
 }
 
-const writingAidsWordSegmenter =
+const writingAidsWordSegmenter = /*#__PURE__*/ (() =>
   typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
     ? new Intl.Segmenter(undefined, { granularity: 'word' })
-    : null
-const writingAidsGraphemeSegmenter =
+    : null)()
+const writingAidsGraphemeSegmenter = /*#__PURE__*/ (() =>
   typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
     ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-    : null
+    : null)()
 const WHITESPACE_ONLY_RE = /^\s+$/u
 
 const wrappedSourceLineCount = (

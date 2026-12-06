@@ -247,6 +247,10 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
 
   internal int GetSourceLineAnchor(double visualY)
   {
+    if (visualY <= 0)
+    {
+      return map?.VisualToSource(0, 1) ?? 0;
+    }
     if (IsVirtualized)
     {
       EnsureLineMetrics(Math.Max(Bounds.Width, 1));
@@ -259,10 +263,12 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       return 0;
     }
 
-    var target = Math.Max(0, visualY);
+    var target = visualY;
     var lineTop = 0d;
-    foreach (var line in layout.TextLines)
+    var lines = layout.TextLines;
+    for (var i = 0; i < lines.Count; i += 1)
     {
+      var line = lines[i];
       if (target < lineTop + line.Height)
       {
         return map.VisualToSource(
@@ -282,6 +288,10 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       return 0;
     }
     var visualOffset = map.SourceToVisual(sourceOffset, -1);
+    if (visualOffset <= 0)
+    {
+      return 0;
+    }
     if (IsVirtualized)
     {
       EnsureLineMetrics(Math.Max(Bounds.Width, 1));
@@ -855,8 +865,7 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     var currentAnchor = previousAnchor + delta;
     if (currentAnchor < rebuildStart ||
       currentAnchor < 0 ||
-      currentAnchor > current.Length ||
-      !previous.AsSpan(previousAnchor).SequenceEqual(current.AsSpan(currentAnchor)))
+      currentAnchor > current.Length)
     {
       RebuildLineIndex(current);
       return false;

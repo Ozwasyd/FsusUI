@@ -1142,16 +1142,18 @@ const attachmentPresentations = computed(() =>
     }),
 )
 
-const liveSurface = computed(() =>
-  resolveMarkdownLiveSurface({
+const liveSurface = computed(() => {
+  const mode = currentMode.value
+  const projection = mode === 'live' ? editorProjection.value : undefined
+  return resolveMarkdownLiveSurface({
     documentIdentity,
-    mode: currentMode.value,
-    projection: editorProjection.value,
-    projectionError: !editorProjection.value,
+    mode,
+    projection,
+    projectionError: mode === 'live' ? !projection : false,
     revision: kernel.revision,
     source: editorValue.value,
-  }),
-)
+  })
+})
 const inputVisible = computed(() => liveSurface.value.inputVisible)
 const languageCapability = computed(() =>
   resolveMarkdownLanguageToolCapability({
@@ -1192,7 +1194,7 @@ const syncLanguageToolsState = () => {
     controller.updateState({
       config,
       getAnchorMap: () => editorAnchorMap.value,
-      projection: editorProjection.value,
+      getProjection: () => editorProjection.value,
       projectionRevision: kernel.revision,
       revision: kernel.revision,
       source: kernel.value,
@@ -1360,14 +1362,14 @@ const dispatchEditorOperation = (operation: MarkdownEditorKernelOperation) => {
   const outcome = kernel.dispatchOperation(operation, {
     blocked: editingBlocked.value,
     composing: isComposing.value,
-    currentProjection: editorProjection.value,
   })
   const { result } = outcome
   if (outcome.valueChanged) {
     pendingMetricsChange = outcome.metricsChange
-    pendingProjectionChange = outcome.metricsChange
-    previousEditorProjection = editorProjection.value
-    previousEditorProjectionSource = outcome.previousValue
+    pendingProjectionChange =
+      previousEditorProjection && previousEditorProjectionSource === outcome.previousValue
+        ? outcome.metricsChange
+        : undefined
   }
   editorValue.value = result.value
   editorRevision.value = result.revision
@@ -2224,6 +2226,7 @@ watch(
     currentMode.value = normalizeModeForLayout(mode ?? defaultMode)
     refreshWritingAidsDocument()
     refreshLiveReveal()
+    if (currentMode.value === 'live') refreshLiveWindow('mode-switch')
     syncLanguageToolsState()
     if (currentMode.value === 'live') {
       void nextTick(() => {

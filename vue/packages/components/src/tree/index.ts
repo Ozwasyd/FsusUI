@@ -4,6 +4,7 @@ import {
   h,
   ref,
   shallowRef,
+  toRaw,
   type PropType,
 } from 'vue'
 import { addUnit, FSUS_KEY, useFsusConfig, useFsusLocale } from '@fsusui/core'
@@ -106,6 +107,7 @@ export const FsusTree = defineComponent({
     const lowerLabelCache = new WeakMap<FsusTreeNode, string>()
     let lastToggleCheckCache: {
       keysRef: (string | number)[]
+      keysLen: number
       dataRef: FsusTreeNode[]
       loadedRef: Map<string | number, FsusTreeNode[]>
       checked: Set<string | number>
@@ -174,15 +176,22 @@ export const FsusTree = defineComponent({
       if (props.checkStrictly) {
         return { checked: checkedSet.value, indeterminate: EMPTY_KEY_SET }
       }
+      const keys = props.checkedKeys
+      const keysLen = keys.length
+      const data = props.data
+      void data.length
       if (
         lastToggleCheckCache !== null &&
-        lastToggleCheckCache.keysRef === props.checkedKeys &&
-        lastToggleCheckCache.dataRef === props.data &&
+        lastToggleCheckCache.keysRef === toRaw(keys) &&
+        lastToggleCheckCache.keysLen === keysLen &&
+        lastToggleCheckCache.dataRef === toRaw(data) &&
         lastToggleCheckCache.loadedRef === loadedChildren.value
       ) {
+        const hit = lastToggleCheckCache
+        lastToggleCheckCache = null
         return {
-          checked: lastToggleCheckCache.checked,
-          indeterminate: lastToggleCheckCache.indeterminate,
+          checked: hit.checked,
+          indeterminate: hit.indeterminate,
         }
       }
       const checked = new Set<string | number>(checkedSet.value)
@@ -451,7 +460,8 @@ export const FsusTree = defineComponent({
       const arr = Array.from(next)
       lastToggleCheckCache = {
         keysRef: arr,
-        dataRef: props.data,
+        keysLen: arr.length,
+        dataRef: toRaw(props.data),
         loadedRef: loadedChildren.value,
         checked: next,
         indeterminate: halfChecked,

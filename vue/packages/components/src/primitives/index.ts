@@ -9,7 +9,7 @@ import {
   FsusIconWarning,
 } from '@fsusui/icons'
 import FsusPagination from '../pagination/FsusPagination.vue'
-import FsusButton from '../button/FsusButton.vue'
+import FsusButton from '../button/button-base.vue'
 import FsusInput from '../input/FsusInput.vue'
 
 export interface FsusPublicShellNavItem {

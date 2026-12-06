@@ -427,8 +427,7 @@ public class FsusSettingsShell : ContentControl
 
   public string FocusedKey { get; private set; } = string.Empty;
 
-  public FsusSettingsCategory? SelectedCategory =>
-    categories.FirstOrDefault((cat) => cat.Key == activeKey);
+  public FsusSettingsCategory? SelectedCategory => FindCategory(activeKey);
 
   public ScrollViewer ContentScrollViewer => contentScrollViewer;
 
@@ -453,7 +452,7 @@ public class FsusSettingsShell : ContentControl
 
   public void SelectKey(string key)
   {
-    var category = categories.FirstOrDefault((c) => c.Key == key);
+    var category = FindCategory(key);
     if (category is null || !category.IsEnabled)
     {
       return;
@@ -492,14 +491,26 @@ public class FsusSettingsShell : ContentControl
 
   public bool HandleKey(Key key)
   {
-    var enabled = categories.Where((c) => c.IsEnabled).ToList();
+    var enabled = new List<FsusSettingsCategory>(categories.Count);
+    var lookupKey = string.IsNullOrEmpty(FocusedKey) ? SelectedKey : FocusedKey;
+    var currentIndex = -1;
+    for (var i = 0; i < categories.Count; i += 1)
+    {
+      var category = categories[i];
+      if (!category.IsEnabled)
+      {
+        continue;
+      }
+      if (currentIndex < 0 && category.Key == lookupKey)
+      {
+        currentIndex = enabled.Count;
+      }
+      enabled.Add(category);
+    }
     if (enabled.Count == 0)
     {
       return false;
     }
-
-    var activeKey = string.IsNullOrEmpty(FocusedKey) ? SelectedKey : FocusedKey;
-    var currentIndex = enabled.FindIndex((c) => c.Key == activeKey);
 
     FsusSettingsCategory? next = key switch
     {
@@ -597,14 +608,9 @@ public class FsusSettingsShell : ContentControl
       return;
     }
 
-    var requestedCategory = categories.FirstOrDefault(
-      (category) => category.Key == key && category.IsEnabled);
-    if (requestedCategory is null)
-    {
-      var currentCategory = categories.FirstOrDefault(
-        (category) => category.Key == activeKey && category.IsEnabled);
-      requestedCategory = currentCategory ?? categories.FirstOrDefault((category) => category.IsEnabled);
-    }
+    var requestedCategory = FindEnabledCategory(key) ??
+      FindEnabledCategory(activeKey) ??
+      FindFirstEnabledCategory();
 
     var normalizedKey = requestedCategory?.Key ?? string.Empty;
     var oldKey = activeKey;
@@ -760,9 +766,12 @@ public class FsusSettingsShell : ContentControl
 
     if (e.Action == NotifyCollectionChangedAction.Reset)
     {
-      foreach (var category in categoriesPanel.Children.OfType<FsusSettingsCategory>())
+      for (var i = 0; i < categoriesPanel.Children.Count; i += 1)
       {
-        category.ParentShell = null;
+        if (categoriesPanel.Children[i] is FsusSettingsCategory category)
+        {
+          category.ParentShell = null;
+        }
       }
       categoriesPanel.Children.Clear();
       savedScrollOffsets.Clear();
@@ -854,9 +863,47 @@ public class FsusSettingsShell : ContentControl
 
   internal void NormalizeSelection()
   {
-    var current = categories.FirstOrDefault(
-      (category) => category.Key == activeKey && category.IsEnabled);
-    SelectKeyCore((current ?? categories.FirstOrDefault((category) => category.IsEnabled))?.Key ?? string.Empty);
+    var current = FindEnabledCategory(activeKey) ?? FindFirstEnabledCategory();
+    SelectKeyCore(current?.Key ?? string.Empty);
+  }
+
+  private FsusSettingsCategory? FindCategory(string key)
+  {
+    for (var i = 0; i < categories.Count; i += 1)
+    {
+      var category = categories[i];
+      if (category.Key == key)
+      {
+        return category;
+      }
+    }
+    return null;
+  }
+
+  private FsusSettingsCategory? FindEnabledCategory(string key)
+  {
+    for (var i = 0; i < categories.Count; i += 1)
+    {
+      var category = categories[i];
+      if (category.IsEnabled && category.Key == key)
+      {
+        return category;
+      }
+    }
+    return null;
+  }
+
+  private FsusSettingsCategory? FindFirstEnabledCategory()
+  {
+    for (var i = 0; i < categories.Count; i += 1)
+    {
+      var category = categories[i];
+      if (category.IsEnabled)
+      {
+        return category;
+      }
+    }
+    return null;
   }
 
   private void SyncFlowDirection()
@@ -886,7 +933,7 @@ public class FsusSettingsShell : ContentControl
   {
     public bool CanSelectMultiple => false;
 
-    public bool IsSelectionRequired => owner.categories.Any((category) => category.IsEnabled);
+    public bool IsSelectionRequired => owner.FindFirstEnabledCategory() is not null;
 
     public IReadOnlyList<AutomationPeer> GetSelection()
     {

@@ -9,7 +9,7 @@ import {
   FsusIconUpload,
   FsusIconZoomIn,
 } from '@fsusui/icons'
-import FsusButton from '../button/FsusButton.vue'
+import FsusButton from '../button/button-base.vue'
 import { FsusImageViewer } from '../image'
 
 defineOptions({ name: 'FsusUpload' })
@@ -371,7 +371,7 @@ defineExpose({ triggerSelect, submit, abort, clearFiles })
 
       <div v-else class="fsus-upload__trigger" @click="triggerSelect">
         <slot>
-          <FsusButton icon="upload" :disabled="disabled">{{ t('upload.browse') }}</FsusButton>
+          <FsusButton :icon="FsusIconUpload" :disabled="disabled">{{ t('upload.browse') }}</FsusButton>
         </slot>
       </div>
 

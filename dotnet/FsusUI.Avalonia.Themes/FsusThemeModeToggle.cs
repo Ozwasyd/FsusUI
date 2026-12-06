@@ -115,8 +115,18 @@ public class FsusThemeModeToggle : ContentControl
     }
   }
 
-  public IReadOnlyList<string> VisibleLabels =>
-    ModeOrder.Select(ResolveLabel).ToArray();
+  public IReadOnlyList<string> VisibleLabels
+  {
+    get
+    {
+      var result = new string[ModeOrder.Length];
+      for (var i = 0; i < ModeOrder.Length; i += 1)
+      {
+        result[i] = ResolveLabel(ModeOrder[i]);
+      }
+      return result;
+    }
+  }
 
   public void SetMode(FsusThemeMode mode)
   {
@@ -192,7 +202,7 @@ public class FsusThemeModeToggle : ContentControl
     AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Group);
     AutomationProperties.SetItemStatus(
       this,
-      $"{ModeName(currentMode)}, {VisibleLabels.Count.ToString(CultureInfo.InvariantCulture)} modes");
+      $"{ModeName(currentMode)}, {ModeOrder.Length.ToString(CultureInfo.InvariantCulture)} modes");
   }
 
   private string ResolveLabel(FsusThemeMode mode) =>
@@ -210,7 +220,12 @@ public class FsusThemeModeToggle : ContentControl
     };
 
   private static string ModeName(FsusThemeMode mode) =>
-    mode.ToString().ToLower(CultureInfo.InvariantCulture);
+    mode switch
+    {
+      FsusThemeMode.Light => "light",
+      FsusThemeMode.Dark => "dark",
+      _ => "system",
+    };
 
   private void SetBaseClasses()
   {

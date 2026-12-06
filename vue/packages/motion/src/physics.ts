@@ -11,6 +11,7 @@ import {
   type MaybeRef,
   type Ref,
 } from 'vue'
+import { getPrefersReducedMotion } from './preference'
 
 export type FsusMotionRuntimeMode = 'enabled' | 'reduced' | 'disabled'
 export type FsusMotionPresetMode = 'standard' | 'smooth' | 'expressive'
@@ -62,7 +63,7 @@ const defaultRuntime: FsusMotionRuntime = {
 }
 
 const presetSpring: Record<FsusMotionPresetMode, FsusSpringConfig> = {
-  standard: defaultRuntime.spring,
+  standard: { damping: 28, mass: 0.9, stiffness: 260 },
   smooth: { damping: 30, mass: 0.82, stiffness: 300 },
   expressive: { damping: 24, mass: 0.72, stiffness: 340 },
 }
@@ -150,7 +151,7 @@ export const getFsusMotionRuntime = (): FsusMotionRuntime => {
   const mode: FsusMotionRuntimeMode =
     configured === 'enabled' || configured === 'reduced' || configured === 'disabled'
       ? configured
-      : window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      : getPrefersReducedMotion()
         ? 'reduced'
         : 'enabled'
   const preset = (root.dataset.fsusMotionPreset as FsusMotionPresetMode | undefined) ?? 'standard'
@@ -210,20 +211,34 @@ let sharedMotionMediaCleanup: (() => void) | undefined
 let lastObservedRootMotion: string | undefined
 let lastObservedRootPreset: string | undefined
 let lastObservedRootStyle: string | undefined
+let lastObservedReducedMatches = false
 let hasObservedRootSnapshot = false
+let setupSnapshotFresh = false
+let setupSnapshotClearQueued = false
+
+const queueSetupSnapshotReset = () => {
+  if (setupSnapshotClearQueued) return
+  setupSnapshotClearQueued = true
+  queueMicrotask(() => {
+    setupSnapshotClearQueued = false
+    setupSnapshotFresh = false
+  })
+}
 
 const refreshSharedMotionRuntime = (force = false) => {
+  const reducedMatches = getPrefersReducedMotion()
   if (
     !force &&
     hasObservedRootSnapshot &&
-    sharedMotionRuntimeConsumers > 0 &&
+    (sharedMotionRuntimeConsumers > 0 || setupSnapshotFresh) &&
     typeof document !== 'undefined'
   ) {
     const root = document.documentElement
     if (
       root.dataset.fsusMotion === lastObservedRootMotion &&
       root.dataset.fsusMotionPreset === lastObservedRootPreset &&
-      root.style.cssText === lastObservedRootStyle
+      root.style.cssText === lastObservedRootStyle &&
+      reducedMatches === lastObservedReducedMatches
     ) {
       return
     }
@@ -233,7 +248,12 @@ const refreshSharedMotionRuntime = (force = false) => {
     lastObservedRootMotion = root.dataset.fsusMotion
     lastObservedRootPreset = root.dataset.fsusMotionPreset
     lastObservedRootStyle = root.style.cssText
+    lastObservedReducedMatches = reducedMatches
     hasObservedRootSnapshot = true
+    if (sharedMotionRuntimeConsumers === 0) {
+      setupSnapshotFresh = true
+      queueSetupSnapshotReset()
+    }
   }
   const next = getFsusMotionRuntime()
   if (!motionRuntimeEqual(sharedMotionRuntime.value, next)) {
@@ -246,7 +266,7 @@ const onSharedMotionEnvChanged = () => refreshSharedMotionRuntime(true)
 const retainSharedMotionRuntime = () => {
   sharedMotionRuntimeConsumers += 1
   if (sharedMotionRuntimeConsumers === 1 && typeof window !== 'undefined' && typeof document !== 'undefined') {
-    refreshSharedMotionRuntime(true)
+    refreshSharedMotionRuntime(!setupSnapshotFresh)
     const media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
     if (media?.addEventListener) {
       media.addEventListener('change', onSharedMotionEnvChanged)
@@ -266,6 +286,7 @@ const releaseSharedMotionRuntime = () => {
   sharedMotionRuntimeConsumers = Math.max(0, sharedMotionRuntimeConsumers - 1)
   if (sharedMotionRuntimeConsumers === 0) {
     hasObservedRootSnapshot = false
+    setupSnapshotFresh = false
     sharedMotionMediaCleanup?.()
     sharedMotionMediaCleanup = undefined
     sharedMotionObserver?.disconnect()
@@ -541,7 +562,7 @@ export type FsusInteractiveMotionKind =
   | 'spinner'
   | 'touch'
 
-const ZERO_INTERACTIVE_METRICS: FsusInteractiveMotionMetrics = Object.freeze({
+const ZERO_INTERACTIVE_METRICS: FsusInteractiveMotionMetrics = /*#__PURE__*/ Object.freeze({
   blurPx: 0,
   edgeSizePx: 0,
   glowSizePx: 0,

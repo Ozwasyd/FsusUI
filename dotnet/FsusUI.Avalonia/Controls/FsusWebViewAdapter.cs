@@ -1,7 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using FsusUI.Avalonia.Overlay;
-using System.Text.RegularExpressions;
+using System.Globalization;
 
 namespace FsusUI.Avalonia.Controls;
 
@@ -445,11 +445,19 @@ public sealed class FsusWebViewAdapter : IDisposable
     FsusWebViewContextMenuRequest request,
     FsusWebViewContextMenuLabels labels)
   {
+    var hasValidSuggestion = false;
+    for (var i = 0; i < request.SpellingSuggestions.Count; i += 1)
+    {
+      if (!string.IsNullOrWhiteSpace(request.SpellingSuggestions[i].Replacement))
+      {
+        hasValidSuggestion = true;
+        break;
+      }
+    }
     var suggestionDataUnavailable =
       !Capabilities.SpellingSuggestions ||
       string.IsNullOrWhiteSpace(request.MisspelledWord) ||
-      !request.SpellingSuggestions.Any(
-        suggestion => !string.IsNullOrWhiteSpace(suggestion.Replacement));
+      !hasValidSuggestion;
     if (
       !suggestionDataUnavailable ||
       !request.NativeMenuFallbackAvailable ||
@@ -485,12 +493,12 @@ public sealed class FsusWebViewAdapter : IDisposable
 
   private static void NormalizeSeparators(FsusContextMenu menu)
   {
-    while (menu.Items.FirstOrDefault() is FsusContextMenuSeparator)
+    while (menu.Items.Count > 0 && menu.Items[0] is FsusContextMenuSeparator)
     {
       menu.Items.RemoveAt(0);
     }
 
-    while (menu.Items.LastOrDefault() is FsusContextMenuSeparator)
+    while (menu.Items.Count > 0 && menu.Items[^1] is FsusContextMenuSeparator)
     {
       menu.Items.RemoveAt(menu.Items.Count - 1);
     }
@@ -589,7 +597,7 @@ public sealed class FsusWebViewAdapter : IDisposable
       options.GenerateDocumentOutline &&
       (!result.DocumentOutlineApplied ||
         result.Outline.Count == 0 ||
-        !result.Outline.All(IsValidOutlineNode)))
+        !AreValidOutlineNodes(result.Outline)))
     {
       return "The backend did not prove the requested clickable outline result.";
     }
@@ -616,142 +624,596 @@ public sealed class FsusWebViewAdapter : IDisposable
         return "The PDF structure does not contain the requested outline tree.";
       }
 
-      foreach (var node in result.Outline.SelectMany(FlattenOutline))
+      var missingDestination = FindMissingOutlineDestination(content, result.Outline);
+      if (missingDestination is not null)
       {
-        if (!content.Contains($"/Dest ({node.Destination})", StringComparison.Ordinal))
-        {
-          return $"The PDF structure is missing outline destination '{node.Destination}'.";
-        }
+        return $"The PDF structure is missing outline destination '{missingDestination}'.";
       }
     }
 
     return null;
   }
 
-  private static bool IsValidOutlineNode(FsusWebViewDocumentOutlineNode node) =>
-    !string.IsNullOrWhiteSpace(node.Title) &&
-    node.HeadingLevel is >= 1 and <= 6 &&
-    !string.IsNullOrWhiteSpace(node.Destination) &&
-    node.Children.All((child) =>
-      child.HeadingLevel > node.HeadingLevel && IsValidOutlineNode(child));
+  private static bool AreValidOutlineNodes(IReadOnlyList<FsusWebViewDocumentOutlineNode> nodes)
+  {
+    for (var i = 0; i < nodes.Count; i += 1)
+    {
+      if (!IsValidOutlineNode(nodes[i]))
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static bool IsValidOutlineNode(FsusWebViewDocumentOutlineNode node)
+  {
+    if (string.IsNullOrWhiteSpace(node.Title) ||
+      node.HeadingLevel is < 1 or > 6 ||
+      string.IsNullOrWhiteSpace(node.Destination))
+    {
+      return false;
+    }
+    var children = node.Children;
+    for (var i = 0; i < children.Count; i += 1)
+    {
+      var child = children[i];
+      if (child.HeadingLevel <= node.HeadingLevel || !IsValidOutlineNode(child))
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static string? FindMissingOutlineDestination(
+    string content,
+    IReadOnlyList<FsusWebViewDocumentOutlineNode> roots)
+  {
+    var nodes = new List<FsusWebViewDocumentOutlineNode>(roots.Count);
+    var hasParenInDest = false;
+    CollectOutlineNodes(roots, nodes, ref hasParenInDest);
+
+    var span = content.AsSpan();
+    if (nodes.Count <= 2 || hasParenInDest)
+    {
+      for (var i = 0; i < nodes.Count; i += 1)
+      {
+        var dest = nodes[i].Destination;
+        if (!ContainsPdfDestination(span, dest.AsSpan()))
+        {
+          return dest;
+        }
+      }
+      return null;
+    }
+
+    var foundDestinations = new HashSet<string>(StringComparer.Ordinal);
+    var pos = 0;
+    while (pos < span.Length)
+    {
+      var rel = span[pos..].IndexOf("/Dest (", StringComparison.Ordinal);
+      if (rel < 0)
+      {
+        break;
+      }
+      var destStart = pos + rel + 7;
+      var closeRel = span[destStart..].IndexOf(')');
+      if (closeRel < 0)
+      {
+        break;
+      }
+      foundDestinations.Add(content.Substring(destStart, closeRel));
+      pos = destStart + closeRel + 1;
+    }
+
+    for (var i = 0; i < nodes.Count; i += 1)
+    {
+      var dest = nodes[i].Destination;
+      if (!foundDestinations.Contains(dest))
+      {
+        return dest;
+      }
+    }
+    return null;
+  }
+
+  private static void CollectOutlineNodes(
+    IReadOnlyList<FsusWebViewDocumentOutlineNode> source,
+    List<FsusWebViewDocumentOutlineNode> target,
+    ref bool hasParenInDest)
+  {
+    for (var i = 0; i < source.Count; i += 1)
+    {
+      var node = source[i];
+      target.Add(node);
+      if (!hasParenInDest && node.Destination.Contains(')'))
+      {
+        hasParenInDest = true;
+      }
+      if (node.Children.Count > 0)
+      {
+        CollectOutlineNodes(node.Children, target, ref hasParenInDest);
+      }
+    }
+  }
+
+  private static bool ContainsPdfDestination(ReadOnlySpan<char> content, ReadOnlySpan<char> dest)
+  {
+    var pos = 0;
+    while (pos < content.Length)
+    {
+      var rel = content[pos..].IndexOf("/Dest (", StringComparison.Ordinal);
+      if (rel < 0)
+      {
+        return false;
+      }
+      var destStart = pos + rel + 7;
+      if (destStart + dest.Length < content.Length &&
+        content.Slice(destStart, dest.Length).SequenceEqual(dest) &&
+        content[destStart + dest.Length] == ')')
+      {
+        return true;
+      }
+      pos = destStart;
+    }
+    return false;
+  }
 
   private static bool HasStructurallyValidPdf(string content)
   {
-    if (!content.StartsWith("%PDF-", StringComparison.Ordinal))
+    var span = content.AsSpan();
+    if (!span.StartsWith("%PDF-", StringComparison.Ordinal))
     {
       return false;
     }
 
-    var startXref = Regex.Match(
-      content,
-      @"startxref\s+(?<offset>\d+)\s+%%EOF\s*$",
-      RegexOptions.CultureInvariant);
-    if (
-      !startXref.Success ||
-      !int.TryParse(startXref.Groups["offset"].Value, out var xrefOffset) ||
+    if (!TryParseStartXrefOffset(span, out var xrefOffset) ||
       xrefOffset < 0 ||
-      xrefOffset >= content.Length)
+      xrefOffset >= span.Length)
     {
       return false;
     }
 
-    var xrefTarget = content.AsSpan(xrefOffset);
-    string? rootObjectNumber = null;
+    var xrefTarget = span[xrefOffset..];
+    ReadOnlySpan<char> rootObjectNumber;
     if (xrefTarget.StartsWith("xref", StringComparison.Ordinal))
     {
-      var trailer = Regex.Match(
-        content[xrefOffset..],
-        @"trailer\s*<<(?<dictionary>[\s\S]*?)>>",
-        RegexOptions.CultureInvariant);
-      if (!trailer.Success)
+      if (!TryExtractTrailerDictionary(xrefTarget, out var trailerDictionary) ||
+        !TryReferencedObjectNumber(trailerDictionary, "Root", out rootObjectNumber))
       {
         return false;
       }
-
-      rootObjectNumber = ReferencedObjectNumber(
-        trailer.Groups["dictionary"].Value,
-        "Root");
     }
     else
     {
-      var xrefStream = Regex.Match(
-        content[xrefOffset..],
-        @"\A\s*(?<number>\d+)\s+0\s+obj\s*<<(?<dictionary>[\s\S]*?)/Type\s*/XRef[\s\S]*?>>",
-        RegexOptions.CultureInvariant);
-      if (!xrefStream.Success)
+      if (!TryExtractXrefStreamDictionary(xrefTarget, out var xrefDictionary) ||
+        !TryReferencedObjectNumber(xrefDictionary, "Root", out rootObjectNumber))
       {
         return false;
       }
-
-      rootObjectNumber = ReferencedObjectNumber(
-        xrefStream.Groups["dictionary"].Value,
-        "Root");
     }
 
-    if (rootObjectNumber is null ||
-      !TryReadObject(content, rootObjectNumber, out var catalog) ||
-      !Regex.IsMatch(catalog, @"/Type\s*/Catalog\b", RegexOptions.CultureInvariant))
+    if (!TryReadObject(span, rootObjectNumber, out var catalog) ||
+      !HasPdfType(catalog, "Catalog"))
     {
       return false;
     }
 
-    var pagesObjectNumber = ReferencedObjectNumber(catalog, "Pages");
-    if (pagesObjectNumber is null ||
-      !TryReadObject(content, pagesObjectNumber, out var pages) ||
-      !Regex.IsMatch(pages, @"/Type\s*/Pages\b", RegexOptions.CultureInvariant))
+    if (!TryReferencedObjectNumber(catalog, "Pages", out var pagesObjectNumber) ||
+      !TryReadObject(span, pagesObjectNumber, out var pages) ||
+      !HasPdfType(pages, "Pages"))
     {
       return false;
     }
 
-    var kids = Regex.Match(
-      pages,
-      @"/Kids\s*\[(?<kids>[^\]]+)\]",
-      RegexOptions.CultureInvariant);
-    if (!kids.Success)
+    if (!TryExtractFirstKidsPageReference(pages, out var pageObjectNumber))
     {
       return false;
     }
 
-    var pageReference = Regex.Match(
-      kids.Groups["kids"].Value,
-      @"(?<number>\d+)\s+0\s+R",
-      RegexOptions.CultureInvariant);
-    return pageReference.Success &&
-      TryReadObject(content, pageReference.Groups["number"].Value, out var page) &&
-      Regex.IsMatch(page, @"/Type\s*/Page\b", RegexOptions.CultureInvariant);
+    return TryReadObject(span, pageObjectNumber, out var page) &&
+      HasPdfType(page, "Page");
   }
 
-  private static string? ReferencedObjectNumber(string dictionary, string key)
+  private static bool TryParseStartXrefOffset(ReadOnlySpan<char> content, out int xrefOffset)
   {
-    var match = Regex.Match(
-      dictionary,
-      $@"/{Regex.Escape(key)}\s+(?<number>\d+)\s+0\s+R",
-      RegexOptions.CultureInvariant);
-    return match.Success ? match.Groups["number"].Value : null;
+    xrefOffset = 0;
+    var i = content.Length;
+    while (i > 0 && char.IsWhiteSpace(content[i - 1]))
+    {
+      i -= 1;
+    }
+    if (i < 5 || !content.Slice(i - 5, 5).SequenceEqual("%%EOF"))
+    {
+      return false;
+    }
+    i -= 5;
+
+    var wsBeforeEof = 0;
+    while (i > 0 && char.IsWhiteSpace(content[i - 1]))
+    {
+      i -= 1;
+      wsBeforeEof += 1;
+    }
+    if (wsBeforeEof == 0)
+    {
+      return false;
+    }
+
+    var digitsEnd = i;
+    while (i > 0 && char.IsAsciiDigit(content[i - 1]))
+    {
+      i -= 1;
+    }
+    if (i == digitsEnd)
+    {
+      return false;
+    }
+    var digits = content.Slice(i, digitsEnd - i);
+
+    var wsBeforeDigits = 0;
+    while (i > 0 && char.IsWhiteSpace(content[i - 1]))
+    {
+      i -= 1;
+      wsBeforeDigits += 1;
+    }
+    if (wsBeforeDigits == 0 || i < 9 || !content.Slice(i - 9, 9).SequenceEqual("startxref"))
+    {
+      return false;
+    }
+
+    return int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out xrefOffset);
+  }
+
+  private static bool TryExtractTrailerDictionary(
+    ReadOnlySpan<char> xrefTarget,
+    out ReadOnlySpan<char> dictionary)
+  {
+    dictionary = default;
+    var pos = 0;
+    while (pos < xrefTarget.Length)
+    {
+      var rel = xrefTarget[pos..].IndexOf("trailer", StringComparison.Ordinal);
+      if (rel < 0)
+      {
+        return false;
+      }
+      var i = pos + rel + 7;
+      while (i < xrefTarget.Length && char.IsWhiteSpace(xrefTarget[i]))
+      {
+        i += 1;
+      }
+      if (i + 1 < xrefTarget.Length && xrefTarget[i] == '<' && xrefTarget[i + 1] == '<')
+      {
+        var dictStart = i + 2;
+        var closeRel = xrefTarget[dictStart..].IndexOf(">>", StringComparison.Ordinal);
+        if (closeRel >= 0)
+        {
+          dictionary = xrefTarget.Slice(dictStart, closeRel);
+          return true;
+        }
+        return false;
+      }
+      pos = pos + rel + 7;
+    }
+    return false;
+  }
+
+  private static bool TryExtractXrefStreamDictionary(
+    ReadOnlySpan<char> xrefTarget,
+    out ReadOnlySpan<char> dictionary)
+  {
+    dictionary = default;
+    var i = 0;
+    while (i < xrefTarget.Length && char.IsWhiteSpace(xrefTarget[i]))
+    {
+      i += 1;
+    }
+    var digitStart = i;
+    while (i < xrefTarget.Length && char.IsAsciiDigit(xrefTarget[i]))
+    {
+      i += 1;
+    }
+    if (i == digitStart)
+    {
+      return false;
+    }
+    if (!ConsumeRequiredWhitespace(xrefTarget, ref i) ||
+      i >= xrefTarget.Length || xrefTarget[i] != '0')
+    {
+      return false;
+    }
+    i += 1;
+    if (!ConsumeRequiredWhitespace(xrefTarget, ref i) ||
+      i + 3 > xrefTarget.Length || !xrefTarget.Slice(i, 3).SequenceEqual("obj"))
+    {
+      return false;
+    }
+    i += 3;
+    while (i < xrefTarget.Length && char.IsWhiteSpace(xrefTarget[i]))
+    {
+      i += 1;
+    }
+    if (i + 2 > xrefTarget.Length || xrefTarget[i] != '<' || xrefTarget[i + 1] != '<')
+    {
+      return false;
+    }
+    var dictStart = i + 2;
+    var rest = xrefTarget[dictStart..];
+    var typePos = 0;
+    while (typePos < rest.Length)
+    {
+      var rel = rest[typePos..].IndexOf("/Type", StringComparison.Ordinal);
+      if (rel < 0)
+      {
+        return false;
+      }
+      var afterType = typePos + rel + 5;
+      while (afterType < rest.Length && char.IsWhiteSpace(rest[afterType]))
+      {
+        afterType += 1;
+      }
+      if (afterType + 5 <= rest.Length && rest.Slice(afterType, 5).SequenceEqual("/XRef"))
+      {
+        var closeRel = rest[(afterType + 5)..].IndexOf(">>", StringComparison.Ordinal);
+        if (closeRel < 0)
+        {
+          return false;
+        }
+        dictionary = rest.Slice(0, typePos + rel);
+        return true;
+      }
+      typePos = typePos + rel + 5;
+    }
+    return false;
+  }
+
+  private static bool TryReferencedObjectNumber(
+    ReadOnlySpan<char> dictionary,
+    ReadOnlySpan<char> key,
+    out ReadOnlySpan<char> number)
+  {
+    number = default;
+    var pos = 0;
+    while (pos < dictionary.Length)
+    {
+      var rel = dictionary[pos..].IndexOf('/');
+      if (rel < 0)
+      {
+        return false;
+      }
+      var start = pos + rel + 1;
+      if (start + key.Length <= dictionary.Length &&
+        dictionary.Slice(start, key.Length).SequenceEqual(key))
+      {
+        var i = start + key.Length;
+        if (ConsumeRequiredWhitespace(dictionary, ref i))
+        {
+          var numStart = i;
+          while (i < dictionary.Length && char.IsAsciiDigit(dictionary[i]))
+          {
+            i += 1;
+          }
+          if (i > numStart)
+          {
+            var candidate = dictionary.Slice(numStart, i - numStart);
+            if (ConsumeRequiredWhitespace(dictionary, ref i) &&
+              i < dictionary.Length && dictionary[i] == '0')
+            {
+              i += 1;
+              if (ConsumeRequiredWhitespace(dictionary, ref i) &&
+                i < dictionary.Length && dictionary[i] == 'R')
+              {
+                number = candidate;
+                return true;
+              }
+            }
+          }
+        }
+      }
+      pos = start;
+    }
+    return false;
   }
 
   private static bool TryReadObject(
-    string content,
-    string objectNumber,
-    out string body)
+    ReadOnlySpan<char> content,
+    ReadOnlySpan<char> objectNumber,
+    out ReadOnlySpan<char> body)
   {
-    var match = Regex.Match(
-      content,
-      $@"(?m)^\s*{Regex.Escape(objectNumber)}\s+0\s+obj\b(?<body>[\s\S]*?)\bendobj\b",
-      RegexOptions.CultureInvariant);
-    body = match.Success ? match.Groups["body"].Value : string.Empty;
-    return match.Success;
+    body = default;
+    var pos = 0;
+    while (pos < content.Length)
+    {
+      var rel = content[pos..].IndexOf("obj", StringComparison.Ordinal);
+      if (rel < 0)
+      {
+        return false;
+      }
+      var idx = pos + rel;
+      var objEnd = idx + 3;
+      if ((objEnd == content.Length || !IsWordChar(content[objEnd])) &&
+        MatchesObjectHeaderBeforeObj(content, idx, objectNumber))
+      {
+        var endSearch = objEnd;
+        while (endSearch < content.Length)
+        {
+          var endRel = content[endSearch..].IndexOf("endobj", StringComparison.Ordinal);
+          if (endRel < 0)
+          {
+            return false;
+          }
+          var endIdx = endSearch + endRel;
+          var afterEnd = endIdx + 6;
+          if ((endIdx == 0 || !IsWordChar(content[endIdx - 1])) &&
+            (afterEnd == content.Length || !IsWordChar(content[afterEnd])))
+          {
+            body = content.Slice(objEnd, endIdx - objEnd);
+            return true;
+          }
+          endSearch = endIdx + 6;
+        }
+        return false;
+      }
+      pos = objEnd;
+    }
+    return false;
   }
 
-  private static IEnumerable<FsusWebViewDocumentOutlineNode> FlattenOutline(
-    FsusWebViewDocumentOutlineNode node)
+  private static bool MatchesObjectHeaderBeforeObj(
+    ReadOnlySpan<char> content,
+    int objIndex,
+    ReadOnlySpan<char> objectNumber)
   {
-    yield return node;
-    foreach (var child in node.Children.SelectMany(FlattenOutline))
+    var i = objIndex;
+    var wsAfterZero = 0;
+    while (i > 0 && char.IsWhiteSpace(content[i - 1]))
     {
-      yield return child;
+      i -= 1;
+      wsAfterZero += 1;
     }
+    if (wsAfterZero == 0 || i == 0 || content[i - 1] != '0')
+    {
+      return false;
+    }
+    i -= 1;
+
+    var wsBeforeZero = 0;
+    while (i > 0 && char.IsWhiteSpace(content[i - 1]))
+    {
+      i -= 1;
+      wsBeforeZero += 1;
+    }
+    if (wsBeforeZero == 0 || i < objectNumber.Length)
+    {
+      return false;
+    }
+    i -= objectNumber.Length;
+    if (!content.Slice(i, objectNumber.Length).SequenceEqual(objectNumber))
+    {
+      return false;
+    }
+    while (i > 0 && content[i - 1] != '\n' && char.IsWhiteSpace(content[i - 1]))
+    {
+      i -= 1;
+    }
+    return i == 0 || content[i - 1] == '\n';
   }
+
+  private static bool HasPdfType(ReadOnlySpan<char> body, ReadOnlySpan<char> typeName)
+  {
+    var pos = 0;
+    while (pos < body.Length)
+    {
+      var rel = body[pos..].IndexOf("/Type", StringComparison.Ordinal);
+      if (rel < 0)
+      {
+        return false;
+      }
+      var i = pos + rel + 5;
+      while (i < body.Length && char.IsWhiteSpace(body[i]))
+      {
+        i += 1;
+      }
+      if (i < body.Length && body[i] == '/')
+      {
+        i += 1;
+        if (i + typeName.Length <= body.Length &&
+          body.Slice(i, typeName.Length).SequenceEqual(typeName))
+        {
+          var after = i + typeName.Length;
+          if (after == body.Length || !IsWordChar(body[after]))
+          {
+            return true;
+          }
+        }
+      }
+      pos = pos + rel + 5;
+    }
+    return false;
+  }
+
+  private static bool TryExtractFirstKidsPageReference(
+    ReadOnlySpan<char> pages,
+    out ReadOnlySpan<char> pageNumber)
+  {
+    pageNumber = default;
+    var pos = 0;
+    while (pos < pages.Length)
+    {
+      var rel = pages[pos..].IndexOf("/Kids", StringComparison.Ordinal);
+      if (rel < 0)
+      {
+        return false;
+      }
+      var i = pos + rel + 5;
+      while (i < pages.Length && char.IsWhiteSpace(pages[i]))
+      {
+        i += 1;
+      }
+      if (i < pages.Length && pages[i] == '[')
+      {
+        var kidsStart = i + 1;
+        var closeRel = pages[kidsStart..].IndexOf(']');
+        if (closeRel <= 0)
+        {
+          return false;
+        }
+        var kids = pages.Slice(kidsStart, closeRel);
+        return TryFindFirstIndirectReference(kids, out pageNumber);
+      }
+      pos = pos + rel + 5;
+    }
+    return false;
+  }
+
+  private static bool TryFindFirstIndirectReference(
+    ReadOnlySpan<char> span,
+    out ReadOnlySpan<char> number)
+  {
+    number = default;
+    var i = 0;
+    while (i < span.Length)
+    {
+      if (!char.IsAsciiDigit(span[i]))
+      {
+        i += 1;
+        continue;
+      }
+      var numStart = i;
+      while (i < span.Length && char.IsAsciiDigit(span[i]))
+      {
+        i += 1;
+      }
+      var candidate = span.Slice(numStart, i - numStart);
+      var j = i;
+      if (ConsumeRequiredWhitespace(span, ref j) &&
+        j < span.Length && span[j] == '0')
+      {
+        j += 1;
+        if (ConsumeRequiredWhitespace(span, ref j) &&
+          j < span.Length && span[j] == 'R')
+        {
+          number = candidate;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static bool ConsumeRequiredWhitespace(ReadOnlySpan<char> span, ref int index)
+  {
+    var start = index;
+    while (index < span.Length && char.IsWhiteSpace(span[index]))
+    {
+      index += 1;
+    }
+    return index > start;
+  }
+
+  private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 
   private static string? ReadWrittenPdf(Stream destination, long start, long count)
   {

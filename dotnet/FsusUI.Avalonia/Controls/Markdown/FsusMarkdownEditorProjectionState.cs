@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
@@ -14,10 +15,18 @@ internal sealed class FsusMarkdownEditorProjectionState
   private IReadOnlyList<string>? retainedNodeIds;
   private FsusMarkdownProjectionMap? map;
   private string displayText = string.Empty;
+  private bool hasAtomicSpans;
+  private Dictionary<string, SpanGroup>? previousGroupsScratch;
+  private Dictionary<string, SpanGroup>? nextGroupsScratch;
+  private List<string>? retainedListScratch;
+  private List<string>? rebuiltListScratch;
+  private List<string>? removedListScratch;
 
   public FsusMarkdownProjectionSnapshot? Snapshot => snapshot;
 
   public bool RequiresRefresh { get; private set; } = true;
+
+  public bool HasAtomicSpans => hasAtomicSpans;
 
   public IReadOnlyList<string> RetainedNodeIds =>
     retainedNodeIds ??= MaterializeRetainedNodeIds();
@@ -25,6 +34,14 @@ internal sealed class FsusMarkdownEditorProjectionState
   public FsusMarkdownProjectionMap? Map => map;
 
   public string DisplayText => displayText;
+
+  private struct SpanGroup
+  {
+    public int First;
+    public int Second;
+    public int Count;
+    public List<int>? Extra;
+  }
 
   public FsusMarkdownProjectionCommitResult Commit(
     FsusMarkdownProjectionSnapshot candidate,
@@ -50,83 +67,157 @@ internal sealed class FsusMarkdownEditorProjectionState
     {
       return Reject(revision, "source-mismatch");
     }
-    var invalidReason = Validate(candidate);
+    var invalidReason = Validate(candidate, out var candidateHasAtomic);
     if (invalidReason is not null)
     {
       return Reject(revision, invalidReason);
     }
 
-    var previous = GroupSpansByNode(snapshot?.Spans);
-    var next = GroupSpansByNode(candidate.Spans);
-    var retainedList = new List<string>(next.Count);
-    var rebuiltList = new List<string>(next.Count);
-    foreach (var entry in next)
+    var previousSpans = snapshot?.Spans;
+    var nextSpans = candidate.Spans;
+    var previous = PopulateGroups(ref previousGroupsScratch, previousSpans);
+    var next = PopulateGroups(ref nextGroupsScratch, nextSpans);
+
+    var retainedList = retainedListScratch ??= new List<string>(next.Count);
+    var rebuiltList = rebuiltListScratch ??= new List<string>(next.Count);
+    var removedList = removedListScratch ??= new List<string>();
+    retainedList.Clear();
+    rebuiltList.Clear();
+    removedList.Clear();
+
+    if (previousSpans is not null && previous.Count > 0)
     {
-      if (previous.TryGetValue(entry.Key, out var existing) &&
-        SpanListsEqual(existing, entry.Value))
+      foreach (var entry in next)
       {
-        retainedList.Add(entry.Key);
+        if (previous.TryGetValue(entry.Key, out var existing) &&
+          SpanGroupsEqual(previousSpans, existing, nextSpans, entry.Value))
+        {
+          retainedList.Add(entry.Key);
+        }
+        else
+        {
+          rebuiltList.Add(entry.Key);
+        }
       }
-      else
+      foreach (var id in previous.Keys)
+      {
+        if (!next.ContainsKey(id))
+        {
+          removedList.Add(id);
+        }
+      }
+    }
+    else
+    {
+      foreach (var entry in next)
       {
         rebuiltList.Add(entry.Key);
       }
     }
-    var removedList = new List<string>();
-    foreach (var id in previous.Keys)
+
+    var retained = retainedList.Count == 0 ? Array.Empty<string>() : retainedList.ToArray();
+    var rebuilt = rebuiltList.Count == 0 ? Array.Empty<string>() : rebuiltList.ToArray();
+    var removed = removedList.Count == 0 ? Array.Empty<string>() : removedList.ToArray();
+    FsusMarkdownProjectionSpan[] copiedSpans;
+    if (nextSpans is FsusMarkdownProjectionSpan[] existingArr)
     {
-      if (!next.ContainsKey(id))
+      copiedSpans = (FsusMarkdownProjectionSpan[])existingArr.Clone();
+    }
+    else if (nextSpans.Count == 0)
+    {
+      copiedSpans = [];
+    }
+    else
+    {
+      copiedSpans = new FsusMarkdownProjectionSpan[nextSpans.Count];
+      for (var i = 0; i < copiedSpans.Length; i += 1)
       {
-        removedList.Add(id);
+        copiedSpans[i] = nextSpans[i];
       }
     }
-    var retained = retainedList.ToArray();
-    var rebuilt = rebuiltList.ToArray();
-    var removed = removedList.ToArray();
-    var copiedSpans = candidate.Spans is FsusMarkdownProjectionSpan[] existingArr
-      ? (FsusMarkdownProjectionSpan[])existingArr.Clone()
-      : candidate.Spans.ToArray();
     snapshot = candidate with { Spans = copiedSpans };
+    hasAtomicSpans = candidateHasAtomic;
     retainedNodeIds = retained;
     RequiresRefresh = false;
     RebuildPresentation();
     return new(true, revision, retained, rebuilt, removed);
   }
 
-  private static Dictionary<string, List<FsusMarkdownProjectionSpan>> GroupSpansByNode(
+  private static Dictionary<string, SpanGroup> PopulateGroups(
+    ref Dictionary<string, SpanGroup>? cache,
     IReadOnlyList<FsusMarkdownProjectionSpan>? spans)
   {
-    var groups = new Dictionary<string, List<FsusMarkdownProjectionSpan>>(
-      spans?.Count ?? 0,
-      StringComparer.Ordinal);
-    if (spans is null)
+    var count = spans?.Count ?? 0;
+    if (cache is null)
     {
-      return groups;
+      cache = new Dictionary<string, SpanGroup>(count, StringComparer.Ordinal);
     }
-    for (var i = 0; i < spans.Count; i += 1)
+    else
     {
-      var span = spans[i];
-      if (!groups.TryGetValue(span.NodeId, out var list))
+      cache.Clear();
+      if (count > 0)
       {
-        list = new List<FsusMarkdownProjectionSpan>(2);
-        groups.Add(span.NodeId, list);
+        cache.EnsureCapacity(count);
       }
-      list.Add(span);
     }
-    return groups;
+    if (spans is null || count == 0)
+    {
+      return cache;
+    }
+    for (var i = 0; i < count; i += 1)
+    {
+      var nodeId = spans[i].NodeId;
+      ref var group = ref CollectionsMarshal.GetValueRefOrAddDefault(cache, nodeId, out var exists);
+      if (!exists)
+      {
+        group.First = i;
+        group.Count = 1;
+      }
+      else if (group.Count == 1)
+      {
+        group.Second = i;
+        group.Count = 2;
+      }
+      else
+      {
+        (group.Extra ??= new List<int>(2)).Add(i);
+        group.Count += 1;
+      }
+    }
+    return cache;
   }
 
-  private static bool SpanListsEqual(
-    List<FsusMarkdownProjectionSpan> first,
-    List<FsusMarkdownProjectionSpan> second)
+  private static bool SpanGroupsEqual(
+    IReadOnlyList<FsusMarkdownProjectionSpan> firstSpans,
+    in SpanGroup first,
+    IReadOnlyList<FsusMarkdownProjectionSpan> secondSpans,
+    in SpanGroup second)
   {
     if (first.Count != second.Count)
     {
       return false;
     }
-    for (var i = 0; i < first.Count; i += 1)
+    if (!firstSpans[first.First].Equals(secondSpans[second.First]))
     {
-      if (!first[i].Equals(second[i]))
+      return false;
+    }
+    if (first.Count == 1)
+    {
+      return true;
+    }
+    if (!firstSpans[first.Second].Equals(secondSpans[second.Second]))
+    {
+      return false;
+    }
+    if (first.Count == 2)
+    {
+      return true;
+    }
+    var firstExtra = first.Extra!;
+    var secondExtra = second.Extra!;
+    for (var i = 0; i < firstExtra.Count; i += 1)
+    {
+      if (!firstSpans[firstExtra[i]].Equals(secondSpans[secondExtra[i]]))
       {
         return false;
       }
@@ -221,12 +312,22 @@ internal sealed class FsusMarkdownEditorProjectionState
       }
     }
 
+    var anyAtomic = false;
+    for (var i = 0; i < retained.Length; i += 1)
+    {
+      if (retained[i].Kind == FsusMarkdownProjectionSpanKind.Atomic)
+      {
+        anyAtomic = true;
+        break;
+      }
+    }
     snapshot = new(
       snapshot.DocumentIdentity,
       revision,
       source,
       retained,
       snapshot.FeatureRevision);
+    hasAtomicSpans = anyAtomic;
     retainedNodeIds = null;
     RequiresRefresh = true;
     RebuildPresentation();
@@ -255,6 +356,7 @@ internal sealed class FsusMarkdownEditorProjectionState
   public void Reset()
   {
     snapshot = null;
+    hasAtomicSpans = false;
     retainedNodeIds = [];
     map = null;
     displayText = string.Empty;
@@ -270,36 +372,55 @@ internal sealed class FsusMarkdownEditorProjectionState
       return;
     }
     map = new(snapshot.Source, snapshot.Spans);
-    var output = new System.Text.StringBuilder(snapshot.Source.Length);
-    var cursor = 0;
-    foreach (var span in snapshot.Spans)
+    if (snapshot.Spans.Count == 0)
     {
-      if (span.SourceRange.Start > cursor)
-      {
-        output.Append(snapshot.Source, cursor, span.SourceRange.Start - cursor);
-      }
-      if (span.Kind != FsusMarkdownProjectionSpanKind.HiddenMarker)
-      {
-        output.Append(span.DisplayText);
-      }
-      cursor = span.SourceRange.End;
+      displayText = snapshot.Source;
+      return;
     }
-    if (cursor < snapshot.Source.Length)
-    {
-      output.Append(snapshot.Source, cursor, snapshot.Source.Length - cursor);
-    }
-    displayText = output.ToString();
+    displayText = string.Create(
+      map.VisualLength,
+      (snapshot.Source, snapshot.Spans),
+      static (dest, state) =>
+      {
+        var src = state.Source.AsSpan();
+        var spans = state.Spans;
+        var cursor = 0;
+        var written = 0;
+        for (var i = 0; i < spans.Count; i += 1)
+        {
+          var span = spans[i];
+          if (span.SourceRange.Start > cursor)
+          {
+            var segLen = span.SourceRange.Start - cursor;
+            src.Slice(cursor, segLen).CopyTo(dest.Slice(written, segLen));
+            written += segLen;
+          }
+          if (span.Kind != FsusMarkdownProjectionSpanKind.HiddenMarker && span.DisplayText.Length > 0)
+          {
+            span.DisplayText.AsSpan().CopyTo(dest.Slice(written, span.DisplayText.Length));
+            written += span.DisplayText.Length;
+          }
+          cursor = span.SourceRange.End;
+        }
+        if (cursor < src.Length)
+        {
+          var rem = src.Length - cursor;
+          src.Slice(cursor, rem).CopyTo(dest.Slice(written, rem));
+        }
+      });
   }
 
-  private static string? Validate(FsusMarkdownProjectionSnapshot candidate)
+  private static string? Validate(FsusMarkdownProjectionSnapshot candidate, out bool hasAtomic)
   {
+    hasAtomic = false;
     if (candidate.Spans is null)
     {
       return "invalid-projection";
     }
     var cursor = 0;
-    foreach (var span in candidate.Spans)
+    for (var i = 0; i < candidate.Spans.Count; i += 1)
     {
+      var span = candidate.Spans[i];
       if (span is null ||
         span.SourceRange is null ||
         string.IsNullOrWhiteSpace(span.NodeId) ||
@@ -316,11 +437,14 @@ internal sealed class FsusMarkdownEditorProjectionState
       {
         return "invalid-hidden-marker";
       }
-      if (span.Kind == FsusMarkdownProjectionSpanKind.Atomic &&
-        (span.DisplayText.Length == 0 ||
-          span.SourceRange.Start == span.SourceRange.End))
+      if (span.Kind == FsusMarkdownProjectionSpanKind.Atomic)
       {
-        return "invalid-atomic-presentation";
+        if (span.DisplayText.Length == 0 ||
+          span.SourceRange.Start == span.SourceRange.End)
+        {
+          return "invalid-atomic-presentation";
+        }
+        hasAtomic = true;
       }
       if (span.Kind == FsusMarkdownProjectionSpanKind.SourceFallback &&
         string.IsNullOrWhiteSpace(span.FallbackReason))

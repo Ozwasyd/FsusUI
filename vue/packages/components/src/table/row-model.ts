@@ -29,8 +29,8 @@ const getDefaultCollator = () => (cachedCollator ??= new Intl.Collator())
 
 const isSimplePropKey = (key: string) => !key.includes('.') && !key.includes('[')
 
-const f64Scratch = new Float64Array(1)
-const u32Scratch = new Uint32Array(f64Scratch.buffer)
+const f64Scratch = /*#__PURE__*/ new Float64Array(1)
+const u32Scratch = /*#__PURE__*/ (() => new Uint32Array(f64Scratch.buffer))()
 
 // 100% stable O(N) Float64 LSD Radix Sort over indices [0..n-1]
 const radixSortFiniteNumericIndices = (

@@ -423,16 +423,8 @@ export const throttle = <T extends (...args: any[]) => any>(
   return throttled
 }
 
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'area[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-  '[contenteditable="true"]',
-].join(',')
+const FOCUSABLE_SELECTOR =
+  'a[href],area[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"]),[contenteditable="true"]'
 
 export const getFocusableElements = (container: HTMLElement): HTMLElement[] => {
   const nodes = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)

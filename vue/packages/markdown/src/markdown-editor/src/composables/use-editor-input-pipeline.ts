@@ -49,9 +49,10 @@ import type {
 } from '../markdown-editor-writing-aids'
 import type { MarkdownEditorKernel } from '../kernel/editor-kernel'
 
-const PAIR_CHARS = new Set<string>(
-  MARKDOWN_PAIR_DEFAULTS.flatMap(([open, close]) => [open, close]),
-)
+const PAIR_CHARS = /*#__PURE__*/ (() =>
+  new Set<string>(
+    MARKDOWN_PAIR_DEFAULTS.flatMap(([open, close]) => [open, close]),
+  ))()
 
 export interface UseEditorInputPipelineOptions {
   readonly activeSlashIndex: Ref<number>

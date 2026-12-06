@@ -103,9 +103,9 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
   const liveWindow = ref<MarkdownLiveVirtualWindow | null>(null)
   const liveLayout = ref<MarkdownLiveLayoutPlan>(
     resolveMarkdownLiveLayoutStability({
-      anchorMap: editorAnchorMap?.value,
+      anchorMap: currentMode.value === 'live' ? editorAnchorMap?.value : undefined,
       documentIdentity,
-      projection: editorProjection.value,
+      projection: currentMode.value === 'live' ? editorProjection.value : undefined,
       revision: getRevision(),
       selection: getSelection(),
       source: editorValue.value,
@@ -116,7 +116,7 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
     resolveMarkdownLiveSyntaxReveal({
       documentIdentity,
       mode: currentMode.value,
-      projection: editorProjection.value,
+      projection: currentMode.value === 'live' ? editorProjection.value : undefined,
       selection: getSelection(),
       source: editorValue.value,
     }),
@@ -252,13 +252,18 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
       readonly reducedMotion?: boolean
     } = {},
   ) => {
+    const gesture = extras.gesture ?? layoutGesture.value
+    const composing = isComposing.value
+    // When composing or yielding to a scroll/wheel/touch gesture, resolveMarkdownLiveLayoutStability
+    // returns early without reading anchorMap or projection — avoid forcing a cold rebuild.
+    const skipProjection = composing || Boolean(gesture)
     const plan = resolveMarkdownLiveLayoutStability({
-      anchorMap: editorAnchorMap?.value,
-      composing: isComposing.value,
+      anchorMap: skipProjection ? undefined : editorAnchorMap?.value,
+      composing,
       documentIdentity,
-      gesture: extras.gesture ?? layoutGesture.value,
+      gesture,
       previousAnchor: liveLayout.value.anchor,
-      projection: editorProjection.value,
+      projection: skipProjection ? undefined : editorProjection.value,
       reducedMotion: extras.reducedMotion,
       revision: getRevision(),
       selection: getSelection(),
@@ -273,9 +278,11 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
   const refreshLiveWindow = (
     origin: 'input' | 'document-switch' | 'mode-switch' | 'feature' | 'initial',
   ) => {
+    if (currentMode.value !== 'live') return
     frameScheduler.schedule({
       key: 'virtual-window',
       measure: () => {
+        if (currentMode.value !== 'live') return
         virtualWindowNext = resolveMarkdownLiveVirtualWindow({
           documentIdentity,
           origin,
@@ -616,7 +623,7 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
   }
 
   const mountViewportListeners = () => {
-    refreshLiveWindow('initial')
+    if (currentMode.value === 'live') refreshLiveWindow('initial')
     updateVisualViewportHeight()
     refreshTypewriterResizeObserver()
     if (typeof window === 'undefined') return

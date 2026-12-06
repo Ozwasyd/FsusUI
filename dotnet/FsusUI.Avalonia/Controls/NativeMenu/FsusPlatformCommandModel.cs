@@ -89,7 +89,13 @@ public static class FsusNativeMenuMetadata
     string? commandId,
     string automationName)
   {
-    Items.Remove(item);
+    if (Items.TryGetValue(item, out var existing))
+    {
+      existing.Role = role;
+      existing.CommandId = commandId;
+      existing.AutomationName = automationName;
+      return;
+    }
     Items.Add(item, new Metadata(role, commandId, automationName));
   }
 
@@ -98,9 +104,9 @@ public static class FsusNativeMenuMetadata
     string? commandId,
     string automationName)
   {
-    public FsusPlatformRole Role { get; } = role;
-    public string? CommandId { get; } = commandId;
-    public string AutomationName { get; } = automationName;
+    public FsusPlatformRole Role { get; set; } = role;
+    public string? CommandId { get; set; } = commandId;
+    public string AutomationName { get; set; } = automationName;
   }
 }
 

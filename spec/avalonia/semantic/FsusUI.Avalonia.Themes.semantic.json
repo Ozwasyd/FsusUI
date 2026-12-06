@@ -4,11 +4,11 @@
   "source": {
     "toolVersion": "FsusUI.Avalonia.ApiTool@1.8.0",
     "assemblyVersion": "0.0.0.0",
-    "inputTreeHash": "5798b06c796903e06f72d9d10785a26df11d3e2bcdcaccf0e4c30f70cf2db174",
+    "inputTreeHash": "8200b0ac1e6d8358ee4dc47dac0565bf42e5cd15127e1cba283bd565020c0a0c",
     "compilerOptionsHash": "7e5271d568360ccb03852002c427b2d740466121049706513eb89a731476ad09",
     "dependencyVersionHash": "b0acaf728062500d48b252b58655a9fad423f83f197e79ddcdfff680a80ab71e",
     "contractSchemaVersion": "2.0.0",
-    "outputHash": "0df11321fdc56049d54cfe1c8f186638ed86054ce5ed07eec9d83e3d97b20ae0"
+    "outputHash": "f06d9329803a99ab0dd9dc464cc0786d84aef41a79c6e08fe6098988654a913b"
   },
   "semanticTypes": [
     {
@@ -249,10 +249,8 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "$\u0022{ModeName(currentMode)}, {VisibleLabels.Count.ToString(CultureInfo.InvariantCulture)} modes\u0022",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusThemeModeToggle.VisibleLabels"
-            ],
+            "valueExpression": "$\u0022{ModeName(currentMode)}, {ModeOrder.Length.ToString(CultureInfo.InvariantCulture)} modes\u0022",
+            "publicDependencies": [],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusThemeModeToggle.SyncState"
           }
         ]

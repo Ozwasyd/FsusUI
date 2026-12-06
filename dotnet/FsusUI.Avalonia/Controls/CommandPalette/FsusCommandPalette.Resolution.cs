@@ -60,6 +60,7 @@ public partial class FsusCommandPalette
     resultsList.ItemProvider = BuildResultRow;
     resultsList.RecyclingItemProvider = BindOrBuildResultRow;
     resultsList.ContainerPrepared = SyncResultContainer;
+    resultsList.ContainerRecycled = OnResultContainerRecycled;
 
     statusText.Classes.Add("fsus-command-palette-status");
     statusText.TextWrapping = TextWrapping.Wrap;
@@ -80,10 +81,17 @@ public partial class FsusCommandPalette
     AutomationProperties.SetAccessibilityView(this, AccessibilityView.Control);
   }
 
+  private const int MaxPooledResultRows = 32;
+  private readonly List<ResolvedEntry> entriesScratch = [];
+  private readonly Stack<Grid> recycledRowPool = [];
   private readonly HashSet<FsusPlatformCommand> subscribedCommandSet = [];
   private readonly Dictionary<int, ContainerSyncCache> containerSyncCaches = [];
   private TaskCompletionSource? searchSettledSource;
   private bool commandRefreshQueued;
+  private int lastActiveStateIdx = -1;
+  private bool lastEmptyState;
+  private bool lastNestedState;
+  private bool stateClassFlagsInitialized;
   private string? lastStatusText;
   private string? lastItemStatus;
   private string? lastAccessibleName;
@@ -187,7 +195,7 @@ public partial class FsusCommandPalette
     Application.Current?.ApplicationLifetime is not null &&
     !Dispatcher.UIThread.CheckAccess();
 
-  private IEnumerable<ResolvedEntry> ResolveLocalEntries(string query)
+  private void ResolveLocalEntries(string query, List<ResolvedEntry> target)
   {
     var nodes = navigationPath.Count == 0
       ? CommandTree ?? []
@@ -224,7 +232,7 @@ public partial class FsusCommandPalette
       }
       if (!hasQuery || Matches(entry.Result, query))
       {
-        yield return entry;
+        target.Add(entry);
       }
     }
   }
@@ -236,9 +244,24 @@ public partial class FsusCommandPalette
     var id = command?.Id;
     if (string.IsNullOrWhiteSpace(id))
     {
-      id = string.IsNullOrWhiteSpace(node.Id)
-        ? $"group:{string.Join("/", CurrentPath.Append(label))}"
-        : node.Id;
+      if (!string.IsNullOrWhiteSpace(node.Id))
+      {
+        id = node.Id;
+      }
+      else if (navigationPath.Count == 0)
+      {
+        id = $"group:{label}";
+      }
+      else
+      {
+        var sb = new System.Text.StringBuilder("group:");
+        for (var i = 0; i < navigationPath.Count; i += 1)
+        {
+          _ = sb.Append(ResolveHeader(navigationPath[i])).Append('/');
+        }
+        _ = sb.Append(label);
+        id = sb.ToString();
+      }
     }
 
     var hasChildren = false;
@@ -352,7 +375,18 @@ public partial class FsusCommandPalette
     resultsList.EmptyText = EmptyText;
     resultsList.RefreshWindow();
     AttachCommandSubscriptions();
-    SyncSelection();
+    ScrollSelectedIntoView();
+    SyncState();
+  }
+
+  private void OnResultContainerRecycled(FsusVirtualListItemContainer container)
+  {
+    if (container.Content is Grid grid &&
+      grid.Tag is ResultRowSlots &&
+      recycledRowPool.Count < MaxPooledResultRows)
+    {
+      recycledRowPool.Push(grid);
+    }
   }
 
   private object BindOrBuildResultRow(int index, object? existingContent)
@@ -361,6 +395,12 @@ public partial class FsusCommandPalette
     {
       UpdateResultRowSlots(slots, resolvedEntries[index].Result);
       return existingGrid;
+    }
+
+    if (recycledRowPool.TryPop(out var pooledGrid) && pooledGrid.Tag is ResultRowSlots pooledSlots)
+    {
+      UpdateResultRowSlots(pooledSlots, resolvedEntries[index].Result);
+      return pooledGrid;
     }
 
     return BuildResultRow(index);
@@ -748,22 +788,53 @@ public partial class FsusCommandPalette
       FsusCommandPaletteState.Failed => 4,
       _ => 0,
     };
-    var activeClass = PaletteStateClasses[activeIdx];
-    for (var i = 0; i < PaletteStateClasses.Length; i += 1)
+    if (lastActiveStateIdx != activeIdx)
     {
-      if (i != activeIdx)
+      var activeClass = PaletteStateClasses[activeIdx];
+      for (var i = 0; i < PaletteStateClasses.Length; i += 1)
       {
-        FsusComponentClasses.Ensure(this, PaletteStateClasses[i], false);
+        if (i != activeIdx)
+        {
+          FsusComponentClasses.Ensure(this, PaletteStateClasses[i], false);
+        }
+      }
+      FsusComponentClasses.Ensure(this, activeClass, true);
+      lastActiveStateIdx = activeIdx;
+    }
+    var isEmpty = resolvedEntries.Count == 0;
+    if (!stateClassFlagsInitialized || lastEmptyState != isEmpty)
+    {
+      lastEmptyState = isEmpty;
+      FsusComponentClasses.Ensure(this, "fsus-empty", isEmpty);
+    }
+    var isNested = navigationPath.Count > 0;
+    if (!stateClassFlagsInitialized || lastNestedState != isNested)
+    {
+      lastNestedState = isNested;
+      FsusComponentClasses.Ensure(this, "fsus-nested", isNested);
+    }
+    stateClassFlagsInitialized = true;
+
+    if (navigationRow.IsVisible != isNested) navigationRow.IsVisible = isNested;
+    if (backButton.IsVisible != isNested) backButton.IsVisible = isNested;
+    var nextPathText = string.Empty;
+    if (isNested)
+    {
+      if (navigationPath.Count == 1)
+      {
+        nextPathText = ResolveHeader(navigationPath[0]);
+      }
+      else
+      {
+        var sb = new System.Text.StringBuilder();
+        for (var i = 0; i < navigationPath.Count; i += 1)
+        {
+          if (i > 0) _ = sb.Append(" / ");
+          _ = sb.Append(ResolveHeader(navigationPath[i]));
+        }
+        nextPathText = sb.ToString();
       }
     }
-    FsusComponentClasses.Ensure(this, activeClass, true);
-    FsusComponentClasses.Ensure(this, "fsus-empty", resolvedEntries.Count == 0);
-    FsusComponentClasses.Ensure(this, "fsus-nested", navigationPath.Count > 0);
-
-    var isNested = navigationPath.Count > 0;
-    navigationRow.IsVisible = isNested;
-    backButton.IsVisible = isNested;
-    var nextPathText = isNested ? string.Join(" / ", CurrentPath) : string.Empty;
     if (!string.Equals(pathText.Text, nextPathText, StringComparison.Ordinal))
     {
       pathText.Text = nextPathText;

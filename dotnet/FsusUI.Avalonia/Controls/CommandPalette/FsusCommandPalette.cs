@@ -208,11 +208,39 @@ public partial class FsusCommandPalette : ContentControl, IFsusOverlayLifecycle
 
   public string? FailureMessage { get; private set; }
 
-  public IReadOnlyList<string> CurrentPath =>
-    navigationPath.Select(ResolveHeader).ToArray();
+  public IReadOnlyList<string> CurrentPath
+  {
+    get
+    {
+      if (navigationPath.Count == 0)
+      {
+        return [];
+      }
+      var headers = new string[navigationPath.Count];
+      for (var i = 0; i < navigationPath.Count; i += 1)
+      {
+        headers[i] = ResolveHeader(navigationPath[i]);
+      }
+      return headers;
+    }
+  }
 
-  public IReadOnlyList<FsusCommandPaletteResult> Results =>
-    resolvedEntries.Select((entry) => entry.Result).ToArray();
+  public IReadOnlyList<FsusCommandPaletteResult> Results
+  {
+    get
+    {
+      if (resolvedEntries.Count == 0)
+      {
+        return [];
+      }
+      var results = new FsusCommandPaletteResult[resolvedEntries.Count];
+      for (var i = 0; i < resolvedEntries.Count; i += 1)
+      {
+        results[i] = resolvedEntries[i].Result;
+      }
+      return results;
+    }
+  }
 
   public FsusOverlayEntry? OverlayEntry { get; private set; }
 
@@ -302,29 +330,129 @@ public partial class FsusCommandPalette : ContentControl, IFsusOverlayLifecycle
 
     searchCancellation?.Cancel();
     searchCancellation?.Dispose();
-    searchCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-    var localCancellation = searchCancellation;
+    searchCancellation = null;
     var version = ++searchVersion;
     var query = Query.Trim();
-    var providerList = navigationPath.Count == 0
-      ? Providers?.ToArray() ?? []
-      : [];
+    FsusCommandPaletteProvider[] providerList = [];
+    if (navigationPath.Count == 0 && Providers is { } providers)
+    {
+      if (providers is FsusCommandPaletteProvider[] arr)
+      {
+        providerList = arr;
+      }
+      else if (providers is ICollection<FsusCommandPaletteProvider> coll)
+      {
+        if (coll.Count > 0)
+        {
+          providerList = new FsusCommandPaletteProvider[coll.Count];
+          coll.CopyTo(providerList, 0);
+        }
+      }
+      else
+      {
+        List<FsusCommandPaletteProvider>? temp = null;
+        foreach (var provider in providers)
+        {
+          (temp ??= []).Add(provider);
+        }
+        if (temp is not null)
+        {
+          providerList = temp.ToArray();
+        }
+      }
+    }
 
-    SetState(
-      providerList.Length > 0
-        ? FsusCommandPaletteState.Searching
-        : FsusCommandPaletteState.Ready);
+    if (providerList.Length == 0)
+    {
+      if (cancellationToken.IsCancellationRequested)
+      {
+        if (!IsOpen || State != FsusCommandPaletteState.Searching)
+        {
+          SignalSearchSettled();
+        }
+        return;
+      }
+
+      try
+      {
+        var entries = entriesScratch;
+        entries.Clear();
+        ResolveLocalEntries(query, entries);
+        if (cancellationToken.IsCancellationRequested || version != searchVersion)
+        {
+          return;
+        }
+        if (!ShouldInvokeOnDispatcher())
+        {
+          ApplyResults(entries);
+          FailureMessage = null;
+          SetState(IsOpen ? FsusCommandPaletteState.Ready : FsusCommandPaletteState.Closed);
+        }
+        else
+        {
+          var snapshot = entries.ToArray();
+          await Dispatcher.UIThread.InvokeAsync(() =>
+          {
+            if (cancellationToken.IsCancellationRequested || version != searchVersion)
+            {
+              return;
+            }
+            ApplyResults(snapshot);
+            FailureMessage = null;
+            SetState(IsOpen ? FsusCommandPaletteState.Ready : FsusCommandPaletteState.Closed);
+          });
+        }
+      }
+      catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+      {
+        if (!IsOpen || State != FsusCommandPaletteState.Searching)
+        {
+          SignalSearchSettled();
+        }
+      }
+      catch (Exception exception)
+      {
+        if (cancellationToken.IsCancellationRequested || version != searchVersion || !IsOpen)
+        {
+          return;
+        }
+
+        await OnUiThreadAsync(() =>
+        {
+          ApplyResults([]);
+          FailureMessage = exception.Message;
+          SetState(FsusCommandPaletteState.Failed);
+          Failed?.Invoke(
+            this,
+            new FsusCommandPaletteFailedEventArgs(
+              FsusCommandPaletteFailureStage.Search,
+              null,
+              exception));
+        });
+      }
+      return;
+    }
+
+    searchCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    var localCancellation = searchCancellation;
+    SetState(FsusCommandPaletteState.Searching);
 
     try
     {
-      var entries = ResolveLocalEntries(query).ToList();
-      if (providerList.Length > 0)
+      var entries = new List<ResolvedEntry>();
+      ResolveLocalEntries(query, entries);
+      var tasks = new Task<IReadOnlyList<FsusPlatformCommand>>[providerList.Length];
+      for (var i = 0; i < providerList.Length; i += 1)
       {
-        var providerResults = await Task.WhenAll(
-          providerList.Select((provider) =>
-            provider(query, localCancellation.Token).AsTask()));
-        foreach (var command in providerResults.SelectMany((commands) => commands))
+        tasks[i] = providerList[i](query, localCancellation.Token).AsTask();
+      }
+      var providerResults = await Task.WhenAll(tasks);
+      for (var p = 0; p < providerResults.Length; p += 1)
+      {
+        var commands = providerResults[p];
+        for (var c = 0; c < commands.Count; c += 1)
         {
+          var command = commands[c];
           if (command.IsEffectivelyVisible && Matches(command, query))
           {
             entries.Add(ResolveProviderEntry(command));
@@ -339,19 +467,28 @@ public partial class FsusCommandPalette : ContentControl, IFsusOverlayLifecycle
         return;
       }
 
-      await OnUiThreadAsync(() =>
+      if (!ShouldInvokeOnDispatcher())
       {
-        if (
-          localCancellation.IsCancellationRequested ||
-          version != searchVersion)
-        {
-          return;
-        }
-
         ApplyResults(entries);
         FailureMessage = null;
         SetState(IsOpen ? FsusCommandPaletteState.Ready : FsusCommandPaletteState.Closed);
-      });
+      }
+      else
+      {
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+          if (
+            localCancellation.IsCancellationRequested ||
+            version != searchVersion)
+          {
+            return;
+          }
+
+          ApplyResults(entries);
+          FailureMessage = null;
+          SetState(IsOpen ? FsusCommandPaletteState.Ready : FsusCommandPaletteState.Closed);
+        });
+      }
     }
     catch (OperationCanceledException) when (localCancellation.IsCancellationRequested)
     {
@@ -529,6 +666,7 @@ public partial class FsusCommandPalette : ContentControl, IFsusOverlayLifecycle
     overlayHost = null;
     navigationPath.Clear();
     resolvedEntries.Clear();
+    recycledRowPool.Clear();
     SelectedIndex = -1;
     FailureMessage = null;
     SetState(FsusCommandPaletteState.Closed);
@@ -564,10 +702,18 @@ public partial class FsusCommandPalette : ContentControl, IFsusOverlayLifecycle
       return;
     }
 
-    var container = e.Source as FsusVirtualListItemContainer ??
-      (e.Source as Visual)?.GetVisualAncestors()
-        .OfType<FsusVirtualListItemContainer>()
-        .FirstOrDefault();
+    var container = e.Source as FsusVirtualListItemContainer;
+    if (container is null && e.Source is Visual sourceVisual)
+    {
+      for (var current = sourceVisual.GetVisualParent(); current is not null; current = current.GetVisualParent())
+      {
+        if (current is FsusVirtualListItemContainer found)
+        {
+          container = found;
+          break;
+        }
+      }
+    }
     if (container is null || container.Index < 0 || container.Index >= resolvedEntries.Count)
     {
       return;

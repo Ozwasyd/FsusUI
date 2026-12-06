@@ -2,7 +2,6 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, unref } from 'vu
 import type { MaybeRef } from 'vue'
 import {
   createFsusRafRefreshSampler,
-  estimateFsusRenderRefreshProfile,
   normalizeHardwareMode,
   positive,
   readRenderPipelineNow,
@@ -44,10 +43,13 @@ const supportsCssProperty = (property: string, value: string) => {
   return result
 }
 
-const DEFAULT_60HZ_REFRESH_PROFILE: FsusRenderRefreshProfile =
-  /*#__PURE__*/ estimateFsusRenderRefreshProfile(
-    Array.from({ length: 12 }, () => 1000 / 60),
-  )
+const DEFAULT_60HZ_REFRESH_PROFILE: FsusRenderRefreshProfile = {
+  framePeriodMs: 16.67,
+  hz: 60,
+  mainThreadBudgetMs: 7.5,
+  rafDriftMs: 0,
+  sampleCount: 12,
+}
 
 const supportsCompositorTransforms = () =>
   typeof CSS === 'undefined'
