@@ -323,15 +323,16 @@ public class FsusTableV2 : ContentControl
       realizedRowStartIndex,
       realizedRowCount,
       rowCount,
-      Math.Max(FrozenRowCount, FixedData.Count),
-      null);
+      FrozenRowCount,
+      FixedData.Count > 0 ? Enumerable.Range(0, FixedData.Count) : null);
     List<int>? fixedColumns = null;
     for (var colIndex = 0; colIndex < Columns.Count; colIndex += 1)
     {
-      if (Columns[colIndex].Fixed != FsusDataTableFixedColumn.None)
+      var entry = (column: Columns[colIndex], index: colIndex);
+      if (entry.column.Fixed != FsusDataTableFixedColumn.None)
       {
         fixedColumns ??= [];
-        fixedColumns.Add(colIndex);
+        fixedColumns.Add(entry.index);
       }
     }
     var columns = ResolveAxisIndices(
