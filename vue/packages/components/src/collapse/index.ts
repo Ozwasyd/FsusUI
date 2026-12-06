@@ -15,29 +15,31 @@ import { addUnit, FSUS_KEY } from '@fsusui/core'
 import { FsusIcon } from '@fsusui/icons'
 
 interface CarouselCtx {
-  activeIndex: number
-  count: number
-  type: 'default' | 'card'
-  direction: 'horizontal' | 'vertical'
-  loop: boolean
+  activeIndex: ComputedRef<number>
+  count: ComputedRef<number>
+  type: ComputedRef<'default' | 'card'>
+  direction: ComputedRef<'horizontal' | 'vertical'>
+  loop: ComputedRef<boolean>
   setActive: (idx: number) => void
   register: () => number
 }
-const CAROUSEL_KEY: InjectionKey<ComputedRef<CarouselCtx>> = Symbol('fsus-carousel')
+const CAROUSEL_KEY: InjectionKey<CarouselCtx> = Symbol('fsus-carousel')
 
 export const FsusCarouselItem = defineComponent({
   name: 'FsusCarouselItem',
   setup(_, { slots }) {
     const ctx = inject(CAROUSEL_KEY, undefined)
-    const index = ctx ? ctx.value.register() : 0
+    const index = ctx ? ctx.register() : 0
 
     const stage = computed<'active' | 'prev' | 'next' | 'hidden'>(() => {
-      const c = ctx?.value
-      if (!c) return 'active'
-      if (c.activeIndex === index) return 'active'
-      if (c.type !== 'card' || c.count <= 1) return 'hidden'
-      const prevIdx = c.loop ? (c.activeIndex - 1 + c.count) % c.count : c.activeIndex - 1
-      const nextIdx = c.loop ? (c.activeIndex + 1) % c.count : c.activeIndex + 1
+      if (!ctx) return 'active'
+      const cur = ctx.activeIndex.value
+      if (cur === index) return 'active'
+      const total = ctx.count.value
+      if (ctx.type.value !== 'card' || total <= 1) return 'hidden'
+      const isLoop = ctx.loop.value
+      const prevIdx = isLoop ? (cur - 1 + total) % total : cur - 1
+      const nextIdx = isLoop ? (cur + 1) % total : cur + 1
       if (index === nextIdx) return 'next'
       if (index === prevIdx) return 'prev'
       return 'hidden'
@@ -52,8 +54,8 @@ export const FsusCarouselItem = defineComponent({
           'data-stage': stage.value,
           'aria-hidden': stage.value === 'hidden' ? 'true' : undefined,
           onClick: () => {
-            if (ctx?.value.type === 'card' && (stage.value === 'prev' || stage.value === 'next')) {
-              ctx.value.setActive(index)
+            if (ctx?.type.value === 'card' && (stage.value === 'prev' || stage.value === 'next')) {
+              ctx.setActive(index)
             }
           },
         },
@@ -78,7 +80,7 @@ export const FsusCarousel = defineComponent({
   setup(props, { emit, slots, expose }) {
     const activeIndex = ref(props.initialIndex)
     const count = ref(0)
-    const hovered = ref(false)
+    let hovered = false
     let timer: ReturnType<typeof setInterval> | undefined
 
     const setActive = (idx: number) => {
@@ -98,7 +100,7 @@ export const FsusCarousel = defineComponent({
       if (!props.autoplay) return
       stopTimer()
       timer = setInterval(() => {
-        if (!props.pauseOnHover || !hovered.value) next()
+        if (!props.pauseOnHover || !hovered) next()
       }, props.interval)
     }
 
@@ -132,18 +134,15 @@ export const FsusCarousel = defineComponent({
       }
     }
 
-    provide(
-      CAROUSEL_KEY,
-      computed(() => ({
-        activeIndex: activeIndex.value,
-        count: count.value,
-        type: props.type,
-        direction: props.direction,
-        loop: props.loop,
-        setActive,
-        register: () => count.value++,
-      })),
-    )
+    provide(CAROUSEL_KEY, {
+      activeIndex: computed(() => activeIndex.value),
+      count: computed(() => count.value),
+      type: computed(() => props.type),
+      direction: computed(() => props.direction),
+      loop: computed(() => props.loop),
+      setActive,
+      register: () => count.value++,
+    })
 
     expose({ next, prev, setActive })
 
@@ -156,8 +155,8 @@ export const FsusCarousel = defineComponent({
           'data-type': props.type,
           'data-direction': props.direction,
           style: { height: addUnit(props.height) },
-          onMouseenter: () => (hovered.value = true),
-          onMouseleave: () => (hovered.value = false),
+          onMouseenter: () => (hovered = true),
+          onMouseleave: () => (hovered = false),
           onKeydown,
         },
         [
@@ -204,10 +203,10 @@ export const FsusCarousel = defineComponent({
 })
 
 interface CollapseCtx {
-  activeNames: Array<string | number>
+  activeSet: ComputedRef<Set<string | number>>
   toggle: (name: string | number) => void
 }
-const COLLAPSE_KEY: InjectionKey<ComputedRef<CollapseCtx>> = Symbol('fsus-collapse')
+const COLLAPSE_KEY: InjectionKey<CollapseCtx> = Symbol('fsus-collapse')
 
 export const FsusCollapse = defineComponent({
   name: 'FsusCollapse',
@@ -228,8 +227,10 @@ export const FsusCollapse = defineComponent({
           : [],
     )
 
+    const activeSet = computed(() => new Set(activeNames.value))
+
     const toggle = (name: string | number) => {
-      const isOpen = activeNames.value.includes(name)
+      const isOpen = activeSet.value.has(name)
       const next = props.accordion
         ? isOpen
           ? ''
@@ -241,10 +242,7 @@ export const FsusCollapse = defineComponent({
       emit('change', next)
     }
 
-    provide(
-      COLLAPSE_KEY,
-      computed(() => ({ activeNames: activeNames.value, toggle })),
-    )
+    provide(COLLAPSE_KEY, { activeSet, toggle })
 
     return () => h('div', { class: 'fsus-collapse' }, slots.default?.())
   },
@@ -259,7 +257,7 @@ export const FsusCollapseItem = defineComponent({
   },
   setup(props, { slots }) {
     const ctx = inject(COLLAPSE_KEY, undefined)
-    const isOpen = computed(() => Boolean(ctx?.value.activeNames.includes(props.name)))
+    const isOpen = computed(() => Boolean(ctx?.activeSet.value.has(props.name)))
     return () =>
       h('div', { class: 'fsus-collapse__item', 'data-open': isOpen.value ? '' : undefined }, [
         h(
@@ -269,7 +267,7 @@ export const FsusCollapseItem = defineComponent({
             class: 'fsus-collapse__header',
             'aria-expanded': isOpen.value ? 'true' : 'false',
             disabled: props.disabled,
-            onClick: () => !props.disabled && ctx?.value.toggle(props.name),
+            onClick: () => !props.disabled && ctx?.toggle(props.name),
           },
           [
             h('span', { class: 'fsus-collapse__title' }, slots.title ? slots.title() : props.title),

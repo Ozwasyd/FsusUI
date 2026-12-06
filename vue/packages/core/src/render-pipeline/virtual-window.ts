@@ -83,12 +83,14 @@ export const useFsusVirtualWindow = <TUnit>(options: {
     return {
       elementKeys: new WeakMap<Element, string>(),
       estimatedSizes,
+      evictableMeasured: new Set<string>(),
       index: new FsusVirtualSizeIndex(values),
       keys,
       keyToIndex,
       measuredSizes: new Map<string, number>(),
       observedElements: new Map<string, HTMLElement>(),
       pendingMeasurements: new Map<string, number>(),
+      pendingRefReads: new Map<string, HTMLElement>(),
     }
   }
 
@@ -162,7 +164,10 @@ export const useFsusVirtualWindow = <TUnit>(options: {
             : (variableState?.index.get(index) ?? 0)
         items.push({
           index,
-          key: options.getKey(unit, index),
+          key:
+            fixedItemSize > 0
+              ? options.getKey(unit, index)
+              : (variableState?.keys[index] ?? options.getKey(unit, index)),
           offset,
           size,
           unit,
@@ -207,7 +212,16 @@ export const useFsusVirtualWindow = <TUnit>(options: {
 
   const flushMeasurements = () => {
     measurementFrame = 0
-    if (!variableState?.pendingMeasurements.size) return
+    if (!variableState) return
+    if (variableState.pendingRefReads.size > 0) {
+      for (const [key, element] of variableState.pendingRefReads) {
+        if (!variableState.pendingMeasurements.has(key)) {
+          variableState.pendingMeasurements.set(key, element.offsetHeight)
+        }
+      }
+      variableState.pendingRefReads.clear()
+    }
+    if (!variableState.pendingMeasurements.size) return
 
     const batchSize = Math.max(
       1,
@@ -233,6 +247,10 @@ export const useFsusVirtualWindow = <TUnit>(options: {
 
       variableState.measuredSizes.delete(key)
       variableState.measuredSizes.set(key, nextSize)
+      if (!variableState.observedElements.has(key)) {
+        variableState.evictableMeasured.delete(key)
+        variableState.evictableMeasured.add(key)
+      }
       changed = variableState.index.update(index, nextSize) || changed
       if (index < anchorIndex) scrollCorrection += nextSize - previous
     }
@@ -241,16 +259,19 @@ export const useFsusVirtualWindow = <TUnit>(options: {
       1,
       Math.floor(positive(unref(options.measurementCacheLimit), 2048)),
     )
-    for (const [key] of variableState.measuredSizes) {
-      if (variableState.measuredSizes.size <= cacheLimit) break
-      if (variableState.observedElements.has(key)) continue
-      variableState.measuredSizes.delete(key)
-      const index = variableState.keyToIndex.get(key)
-      if (index === undefined) continue
-      const previous = variableState.index.get(index)
-      const estimate = variableState.estimatedSizes[index] ?? previous
-      changed = variableState.index.update(index, estimate) || changed
-      if (index < anchorIndex) scrollCorrection += estimate - previous
+    if (variableState.measuredSizes.size > cacheLimit) {
+      for (const key of variableState.evictableMeasured) {
+        if (variableState.measuredSizes.size <= cacheLimit) break
+        variableState.evictableMeasured.delete(key)
+        if (variableState.observedElements.has(key)) continue
+        variableState.measuredSizes.delete(key)
+        const index = variableState.keyToIndex.get(key)
+        if (index === undefined) continue
+        const previous = variableState.index.get(index)
+        const estimate = variableState.estimatedSizes[index] ?? previous
+        changed = variableState.index.update(index, estimate) || changed
+        if (index < anchorIndex) scrollCorrection += estimate - previous
+      }
     }
 
     if (changed) indexVersion.value += 1
@@ -281,9 +302,7 @@ export const useFsusVirtualWindow = <TUnit>(options: {
     }
   }
 
-  const queueMeasurement = (key: string, size: number) => {
-    if (!variableState) return
-    variableState.pendingMeasurements.set(key, size)
+  const scheduleMeasurementFlush = () => {
     if (!measurementFrame) {
       if (typeof requestAnimationFrame === 'function') {
         measurementFrame = requestAnimationFrame(flushMeasurements)
@@ -291,6 +310,19 @@ export const useFsusVirtualWindow = <TUnit>(options: {
         flushMeasurements()
       }
     }
+  }
+
+  const queueMeasurement = (key: string, size: number) => {
+    if (!variableState) return
+    variableState.pendingRefReads.delete(key)
+    variableState.pendingMeasurements.set(key, size)
+    scheduleMeasurementFlush()
+  }
+
+  const queueRefRead = (key: string, element: HTMLElement) => {
+    if (!variableState) return
+    variableState.pendingRefReads.set(key, element)
+    scheduleMeasurementFlush()
   }
 
   const setUnitRef = (key: string, element: Element | null) => {
@@ -301,6 +333,11 @@ export const useFsusVirtualWindow = <TUnit>(options: {
       resizeObserver?.unobserve(previousElement)
       variableState.elementKeys.delete(previousElement)
       variableState.observedElements.delete(key)
+      variableState.pendingRefReads.delete(key)
+      if (variableState.measuredSizes.has(key)) {
+        variableState.evictableMeasured.delete(key)
+        variableState.evictableMeasured.add(key)
+      }
     }
 
     if (!(element instanceof HTMLElement)) return
@@ -309,10 +346,16 @@ export const useFsusVirtualWindow = <TUnit>(options: {
     if (previousKey && previousKey !== key) {
       variableState.observedElements.delete(previousKey)
       variableState.pendingMeasurements.delete(previousKey)
+      variableState.pendingRefReads.delete(previousKey)
+      if (variableState.measuredSizes.has(previousKey)) {
+        variableState.evictableMeasured.delete(previousKey)
+        variableState.evictableMeasured.add(previousKey)
+      }
     }
     variableState.observedElements.set(key, element)
+    variableState.evictableMeasured.delete(key)
     variableState.elementKeys.set(element, key)
-    queueMeasurement(key, element.offsetHeight)
+    queueRefRead(key, element)
 
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver ??= new ResizeObserver((entries) => {
@@ -337,67 +380,74 @@ export const useFsusVirtualWindow = <TUnit>(options: {
     const previousStart = range.value.start
     const anchorKey = variableState.keys[previousStart]
     const anchorDelta = scrollOffset.value - offsetForIndex(previousStart)
-    const nextKeys: string[] = []
-    const seen = new Set<string>()
-    for (let index = 0; index < nextUnits.length; index += 1) {
-      const unit = nextUnits[index]
-      if (unit === undefined) continue
-      const key = options.getKey(unit, index)
-      if (seen.has(key)) {
-        throw new Error(`useFsusVirtualWindow requires unique keys: ${key}`)
-      }
-      seen.add(key)
-      nextKeys.push(key)
-    }
+    const prevLen = variableState.keys.length
+    const nextLen = nextUnits.length
+    const sharedLength = Math.min(prevLen, nextLen)
 
-    const sharedLength = Math.min(variableState.keys.length, nextKeys.length)
+    // Fast prefix check without allocating a full Set<string>(nextLen) when keys match in place
     let prefixMatches = true
     for (let index = 0; index < sharedLength; index += 1) {
-      if (variableState.keys[index] !== nextKeys[index]) {
+      const unit = nextUnits[index]
+      if (unit === undefined || options.getKey(unit, index) !== variableState.keys[index]) {
         prefixMatches = false
         break
       }
     }
 
-    if (prefixMatches && nextKeys.length >= variableState.keys.length) {
+    if (prefixMatches && nextLen >= prevLen) {
+      const addedKeys: string[] = []
+      const addedSet = nextLen - prevLen > 1 ? new Set<string>() : null
+      for (let index = prevLen; index < nextLen; index += 1) {
+        const unit = nextUnits[index]
+        if (unit === undefined) continue
+        const key = options.getKey(unit, index)
+        if (variableState.keyToIndex.has(key) || (addedSet !== null && addedSet.has(key))) {
+          throw new Error(`useFsusVirtualWindow requires unique keys: ${key}`)
+        }
+        addedSet?.add(key)
+        addedKeys.push(key)
+      }
       for (let index = 0; index < sharedLength; index += 1) {
         const unit = nextUnits[index]
         if (unit === undefined) continue
         const estimate = positive(options.estimateSize(unit, index), 1)
-        variableState.estimatedSizes[index] = estimate
-        if (!variableState.measuredSizes.has(nextKeys[index] ?? '')) {
-          variableState.index.update(index, estimate)
+        if (variableState.estimatedSizes[index] !== estimate) {
+          variableState.estimatedSizes[index] = estimate
+          if (!variableState.measuredSizes.has(variableState.keys[index] ?? '')) {
+            variableState.index.update(index, estimate)
+          }
         }
       }
-      for (
-        let index = variableState.keys.length;
-        index < nextKeys.length;
-        index += 1
-      ) {
-        const unit = nextUnits[index]
-        const key = nextKeys[index]
-        if (unit === undefined || key === undefined) continue
-        const estimate = positive(options.estimateSize(unit, index), 1)
-        variableState.keys.push(key)
-        variableState.keyToIndex.set(key, index)
-        variableState.estimatedSizes.push(estimate)
-        variableState.index.append(estimate)
+      if (addedKeys.length > 0) {
+        const addedValues: number[] = new Array(addedKeys.length)
+        let addedPos = 0
+        for (let index = prevLen; index < nextLen; index += 1) {
+          const unit = nextUnits[index]
+          if (unit === undefined) continue
+          const key = addedKeys[addedPos]!
+          const estimate = positive(options.estimateSize(unit, index), 1)
+          const targetIndex = variableState.keys.length
+          variableState.keys.push(key)
+          variableState.keyToIndex.set(key, targetIndex)
+          variableState.estimatedSizes.push(estimate)
+          addedValues[addedPos] = estimate
+          addedPos += 1
+        }
+        variableState.index.appendBatch(addedValues)
       }
     } else if (prefixMatches) {
       for (let index = 0; index < sharedLength; index += 1) {
         const unit = nextUnits[index]
         if (unit === undefined) continue
         const estimate = positive(options.estimateSize(unit, index), 1)
-        variableState.estimatedSizes[index] = estimate
-        if (!variableState.measuredSizes.has(nextKeys[index] ?? '')) {
-          variableState.index.update(index, estimate)
+        if (variableState.estimatedSizes[index] !== estimate) {
+          variableState.estimatedSizes[index] = estimate
+          if (!variableState.measuredSizes.has(variableState.keys[index] ?? '')) {
+            variableState.index.update(index, estimate)
+          }
         }
       }
-      for (
-        let index = nextKeys.length;
-        index < variableState.keys.length;
-        index += 1
-      ) {
+      for (let index = sharedLength; index < prevLen; index += 1) {
         const key = variableState.keys[index]
         if (!key) continue
         const element = variableState.observedElements.get(key)
@@ -407,28 +457,46 @@ export const useFsusVirtualWindow = <TUnit>(options: {
         }
         variableState.observedElements.delete(key)
         variableState.pendingMeasurements.delete(key)
+        variableState.pendingRefReads.delete(key)
         variableState.measuredSizes.delete(key)
+        variableState.evictableMeasured.delete(key)
         variableState.keyToIndex.delete(key)
       }
-      variableState.keys.length = nextKeys.length
-      variableState.estimatedSizes.length = nextKeys.length
-      variableState.index.truncate(nextKeys.length)
+      variableState.keys.length = sharedLength
+      variableState.estimatedSizes.length = sharedLength
+      variableState.index.truncate(sharedLength)
     } else {
+      const nextKeys: string[] = []
+      const seen = new Set<string>()
+      for (let index = 0; index < nextLen; index += 1) {
+        const unit = nextUnits[index]
+        if (unit === undefined) continue
+        const key = options.getKey(unit, index)
+        if (seen.has(key)) {
+          throw new Error(`useFsusVirtualWindow requires unique keys: ${key}`)
+        }
+        seen.add(key)
+        nextKeys.push(key)
+      }
       for (const [key, element] of variableState.observedElements) {
         if (seen.has(key)) continue
         resizeObserver?.unobserve(element)
         variableState.elementKeys.delete(element)
         variableState.observedElements.delete(key)
         variableState.pendingMeasurements.delete(key)
+        variableState.pendingRefReads.delete(key)
       }
       for (const key of variableState.measuredSizes.keys()) {
-        if (!seen.has(key)) variableState.measuredSizes.delete(key)
+        if (!seen.has(key)) {
+          variableState.measuredSizes.delete(key)
+          variableState.evictableMeasured.delete(key)
+        }
       }
 
       const estimates: number[] = []
       const values: number[] = []
       const keyToIndex = new Map<string, number>()
-      for (let index = 0; index < nextUnits.length; index += 1) {
+      for (let index = 0; index < nextLen; index += 1) {
         const unit = nextUnits[index]
         const key = nextKeys[index]
         if (unit === undefined || key === undefined) continue
@@ -502,7 +570,9 @@ export const useFsusVirtualWindow = <TUnit>(options: {
     resizeObserver = null
     variableState?.observedElements.clear()
     variableState?.pendingMeasurements.clear()
+    variableState?.pendingRefReads.clear()
     variableState?.measuredSizes.clear()
+    variableState?.evictableMeasured.clear()
   })
 
   return {

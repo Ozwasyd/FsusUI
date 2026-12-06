@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace FsusUI.Avalonia.Controls;
 
@@ -233,16 +234,34 @@ public sealed class FsusMarkdownEditorTransactionStore
   /// </summary>
   public FsusMarkdownEditorHistorySnapshot CaptureHistory()
   {
+    var undoSnapshots = new FsusMarkdownEditorHistoryEntrySnapshot[undo.Count];
+    for (var i = 0; i < undo.Count; i += 1)
+    {
+      undoSnapshots[i] = ToSnapshot(undo[i]);
+    }
+    var redoSnapshots = new FsusMarkdownEditorHistoryEntrySnapshot[redo.Count];
+    for (var i = 0; i < redo.Count; i += 1)
+    {
+      redoSnapshots[i] = ToSnapshot(redo[i]);
+    }
     return new(
       Identity,
       Value,
       Revision,
       Selection,
-      undo.Select(ToSnapshot).ToArray(),
-      redo.Select(ToSnapshot).ToArray());
+      undoSnapshots,
+      redoSnapshots);
 
-    static FsusMarkdownEditorHistoryEntrySnapshot ToSnapshot(HistoryEntry entry) =>
-      new(
+    static FsusMarkdownEditorHistoryEntrySnapshot ToSnapshot(HistoryEntry entry)
+    {
+      entry.MaterializeCoalescedStep();
+      var stepSnapshots = new FsusMarkdownEditorHistoryStepSnapshot[entry.Steps.Count];
+      for (var i = 0; i < entry.Steps.Count; i += 1)
+      {
+        var step = entry.Steps[i];
+        stepSnapshots[i] = new FsusMarkdownEditorHistoryStepSnapshot(step.Changes, step.Inverse);
+      }
+      return new(
         entry.BeforeValue,
         entry.BeforeSelection,
         entry.AfterSelection,
@@ -250,10 +269,9 @@ public sealed class FsusMarkdownEditorTransactionStore
         entry.MergeDirection,
         entry.Origin,
         entry.RetainedUnits,
-        entry.Steps
-          .Select(step => new FsusMarkdownEditorHistoryStepSnapshot(step.Changes, step.Inverse))
-          .ToArray(),
+        stepSnapshots,
         entry.TimestampMilliseconds);
+    }
   }
 
   /// <summary>
@@ -328,6 +346,8 @@ public sealed class FsusMarkdownEditorTransactionStore
       }
       return new(
         entry.BeforeValue,
+        null,
+        isVerified: false,
         entry.BeforeSelection,
         entry.AfterSelection,
         entry.History,
@@ -414,7 +434,8 @@ public sealed class FsusMarkdownEditorTransactionStore
     {
       return Reject("invalid-change", beforeRevision);
     }
-    var positionMap = FsusMarkdownEditorPositionMap.Create(transaction.Changes);
+    var copiedChanges = CopyChanges(transaction.Changes);
+    var positionMap = FsusMarkdownEditorPositionMap.CreateOwned(copiedChanges);
     var externalUpdate = transaction.Origin == "external"
       ? transaction.ExternalUpdate ?? "reset"
       : null;
@@ -426,7 +447,7 @@ public sealed class FsusMarkdownEditorTransactionStore
 
     var beforeValue = Value;
     var beforeSelection = Selection;
-    var valueChanged = applied.Value != Value;
+    var valueChanged = applied.Changed;
     var selectionChanged = nextSelection != Selection;
     if (!valueChanged && !selectionChanged && transaction.Origin != "external")
     {
@@ -451,11 +472,13 @@ public sealed class FsusMarkdownEditorTransactionStore
     {
       RecordHistory(
         transaction,
+        copiedChanges,
         applied.Inverse,
         beforeSelection,
         nextSelection,
         context ?? DefaultDispatchContext,
-        beforeValue);
+        beforeValue,
+        applied.Value);
     }
     else if (valueChanged)
     {
@@ -475,19 +498,40 @@ public sealed class FsusMarkdownEditorTransactionStore
     }
     var entry = undo[^1];
     undo.RemoveAt(undo.Count - 1);
-    var nextValue = Value;
-    var stages = new List<IReadOnlyList<FsusMarkdownEditorChange>>(entry.Steps.Count);
-    for (var i = entry.Steps.Count - 1; i >= 0; i -= 1)
+    entry.MaterializeCoalescedStep();
+    var stepCount = entry.Steps.Count;
+    var stages = new IReadOnlyList<FsusMarkdownEditorChange>[stepCount];
+    string nextValue;
+    if (entry.IsVerified && ReferenceEquals(Value, entry.AfterValue))
     {
-      var step = entry.Steps[i];
-      var applied = ApplyChanges(nextValue, step.Inverse);
-      if (applied is null)
+      // O(1) trusted undo: avoids replaying every merged step through string allocations.
+      nextValue = entry.BeforeValue;
+      for (var i = 0; i < stepCount; i += 1)
       {
-        undo.Add(entry);
-        return Reject("invalid-change", beforeRevision);
+        stages[i] = entry.Steps[stepCount - 1 - i].Inverse;
       }
-      stages.Add(step.Inverse);
-      nextValue = applied.Value;
+    }
+    else
+    {
+      nextValue = Value;
+      var stageIdx = 0;
+      for (var i = stepCount - 1; i >= 0; i -= 1)
+      {
+        var step = entry.Steps[i];
+        var applied = ApplyChanges(nextValue, step.Inverse);
+        if (applied is null)
+        {
+          undo.Add(entry);
+          return Reject("invalid-change", beforeRevision);
+        }
+        stages[stageIdx++] = step.Inverse;
+        nextValue = applied.Value;
+      }
+      entry.AfterValue = Value;
+      if (string.Equals(nextValue, entry.BeforeValue, StringComparison.Ordinal))
+      {
+        entry.IsVerified = true;
+      }
     }
 
     Value = nextValue;
@@ -507,18 +551,41 @@ public sealed class FsusMarkdownEditorTransactionStore
     }
     var entry = redo[^1];
     redo.RemoveAt(redo.Count - 1);
-    var nextValue = Value;
-    var stages = new List<IReadOnlyList<FsusMarkdownEditorChange>>();
-    foreach (var step in entry.Steps)
+    entry.MaterializeCoalescedStep();
+    var stepCount = entry.Steps.Count;
+    var stages = new IReadOnlyList<FsusMarkdownEditorChange>[stepCount];
+    string nextValue;
+    if (entry.IsVerified &&
+      entry.AfterValue is not null &&
+      ReferenceEquals(Value, entry.BeforeValue))
     {
-      var applied = ApplyChanges(nextValue, step.Changes);
-      if (applied is null)
+      // O(1) trusted redo: restores the recorded post-entry string directly.
+      nextValue = entry.AfterValue;
+      for (var i = 0; i < stepCount; i += 1)
       {
-        redo.Add(entry);
-        return Reject("invalid-change", beforeRevision);
+        stages[i] = entry.Steps[i].Changes;
       }
-      stages.Add(step.Changes);
-      nextValue = applied.Value;
+    }
+    else
+    {
+      nextValue = Value;
+      for (var i = 0; i < stepCount; i += 1)
+      {
+        var step = entry.Steps[i];
+        var applied = ApplyChanges(nextValue, step.Changes);
+        if (applied is null)
+        {
+          redo.Add(entry);
+          return Reject("invalid-change", beforeRevision);
+        }
+        stages[i] = step.Changes;
+        nextValue = applied.Value;
+      }
+      entry.AfterValue = nextValue;
+      if (string.Equals(Value, entry.BeforeValue, StringComparison.Ordinal))
+      {
+        entry.IsVerified = true;
+      }
     }
 
     Value = nextValue;
@@ -578,7 +645,7 @@ public sealed class FsusMarkdownEditorTransactionStore
     var count = changes.Count;
     if (count == 0)
     {
-      return new(value, Array.Empty<FsusMarkdownEditorChange>());
+      return new(value, Array.Empty<FsusMarkdownEditorChange>(), Changed: false);
     }
     if (count == 1)
     {
@@ -595,14 +662,20 @@ public sealed class FsusMarkdownEditorTransactionStore
         return null;
       }
       var removedLen = change.To - change.From;
-      var deleted = removedLen == 0 ? string.Empty : value.Substring(change.From, removedLen);
-      var newLen = value.Length - removedLen + change.Insert.Length;
-      string nextValue;
-      if (removedLen == 0 && change.Insert.Length == 0)
+      var insertLen = change.Insert.Length;
+      var isChanged = removedLen != insertLen ||
+        (removedLen > 0 && !value.AsSpan(change.From, removedLen).SequenceEqual(change.Insert.AsSpan()));
+      if (!isChanged)
       {
-        nextValue = value;
+        return new(
+          value,
+          [new FsusMarkdownEditorChange(change.From, change.From + insertLen, change.Insert)],
+          Changed: false);
       }
-      else if (change.From == 0 && change.To == value.Length)
+      var deleted = removedLen == 0 ? string.Empty : value.Substring(change.From, removedLen);
+      var newLen = value.Length - removedLen + insertLen;
+      string nextValue;
+      if (change.From == 0 && change.To == value.Length)
       {
         nextValue = change.Insert;
       }
@@ -618,13 +691,15 @@ public sealed class FsusMarkdownEditorTransactionStore
       }
       return new(
         nextValue,
-        [new FsusMarkdownEditorChange(change.From, change.From + change.Insert.Length, deleted)]);
+        [new FsusMarkdownEditorChange(change.From, change.From + insertLen, deleted)],
+        Changed: true);
     }
 
     var cursor = 0;
-    var output = new System.Text.StringBuilder(value.Length);
-    var inverse = new List<FsusMarkdownEditorChange>(count);
+    var output = new StringBuilder(value.Length);
+    var inverse = new FsusMarkdownEditorChange[count];
     var delta = 0;
+    var anyChanged = false;
     for (var i = 0; i < count; i += 1)
     {
       var change = changes[i];
@@ -639,19 +714,27 @@ public sealed class FsusMarkdownEditorTransactionStore
       {
         return null;
       }
+      var removedLen = change.To - change.From;
+      var insertLen = change.Insert.Length;
+      if (!anyChanged &&
+        (removedLen != insertLen ||
+          (removedLen > 0 && !value.AsSpan(change.From, removedLen).SequenceEqual(change.Insert.AsSpan()))))
+      {
+        anyChanged = true;
+      }
       output.Append(value, cursor, change.From - cursor);
       output.Append(change.Insert);
-      var deleted = change.To == change.From ? string.Empty : value.Substring(change.From, change.To - change.From);
+      var deleted = removedLen == 0 ? string.Empty : value.Substring(change.From, removedLen);
       var inverseFrom = change.From + delta;
-      inverse.Add(new FsusMarkdownEditorChange(
+      inverse[i] = new FsusMarkdownEditorChange(
         inverseFrom,
-        inverseFrom + change.Insert.Length,
-        deleted));
-      delta += change.Insert.Length - (change.To - change.From);
+        inverseFrom + insertLen,
+        deleted);
+      delta += insertLen - removedLen;
       cursor = change.To;
     }
     output.Append(value, cursor, value.Length - cursor);
-    return new(output.ToString(), inverse);
+    return new(anyChanged ? output.ToString() : value, inverse, anyChanged);
   }
 
   private FsusMarkdownEditorSelection? ResolveSelection(
@@ -680,20 +763,19 @@ public sealed class FsusMarkdownEditorTransactionStore
 
   private void RecordHistory(
     FsusMarkdownEditorTransaction transaction,
-    IReadOnlyList<FsusMarkdownEditorChange> inverse,
+    FsusMarkdownEditorChange[] copiedChanges,
+    FsusMarkdownEditorChange[] inverse,
     FsusMarkdownEditorSelection beforeSelection,
     FsusMarkdownEditorSelection afterSelection,
     FsusMarkdownEditorDispatchContext context,
-    string beforeValue)
+    string beforeValue,
+    string afterValue)
   {
     var timestamp = context.TimestampMilliseconds ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     var mergeDirection = IsValidDirection(context.MergeDirection)
       ? context.MergeDirection
       : "none";
-    var copiedChanges = CopyChanges(transaction.Changes);
-    var copiedInverse = CopyChanges(inverse);
-    var step = new HistoryStep(copiedChanges, copiedInverse);
-    var retainedUnits = RetainedUnits(step);
+    var retainedUnits = RetainedUnits(copiedChanges, inverse);
     var previous = undo.Count > 0 ? undo[^1] : null;
     var canMerge =
       transaction.History == "merge" &&
@@ -702,11 +784,16 @@ public sealed class FsusMarkdownEditorTransactionStore
       previous.Origin == "input" &&
       transaction.Origin == "input" &&
       timestamp - previous.TimestampMilliseconds <= InputMergeWindowMilliseconds &&
-      IsMergeAdjacent(previous, transaction.Changes, beforeSelection, afterSelection, mergeDirection);
+      IsMergeAdjacent(previous, copiedChanges, beforeSelection, afterSelection, mergeDirection);
 
     if (canMerge && previous is not null)
     {
-      previous.Steps.Add(step);
+      if (!previous.TryCoalesce(copiedChanges, inverse))
+      {
+        previous.MaterializeCoalescedStep();
+        previous.Steps.Add(new HistoryStep(copiedChanges, inverse));
+      }
+      previous.AfterValue = afterValue;
       previous.AfterSelection = afterSelection;
       previous.RetainedUnits += retainedUnits;
       previous.TimestampMilliseconds = timestamp;
@@ -716,13 +803,15 @@ public sealed class FsusMarkdownEditorTransactionStore
     {
       undo.Add(new(
         beforeValue,
+        afterValue,
+        isVerified: true,
         beforeSelection,
         afterSelection,
         transaction.History == "merge" ? "merge" : "separate",
         mergeDirection,
         transaction.Origin,
         retainedUnits,
-        [step],
+        [new HistoryStep(copiedChanges, inverse)],
         timestamp));
       totalRetainedUnits += retainedUnits;
     }
@@ -787,10 +876,17 @@ public sealed class FsusMarkdownEditorTransactionStore
 
   private void EvictHistory()
   {
-    while (undo.Count > 0 && (undo.Count > HistoryEntryLimit || totalRetainedUnits > HistoryRetainedUnitLimit))
+    var removeCount = 0;
+    var remaining = undo.Count;
+    while (remaining > 0 && (remaining > HistoryEntryLimit || totalRetainedUnits > HistoryRetainedUnitLimit))
     {
-      totalRetainedUnits -= undo[0].RetainedUnits;
-      undo.RemoveAt(0);
+      totalRetainedUnits -= undo[removeCount].RetainedUnits;
+      removeCount += 1;
+      remaining -= 1;
+    }
+    if (removeCount > 0)
+    {
+      undo.RemoveRange(0, removeCount);
     }
   }
 
@@ -815,12 +911,15 @@ public sealed class FsusMarkdownEditorTransactionStore
     if (selection.Start == selection.End)
     {
       var caret = SnapOffset(value, selection.Start, "nearest");
-      return new(caret, caret, selection.Direction);
+      return caret == selection.Start
+        ? selection
+        : new(caret, caret, selection.Direction);
     }
-    return new(
-      SnapOffset(value, selection.Start, "start"),
-      SnapOffset(value, selection.End, "end"),
-      selection.Direction);
+    var snappedStart = SnapOffset(value, selection.Start, "start");
+    var snappedEnd = SnapOffset(value, selection.End, "end");
+    return snappedStart == selection.Start && snappedEnd == selection.End
+      ? selection
+      : new(snappedStart, snappedEnd, selection.Direction);
   }
 
   private static int SnapOffset(string value, int offset, string affinity) =>
@@ -832,11 +931,13 @@ public sealed class FsusMarkdownEditorTransactionStore
     char.IsHighSurrogate(value[offset - 1]) &&
     char.IsLowSurrogate(value[offset]);
 
-  private static int RetainedUnits(HistoryStep step)
+  private static int RetainedUnits(
+    FsusMarkdownEditorChange[] changes,
+    FsusMarkdownEditorChange[] inverse)
   {
     var total = 0;
-    for (var i = 0; i < step.Changes.Count; i += 1) total += step.Changes[i].Insert.Length;
-    for (var i = 0; i < step.Inverse.Count; i += 1) total += step.Inverse[i].Insert.Length;
+    for (var i = 0; i < changes.Length; i += 1) total += changes[i].Insert.Length;
+    for (var i = 0; i < inverse.Length; i += 1) total += inverse[i].Insert.Length;
     return total;
   }
 
@@ -851,7 +952,8 @@ public sealed class FsusMarkdownEditorTransactionStore
 
   internal sealed record AppliedChanges(
     string Value,
-    IReadOnlyList<FsusMarkdownEditorChange> Inverse);
+    FsusMarkdownEditorChange[] Inverse,
+    bool Changed);
 
   private sealed record HistoryStep(
     IReadOnlyList<FsusMarkdownEditorChange> Changes,
@@ -859,6 +961,8 @@ public sealed class FsusMarkdownEditorTransactionStore
 
   private sealed class HistoryEntry(
     string beforeValue,
+    string? afterValue,
+    bool isVerified,
     FsusMarkdownEditorSelection beforeSelection,
     FsusMarkdownEditorSelection afterSelection,
     string history,
@@ -868,7 +972,15 @@ public sealed class FsusMarkdownEditorTransactionStore
     List<HistoryStep> steps,
     long timestampMilliseconds)
   {
+    private StringBuilder? coalescedForwardInsert;
+    private int coalescedForwardFrom = -1;
+    private List<string>? coalescedBackwardDeleted;
+    private int coalescedBackwardFrom = -1;
+    private int coalescedBackwardTo = -1;
+
     public string BeforeValue { get; } = beforeValue;
+    public string? AfterValue { get; set; } = afterValue;
+    public bool IsVerified { get; set; } = isVerified;
     public FsusMarkdownEditorSelection BeforeSelection { get; } = beforeSelection;
     public FsusMarkdownEditorSelection AfterSelection { get; set; } = afterSelection;
     public string History { get; } = history;
@@ -877,5 +989,126 @@ public sealed class FsusMarkdownEditorTransactionStore
     public int RetainedUnits { get; set; } = retainedUnits;
     public List<HistoryStep> Steps { get; } = steps;
     public long TimestampMilliseconds { get; set; } = timestampMilliseconds;
+
+    public bool TryCoalesce(
+      FsusMarkdownEditorChange[] changes,
+      FsusMarkdownEditorChange[] inverse)
+    {
+      if (changes.Length != 1 || inverse.Length != 1)
+      {
+        return false;
+      }
+      var change = changes[0];
+      var inv = inverse[0];
+
+      // Coalesce contiguous pure forward inserts into one HistoryStep.
+      if (change.From == change.To && change.Insert.Length > 0 && inv.Insert.Length == 0)
+      {
+        if (coalescedForwardInsert is not null)
+        {
+          if (change.From == coalescedForwardFrom + coalescedForwardInsert.Length)
+          {
+            coalescedForwardInsert.Append(change.Insert);
+            return true;
+          }
+          return false;
+        }
+        if (coalescedBackwardDeleted is null && Steps.Count > 0)
+        {
+          var last = Steps[^1];
+          if (last.Changes.Count == 1 && last.Inverse.Count == 1)
+          {
+            var prev = last.Changes[0];
+            var prevInv = last.Inverse[0];
+            if (prev.From == prev.To &&
+              prev.Insert.Length > 0 &&
+              prevInv.Insert.Length == 0 &&
+              change.From == prev.From + prev.Insert.Length)
+            {
+              Steps.RemoveAt(Steps.Count - 1);
+              coalescedForwardFrom = prev.From;
+              coalescedForwardInsert = new StringBuilder(prev.Insert.Length + change.Insert.Length + 16);
+              coalescedForwardInsert.Append(prev.Insert);
+              coalescedForwardInsert.Append(change.Insert);
+              return true;
+            }
+          }
+        }
+        return false;
+      }
+
+      // Coalesce contiguous pure backward deletes into one HistoryStep.
+      if (change.Insert.Length == 0 && change.To > change.From && inv.From == inv.To && inv.Insert.Length > 0)
+      {
+        if (coalescedBackwardDeleted is not null)
+        {
+          if (change.To == coalescedBackwardFrom)
+          {
+            coalescedBackwardFrom = change.From;
+            coalescedBackwardDeleted.Add(inv.Insert);
+            return true;
+          }
+          return false;
+        }
+        if (coalescedForwardInsert is null && Steps.Count > 0)
+        {
+          var last = Steps[^1];
+          if (last.Changes.Count == 1 && last.Inverse.Count == 1)
+          {
+            var prev = last.Changes[0];
+            var prevInv = last.Inverse[0];
+            if (prev.Insert.Length == 0 &&
+              prev.To > prev.From &&
+              prevInv.From == prevInv.To &&
+              prevInv.Insert.Length > 0 &&
+              change.To == prev.From)
+            {
+              Steps.RemoveAt(Steps.Count - 1);
+              coalescedBackwardFrom = change.From;
+              coalescedBackwardTo = prev.To;
+              coalescedBackwardDeleted = [prevInv.Insert, inv.Insert];
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    }
+
+    public void MaterializeCoalescedStep()
+    {
+      if (coalescedForwardInsert is not null)
+      {
+        var text = coalescedForwardInsert.ToString();
+        var from = coalescedForwardFrom;
+        Steps.Add(new HistoryStep(
+          [new FsusMarkdownEditorChange(from, from, text)],
+          [new FsusMarkdownEditorChange(from, from + text.Length, string.Empty)]));
+        coalescedForwardInsert = null;
+        coalescedForwardFrom = -1;
+      }
+      else if (coalescedBackwardDeleted is not null)
+      {
+        var totalLen = 0;
+        for (var i = 0; i < coalescedBackwardDeleted.Count; i += 1)
+        {
+          totalLen += coalescedBackwardDeleted[i].Length;
+        }
+        var sb = new StringBuilder(totalLen);
+        for (var i = coalescedBackwardDeleted.Count - 1; i >= 0; i -= 1)
+        {
+          sb.Append(coalescedBackwardDeleted[i]);
+        }
+        var deletedText = sb.ToString();
+        var from = coalescedBackwardFrom;
+        var to = coalescedBackwardTo;
+        Steps.Add(new HistoryStep(
+          [new FsusMarkdownEditorChange(from, to, string.Empty)],
+          [new FsusMarkdownEditorChange(from, from, deletedText)]));
+        coalescedBackwardDeleted = null;
+        coalescedBackwardFrom = -1;
+        coalescedBackwardTo = -1;
+      }
+    }
   }
 }

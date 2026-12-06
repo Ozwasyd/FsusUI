@@ -20,13 +20,24 @@ public class FsusMenu : Menu
   public static readonly StyledProperty<bool> IsCollapsedProperty =
     AvaloniaProperty.Register<FsusMenu, bool>(nameof(IsCollapsed));
 
-  private readonly List<FsusMenuNode> items = [];
+  private static int menuTreeMutationVersion;
+
+  private readonly MenuNodeList items = new();
   private readonly HashSet<string> activatedKeys = [];
+  private readonly List<FsusMenuNode> visibleScratch = [];
+  private Dictionary<string, FsusMenuNode>? nodeByKey;
+  private int indexedTreeVersion = -1;
+  private int syncedTreeVersion = -1;
+  private bool hasDuplicateKeys;
+  private FsusMenuNode? lastFocusedNode;
+  private string? lastMenuName;
+  private string? lastMenuItemStatus;
 
   public FsusMenu()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-menu");
     Focusable = true;
+    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Menu);
     SyncState();
   }
 
@@ -103,6 +114,9 @@ public class FsusMenu : Menu
     }
   }
 
+  internal static void NotifyMenuTreeMutated() =>
+    Interlocked.Increment(ref menuTreeMutationVersion);
+
   private void SelectNode(FsusMenuNode node)
   {
     SelectedKey = node.Key;
@@ -114,7 +128,33 @@ public class FsusMenu : Menu
       HasOpenPopupSurface = IsCollapsed;
     }
 
-    SyncState();
+    var currentVersion = Volatile.Read(ref menuTreeMutationVersion);
+    if (syncedTreeVersion == currentVersion && !hasDuplicateKeys)
+    {
+      SyncMenuSelfState();
+      if (lastFocusedNode is not null && !ReferenceEquals(lastFocusedNode, node))
+      {
+        lastFocusedNode.IsFocusedWithinMenu = false;
+        lastFocusedNode.Classes.Set("fsus-focused", false);
+      }
+
+      var wasFocused = node.IsFocusedWithinMenu;
+      node.IsFocusedWithinMenu = true;
+      if (!node.IsSelected)
+      {
+        node.IsSelected = true;
+      }
+      else if (!wasFocused)
+      {
+        node.Classes.Set("fsus-focused", true);
+      }
+      lastFocusedNode = node;
+    }
+    else
+    {
+      SyncState();
+    }
+
     SelectionChanged?.Invoke(this, new FsusNavigationSelectionChangedEventArgs(node.Key));
   }
 
@@ -129,94 +169,134 @@ public class FsusMenu : Menu
     SelectNode(node);
     if (node is FsusSubMenu submenu)
     {
-      FocusedKey = submenu.Items.FirstOrDefault((child) => child.IsEnabled)?.Key ?? submenu.Key;
-      SyncState();
+      FsusMenuNode? firstEnabled = null;
+      var subItems = submenu.InternalItems;
+      for (var i = 0; i < subItems.Count; i += 1)
+      {
+        if (subItems[i].IsEnabled)
+        {
+          firstEnabled = subItems[i];
+          break;
+        }
+      }
+      SetFocusedNode(firstEnabled ?? submenu);
     }
   }
 
   private void MoveFocus(int direction)
   {
-    var visibleItems = VisibleEnabledItems().ToList();
-    if (visibleItems.Count == 0)
+    visibleScratch.Clear();
+    CollectVisibleEnabledItems(visibleScratch);
+    if (visibleScratch.Count == 0)
     {
       return;
     }
 
-    var index = visibleItems.FindIndex((node) => node.Key == FocusedKey);
-    var nextIndex = Math.Clamp(index + direction, 0, visibleItems.Count - 1);
-    if (index < 0)
+    var index = -1;
+    for (var i = 0; i < visibleScratch.Count; i += 1)
     {
-      nextIndex = direction > 0 ? 0 : visibleItems.Count - 1;
+      if (visibleScratch[i].Key == FocusedKey)
+      {
+        index = i;
+        break;
+      }
     }
 
-    FocusedKey = visibleItems[nextIndex].Key;
-    SyncState();
+    var nextIndex = index < 0
+      ? (direction > 0 ? 0 : visibleScratch.Count - 1)
+      : Math.Clamp(index + direction, 0, visibleScratch.Count - 1);
+    var nextNode = visibleScratch[nextIndex];
+    visibleScratch.Clear();
+    SetFocusedNode(nextNode);
   }
 
   private void FocusFirst()
   {
-    var node = VisibleEnabledItems().FirstOrDefault();
+    var node = FindFirstVisibleEnabled();
     if (node is not null)
     {
-      FocusedKey = node.Key;
-      SyncState();
+      SetFocusedNode(node);
     }
   }
 
   private void FocusLast()
   {
-    var node = VisibleEnabledItems().LastOrDefault();
+    var node = FindLastVisibleEnabled();
     if (node is not null)
     {
-      FocusedKey = node.Key;
-      SyncState();
+      SetFocusedNode(node);
     }
   }
 
-  private IEnumerable<FsusMenuNode> VisibleEnabledItems()
+  private void SetFocusedNode(FsusMenuNode nextNode)
   {
-    foreach (var node in items)
+    FocusedKey = nextNode.Key;
+    var currentVersion = Volatile.Read(ref menuTreeMutationVersion);
+    if (syncedTreeVersion == currentVersion && !hasDuplicateKeys)
     {
+      if (lastFocusedNode is not null && !ReferenceEquals(lastFocusedNode, nextNode))
+      {
+        lastFocusedNode.IsFocusedWithinMenu = false;
+        lastFocusedNode.Classes.Set("fsus-focused", false);
+      }
+      if (!nextNode.IsFocusedWithinMenu)
+      {
+        nextNode.IsFocusedWithinMenu = true;
+        nextNode.Classes.Set("fsus-focused", true);
+      }
+      lastFocusedNode = nextNode;
+      return;
+    }
+
+    SyncState();
+  }
+
+  private void CollectVisibleEnabledItems(List<FsusMenuNode> target)
+  {
+    var rootItems = items.InnerList;
+    for (var i = 0; i < rootItems.Count; i += 1)
+    {
+      var node = rootItems[i];
       if (node.IsEnabled)
       {
-        yield return node;
+        target.Add(node);
       }
 
-      if (node is not FsusSubMenu { IsOpen: true } submenu)
+      if (node is FsusSubMenu { IsOpen: true } submenu)
       {
-        continue;
-      }
-
-      foreach (var child in submenu.Items.Where((child) => child.IsEnabled))
-      {
-        yield return child;
+        var children = submenu.InternalItems;
+        for (var j = 0; j < children.Count; j += 1)
+        {
+          var child = children[j];
+          if (child.IsEnabled)
+          {
+            target.Add(child);
+          }
+        }
       }
     }
   }
 
-  private FsusMenuNode? FindNode(string key)
+  private FsusMenuNode? FindFirstVisibleEnabled()
   {
-    foreach (var node in items)
+    var rootItems = items.InnerList;
+    for (var i = 0; i < rootItems.Count; i += 1)
     {
-      if (node.Key == key)
+      var node = rootItems[i];
+      if (node.IsEnabled)
       {
         return node;
       }
 
-      if (node is FsusSubMenu submenu)
+      if (node is FsusSubMenu { IsOpen: true } submenu)
       {
-        var child = submenu.FindNode(key);
-        if (child is not null)
+        var children = submenu.InternalItems;
+        for (var j = 0; j < children.Count; j += 1)
         {
-          return child;
-        }
-      }
-      else if (node is FsusMenuItemGroup group)
-      {
-        var child = group.Items.FirstOrDefault((candidate) => candidate.Key == key);
-        if (child is not null)
-        {
-          return child;
+          if (children[j].IsEnabled)
+          {
+            return children[j];
+          }
         }
       }
     }
@@ -224,42 +304,220 @@ public class FsusMenu : Menu
     return null;
   }
 
-  private void SyncState()
+  private FsusMenuNode? FindLastVisibleEnabled()
   {
-    FsusComponentClasses.Ensure(this, "fsus-collapsed", IsCollapsed);
-    FsusComponentClasses.Ensure(this, "fsus-open-popup", HasOpenPopupSurface);
-    AutomationProperties.SetName(this, AccessibleName ?? string.Empty);
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Menu);
-    AutomationProperties.SetItemStatus(
-      this,
-      string.IsNullOrWhiteSpace(SelectedKey) ? string.Empty : "selected");
-
-    foreach (var node in items)
+    var rootItems = items.InnerList;
+    for (var i = rootItems.Count - 1; i >= 0; i -= 1)
     {
-      SyncNode(node);
+      var node = rootItems[i];
+      if (node is FsusSubMenu { IsOpen: true } submenu)
+      {
+        var children = submenu.InternalItems;
+        for (var j = children.Count - 1; j >= 0; j -= 1)
+        {
+          if (children[j].IsEnabled)
+          {
+            return children[j];
+          }
+        }
+      }
+
+      if (node.IsEnabled)
+      {
+        return node;
+      }
     }
+
+    return null;
   }
 
-  private void SyncNode(FsusMenuNode node)
+  private void EnsureNodeIndex()
   {
-    node.IsSelected = node.Key == SelectedKey || activatedKeys.Contains(node.Key);
-    node.IsFocusedWithinMenu = node.Key == FocusedKey;
-    node.SyncState();
+    var currentVersion = Volatile.Read(ref menuTreeMutationVersion);
+    if (nodeByKey is not null && indexedTreeVersion == currentVersion)
+    {
+      return;
+    }
+
+    nodeByKey ??= new Dictionary<string, FsusMenuNode>(items.Count, StringComparer.Ordinal);
+    nodeByKey.Clear();
+    hasDuplicateKeys = false;
+    var rootItems = items.InnerList;
+    for (var i = 0; i < rootItems.Count; i += 1)
+    {
+      IndexNode(rootItems[i]);
+    }
+    indexedTreeVersion = currentVersion;
+  }
+
+  private void IndexNode(FsusMenuNode node)
+  {
+    if (!nodeByKey!.TryAdd(node.CachedKey, node))
+    {
+      hasDuplicateKeys = true;
+    }
 
     if (node is FsusSubMenu submenu)
     {
-      foreach (var child in submenu.Items)
+      var children = submenu.InternalItems;
+      for (var i = 0; i < children.Count; i += 1)
       {
-        SyncNode(child);
+        IndexNode(children[i]);
       }
     }
     else if (node is FsusMenuItemGroup group)
     {
-      foreach (var child in group.Items)
+      var children = group.InternalItems;
+      for (var i = 0; i < children.Count; i += 1)
       {
-        SyncNode(child);
+        if (!nodeByKey.TryAdd(children[i].CachedKey, children[i]))
+        {
+          hasDuplicateKeys = true;
+        }
       }
     }
+  }
+
+  private FsusMenuNode? FindNode(string key)
+  {
+    if (items.Count == 0)
+    {
+      return null;
+    }
+
+    EnsureNodeIndex();
+    return nodeByKey!.TryGetValue(key, out var found) ? found : null;
+  }
+
+  private void SyncMenuSelfState()
+  {
+    FsusComponentClasses.Ensure(this, "fsus-collapsed", IsCollapsed);
+    FsusComponentClasses.Ensure(this, "fsus-open-popup", HasOpenPopupSurface);
+    var name = AccessibleName ?? string.Empty;
+    if (!string.Equals(lastMenuName, name, StringComparison.Ordinal))
+    {
+      lastMenuName = name;
+      AutomationProperties.SetName(this, name);
+    }
+    var status = string.IsNullOrWhiteSpace(SelectedKey) ? string.Empty : "selected";
+    if (!string.Equals(lastMenuItemStatus, status, StringComparison.Ordinal))
+    {
+      lastMenuItemStatus = status;
+      AutomationProperties.SetItemStatus(this, status);
+    }
+  }
+
+  private void SyncState()
+  {
+    SyncMenuSelfState();
+    EnsureNodeIndex();
+    lastFocusedNode = null;
+
+    var rootItems = items.InnerList;
+    for (var i = 0; i < rootItems.Count; i += 1)
+    {
+      SyncNode(rootItems[i]);
+    }
+    syncedTreeVersion = indexedTreeVersion;
+  }
+
+  private void SyncNode(FsusMenuNode node)
+  {
+    var key = node.CachedKey;
+    var shouldBeSelected = key == SelectedKey || activatedKeys.Contains(key);
+    var shouldBeFocused = key == FocusedKey;
+    if (shouldBeFocused)
+    {
+      lastFocusedNode = node;
+    }
+
+    var selectedChanged = node.IsSelected != shouldBeSelected;
+    var focusedChanged = node.IsFocusedWithinMenu != shouldBeFocused;
+    node.IsFocusedWithinMenu = shouldBeFocused;
+    if (selectedChanged)
+    {
+      node.IsSelected = shouldBeSelected;
+    }
+    else if (focusedChanged)
+    {
+      node.Classes.Set("fsus-focused", shouldBeFocused);
+    }
+
+    if (node is FsusSubMenu submenu)
+    {
+      var children = submenu.InternalItems;
+      for (var i = 0; i < children.Count; i += 1)
+      {
+        SyncNode(children[i]);
+      }
+    }
+    else if (node is FsusMenuItemGroup group)
+    {
+      var children = group.InternalItems;
+      for (var i = 0; i < children.Count; i += 1)
+      {
+        SyncNode(children[i]);
+      }
+    }
+  }
+
+  internal sealed class MenuNodeList : IList<FsusMenuNode>
+  {
+    internal readonly List<FsusMenuNode> InnerList = [];
+
+    public FsusMenuNode this[int index]
+    {
+      get => InnerList[index];
+      set
+      {
+        InnerList[index] = value;
+        NotifyMenuTreeMutated();
+      }
+    }
+
+    public int Count => InnerList.Count;
+    public bool IsReadOnly => false;
+
+    public void Add(FsusMenuNode item)
+    {
+      InnerList.Add(item);
+      NotifyMenuTreeMutated();
+    }
+
+    public void Clear()
+    {
+      InnerList.Clear();
+      NotifyMenuTreeMutated();
+    }
+
+    public bool Contains(FsusMenuNode item) => InnerList.Contains(item);
+    public void CopyTo(FsusMenuNode[] array, int arrayIndex) => InnerList.CopyTo(array, arrayIndex);
+    public IEnumerator<FsusMenuNode> GetEnumerator() => InnerList.GetEnumerator();
+    public int IndexOf(FsusMenuNode item) => InnerList.IndexOf(item);
+
+    public void Insert(int index, FsusMenuNode item)
+    {
+      InnerList.Insert(index, item);
+      NotifyMenuTreeMutated();
+    }
+
+    public bool Remove(FsusMenuNode item)
+    {
+      var removed = InnerList.Remove(item);
+      if (removed)
+      {
+        NotifyMenuTreeMutated();
+      }
+      return removed;
+    }
+
+    public void RemoveAt(int index)
+    {
+      InnerList.RemoveAt(index);
+      NotifyMenuTreeMutated();
+    }
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => InnerList.GetEnumerator();
   }
 }
 
@@ -308,14 +566,23 @@ public abstract class FsusMenuNode : ContentControl
     set => SetValue(IsSelectedProperty, value);
   }
 
+  internal string CachedKey { get; private set; } = string.Empty;
   internal bool IsFocusedWithinMenu { get; set; }
+  private string? lastName;
+  private string? lastItemStatus;
 
   protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
   {
     base.OnPropertyChanged(change);
 
+    if (change.Property == KeyProperty)
+    {
+      CachedKey = change.GetNewValue<string>() ?? string.Empty;
+      FsusMenu.NotifyMenuTreeMutated();
+      return;
+    }
+
     if (
-      change.Property == KeyProperty ||
       change.Property == HeaderProperty ||
       change.Property == IconContentProperty ||
       change.Property == IsSelectedProperty ||
@@ -325,16 +592,29 @@ public abstract class FsusMenuNode : ContentControl
     }
   }
 
+  internal virtual bool HandlesOwnItemStatus => false;
+
   internal virtual void SyncState()
   {
     FsusComponentClasses.Ensure(this, "fsus-selected", IsSelected);
     FsusComponentClasses.Ensure(this, "fsus-disabled", !IsEnabled);
     FsusComponentClasses.Ensure(this, "fsus-focused", IsFocusedWithinMenu);
     FsusComponentClasses.Ensure(this, "fsus-has-icon", IconContent is not null);
-    AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(null, Header));
-    AutomationProperties.SetItemStatus(
-      this,
-      IsSelected ? "selected" : IsEnabled ? "available" : "disabled");
+    var name = FsusComponentClasses.ResolveName(null, Header);
+    if (!string.Equals(lastName, name, StringComparison.Ordinal))
+    {
+      lastName = name;
+      AutomationProperties.SetName(this, name);
+    }
+    if (!HandlesOwnItemStatus)
+    {
+      var status = IsSelected ? "selected" : IsEnabled ? "available" : "disabled";
+      if (!string.Equals(lastItemStatus, status, StringComparison.Ordinal))
+      {
+        lastItemStatus = status;
+        AutomationProperties.SetItemStatus(this, status);
+      }
+    }
   }
 }
 
@@ -350,13 +630,14 @@ public class FsusSubMenu : FsusMenuNode
   public static readonly StyledProperty<bool> IsOpenProperty =
     AvaloniaProperty.Register<FsusSubMenu, bool>(nameof(IsOpen));
 
-  private readonly List<FsusMenuNode> items = [];
+  private readonly FsusMenu.MenuNodeList items = new();
 
   public FsusSubMenu() : base("fsus-sub-menu")
   {
   }
 
   public IList<FsusMenuNode> Items => items;
+  internal List<FsusMenuNode> InternalItems => items.InnerList;
 
   public bool IsOpen
   {
@@ -366,9 +647,11 @@ public class FsusSubMenu : FsusMenuNode
 
   internal FsusMenuNode? FindNode(string key)
   {
-    foreach (var node in items)
+    var list = items.InnerList;
+    for (var i = 0; i < list.Count; i += 1)
     {
-      if (node.Key == key)
+      var node = list[i];
+      if (node.CachedKey == key)
       {
         return node;
       }
@@ -396,23 +679,31 @@ public class FsusSubMenu : FsusMenuNode
     }
   }
 
+  private string? lastSubMenuStatus;
+
+  internal override bool HandlesOwnItemStatus => true;
+
   internal override void SyncState()
   {
     base.SyncState();
     FsusComponentClasses.Ensure(this, "fsus-open", IsOpen);
-    AutomationProperties.SetItemStatus(
-      this,
-      IsSelected ? "selected" : IsOpen ? "expanded" : "collapsed");
+    var status = IsSelected ? "selected" : IsOpen ? "expanded" : "collapsed";
+    if (!string.Equals(lastSubMenuStatus, status, StringComparison.Ordinal))
+    {
+      lastSubMenuStatus = status;
+      AutomationProperties.SetItemStatus(this, status);
+    }
   }
 }
 
 public class FsusMenuItemGroup : FsusMenuNode
 {
-  private readonly List<FsusMenuNode> items = [];
+  private readonly FsusMenu.MenuNodeList items = new();
 
   public FsusMenuItemGroup() : base("fsus-menu-item-group")
   {
   }
 
   public IList<FsusMenuNode> Items => items;
+  internal List<FsusMenuNode> InternalItems => items.InnerList;
 }

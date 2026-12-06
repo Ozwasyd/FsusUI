@@ -66,23 +66,18 @@ public sealed class FsusMarkdownProjectionRequestedEventArgs(
 /// </summary>
 public sealed class FsusMarkdownSourceCoordinateMap
 {
-  // Null arrays denote an identity mapping (no leading BOM and no CR/CRLF).
-  private readonly int[]? rawToNormalized;
-  private readonly int[]? normalizedToRawBefore;
-  private readonly int[]? normalizedToRawAfter;
+  // Compact sorted raw offsets of collapsed units (leading BOM at 0, and each '\r' of '\r\n').
+  // Null denotes an identity mapping (no leading BOM and no CRLF).
+  private readonly int[]? collapsedRawOffsets;
 
   private FsusMarkdownSourceCoordinateMap(
     string rawSource,
     string normalizedSource,
-    int[]? rawToNormalized,
-    int[]? normalizedToRawBefore,
-    int[]? normalizedToRawAfter)
+    int[]? collapsedRawOffsets)
   {
     RawSource = rawSource;
     NormalizedSource = normalizedSource;
-    this.rawToNormalized = rawToNormalized;
-    this.normalizedToRawBefore = normalizedToRawBefore;
-    this.normalizedToRawAfter = normalizedToRawAfter;
+    this.collapsedRawOffsets = collapsedRawOffsets;
   }
 
   public string RawSource { get; }
@@ -100,71 +95,81 @@ public sealed class FsusMarkdownSourceCoordinateMap
     // Fast path: no leading BOM and no '\r' -> raw and normalized coordinates are identical.
     if (!hasBom && firstCr < 0)
     {
-      return new(rawSource, rawSource, null, null, null);
+      return new(rawSource, rawSource, null);
     }
 
-    var rawToNormalized = new int[len + 1];
-    // Normalized length is at most rawSource.Length.
-    var normalizedChars = new char[len];
-    var normalizedBefore = new int[len + 1];
-    var normalizedAfter = new int[len + 1];
+    // Fast path: BOM only, no '\r'.
+    if (firstCr < 0)
+    {
+      return new(rawSource, rawSource.Substring(1), [0]);
+    }
 
-    var raw = 0;
-    var normalizedOffset = 0;
-    normalizedBefore[0] = 0;
-    normalizedAfter[0] = 0;
-
+    // Single SIMD-accelerated pass over '\r' occurrences: record collapsed offsets (BOM + CRLF)
+    // and standalone CR offsets so NormalizedSource is built in one bulk Span.CopyTo pass.
+    var collapsed = new List<int>(hasBom ? 16 : 15);
     if (hasBom)
     {
-      rawToNormalized[0] = 0;
-      rawToNormalized[1] = 0;
-      normalizedAfter[0] = 1;
-      raw = 1;
+      collapsed.Add(0);
     }
 
-    while (raw < len)
+    var crPositions = new List<int>(16);
+    var span = rawSource.AsSpan();
+    var pos = firstCr;
+    if (hasBom && pos == 0)
     {
-      rawToNormalized[raw] = normalizedOffset;
-      var ch = rawSource[raw];
-      if (ch == '\r')
+      pos = span.Length > 1 ? span[1..].IndexOf('\r') : -1;
+      if (pos >= 0) pos += 1;
+    }
+    while (pos >= 0)
+    {
+      crPositions.Add(pos);
+      if (pos + 1 < len && span[pos + 1] == '\n')
       {
-        normalizedChars[normalizedOffset] = '\n';
-        var isCrLf = raw + 1 < len && rawSource[raw + 1] == '\n';
-        if (isCrLf)
-        {
-          rawToNormalized[raw + 1] = normalizedOffset;
-          normalizedAfter[normalizedOffset] = raw + 1;
-          raw += 2;
-        }
-        else
-        {
-          raw += 1;
-        }
+        collapsed.Add(pos);
+        var nextStart = pos + 2;
+        if (nextStart >= len) break;
+        var rel = span[nextStart..].IndexOf('\r');
+        pos = rel < 0 ? -1 : nextStart + rel;
       }
       else
       {
-        normalizedChars[normalizedOffset] = ch;
-        raw += 1;
+        var nextStart = pos + 1;
+        if (nextStart >= len) break;
+        var rel = span[nextStart..].IndexOf('\r');
+        pos = rel < 0 ? -1 : nextStart + rel;
       }
-
-      normalizedOffset += 1;
-      rawToNormalized[raw] = normalizedOffset;
-      normalizedBefore[normalizedOffset] = raw;
-      normalizedAfter[normalizedOffset] = raw;
     }
 
-    var normLen = normalizedOffset;
-    var trimmedBefore = new int[normLen + 1];
-    var trimmedAfter = new int[normLen + 1];
-    Array.Copy(normalizedBefore, trimmedBefore, normLen + 1);
-    Array.Copy(normalizedAfter, trimmedAfter, normLen + 1);
+    var normLen = len - collapsed.Count;
+    var normalized = string.Create(normLen, (rawSource, hasBom, crPositions), static (dest, state) =>
+    {
+      var (src, bom, crs) = state;
+      var srcSpan = src.AsSpan();
+      var srcPos = bom ? 1 : 0;
+      var dstPos = 0;
+      for (var i = 0; i < crs.Count; i += 1)
+      {
+        var cr = crs[i];
+        var chunkLen = cr - srcPos;
+        if (chunkLen > 0)
+        {
+          srcSpan.Slice(srcPos, chunkLen).CopyTo(dest.Slice(dstPos, chunkLen));
+          dstPos += chunkLen;
+        }
+        dest[dstPos++] = '\n';
+        srcPos = cr + 1 < srcSpan.Length && srcSpan[cr + 1] == '\n' ? cr + 2 : cr + 1;
+      }
+      var tailLen = srcSpan.Length - srcPos;
+      if (tailLen > 0)
+      {
+        srcSpan.Slice(srcPos, tailLen).CopyTo(dest.Slice(dstPos, tailLen));
+      }
+    });
 
     return new(
       rawSource,
-      new string(normalizedChars, 0, normLen),
-      rawToNormalized,
-      trimmedBefore,
-      trimmedAfter);
+      normalized,
+      collapsed.Count == 0 ? null : collapsed.ToArray());
   }
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -174,7 +179,27 @@ public sealed class FsusMarkdownSourceCoordinateMap
     {
       throw new ArgumentOutOfRangeException(nameof(rawOffset));
     }
-    return rawToNormalized is null ? rawOffset : rawToNormalized[rawOffset];
+    var arr = collapsedRawOffsets;
+    if (arr is null)
+    {
+      return rawOffset;
+    }
+    // Count of collapsed raw offsets strictly less than rawOffset.
+    var lo = 0;
+    var hi = arr.Length;
+    while (lo < hi)
+    {
+      var mid = lo + ((hi - lo) >> 1);
+      if (arr[mid] < rawOffset)
+      {
+        lo = mid + 1;
+      }
+      else
+      {
+        hi = mid;
+      }
+    }
+    return rawOffset - lo;
   }
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -188,13 +213,47 @@ public sealed class FsusMarkdownSourceCoordinateMap
     {
       throw new ArgumentOutOfRangeException(nameof(association));
     }
-    if (normalizedToRawBefore is null)
+    var arr = collapsedRawOffsets;
+    if (arr is null)
     {
       return normalizedOffset;
     }
-    return association < 0
-      ? normalizedToRawBefore[normalizedOffset]
-      : normalizedToRawAfter![normalizedOffset];
+    // collapsedNorm[k] = arr[k] - k is monotonically non-decreasing.
+    // association < 0: count of k with (arr[k] - k) < normalizedOffset.
+    // association > 0: count of k with (arr[k] - k) <= normalizedOffset.
+    var lo = 0;
+    var hi = arr.Length;
+    if (association < 0)
+    {
+      while (lo < hi)
+      {
+        var mid = lo + ((hi - lo) >> 1);
+        if (arr[mid] - mid < normalizedOffset)
+        {
+          lo = mid + 1;
+        }
+        else
+        {
+          hi = mid;
+        }
+      }
+    }
+    else
+    {
+      while (lo < hi)
+      {
+        var mid = lo + ((hi - lo) >> 1);
+        if (arr[mid] - mid <= normalizedOffset)
+        {
+          lo = mid + 1;
+        }
+        else
+        {
+          hi = mid;
+        }
+      }
+    }
+    return normalizedOffset + lo;
   }
 }
 

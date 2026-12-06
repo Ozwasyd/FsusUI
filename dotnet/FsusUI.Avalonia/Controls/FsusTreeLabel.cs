@@ -13,38 +13,59 @@ namespace FsusUI.Avalonia.Controls;
 internal sealed class FsusTreeLabel : TextBlock
 {
   private static readonly Queue<FsusTreeLabel> PendingCleanup = new();
-  private LayoutKey? measuredKey;
-  private LayoutKey? arrangedKey;
-  private Size measuredSize;
-  private Size arrangedSize;
   // TextRunCache is an Unstable Avalonia 12.0.4 API: reverify ownership and
   // stock paragraph parity before upgrading the pinned Avalonia dependency.
   private TextRunCache? shapingCache;
-  private LayoutKey? shapingKey;
-  private bool cleanupPosted;
+  private LayoutCache? cache;
+
+  private sealed class LayoutCache
+  {
+    public LayoutKey? MeasuredKey;
+    public LayoutKey? ArrangedKey;
+    public Size MeasuredSize;
+    public Size ArrangedSize;
+    public LayoutKey? ShapingKey;
+    public bool CleanupPosted;
+  }
 
   protected override Type StyleKeyOverride => typeof(TextBlock);
 
   protected override Size MeasureOverride(Size availableSize)
   {
     var key = Capture(availableSize);
-    if (key is not null && key == measuredKey) return measuredSize;
-    measuredKey = null;
-    arrangedKey = null;
+    var state = cache;
+    if (key is not null && state is not null && key == state.MeasuredKey) return state.MeasuredSize;
+    if (state is not null)
+    {
+      state.MeasuredKey = null;
+      state.ArrangedKey = null;
+    }
     var size = base.MeasureOverride(availableSize);
-    measuredKey = key;
-    measuredSize = size;
+    if (key is not null)
+    {
+      state ??= (cache = new LayoutCache());
+      state.MeasuredKey = key;
+      state.MeasuredSize = size;
+    }
     return size;
   }
 
   protected override Size ArrangeOverride(Size finalSize)
   {
     var key = Capture(finalSize);
-    if (key is not null && key == arrangedKey) return arrangedSize;
-    arrangedKey = null;
+    var state = cache;
+    if (key is not null && state is not null && key == state.ArrangedKey) return state.ArrangedSize;
+    if (state is not null)
+    {
+      state.ArrangedKey = null;
+    }
     var size = base.ArrangeOverride(finalSize);
-    arrangedKey = key;
-    arrangedSize = size;
+    if (key is not null)
+    {
+      state ??= (cache = new LayoutCache());
+      state.ArrangedKey = key;
+      state.ArrangedSize = size;
+    }
     return size;
   }
 
@@ -57,10 +78,11 @@ internal sealed class FsusTreeLabel : TextBlock
       ReleaseShapingCache();
       return base.CreateTextLayout(text);
     }
-    if (key != shapingKey)
+    var state = cache ??= new LayoutCache();
+    if (key != state.ShapingKey)
     {
       shapingCache?.Invalidate();
-      shapingKey = key;
+      state.ShapingKey = key;
     }
     shapingCache ??= new TextRunCache();
 
@@ -81,8 +103,10 @@ internal sealed class FsusTreeLabel : TextBlock
   protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
   {
     base.OnDetachedFromVisualTree(e);
-    if (cleanupPosted || shapingCache is null) return;
-    cleanupPosted = true;
+    if (shapingCache is null) return;
+    var state = cache ??= new LayoutCache();
+    if (state.CleanupPosted) return;
+    state.CleanupPosted = true;
     // Whole-tree moves can detach thousands of labels in one dispatcher turn.
     PendingCleanup.Enqueue(this);
     if (PendingCleanup.Count == 1)
@@ -93,7 +117,7 @@ internal sealed class FsusTreeLabel : TextBlock
   {
     while (PendingCleanup.TryDequeue(out var label))
     {
-      label.cleanupPosted = false;
+      if (label.cache is not null) label.cache.CleanupPosted = false;
       if (!label.IsAttachedToVisualTree()) label.ReleaseShapingCache();
     }
   }
@@ -102,7 +126,10 @@ internal sealed class FsusTreeLabel : TextBlock
   {
     shapingCache?.Dispose();
     shapingCache = null;
-    shapingKey = null;
+    if (cache is not null)
+    {
+      cache.ShapingKey = null;
+    }
   }
 
   private LayoutKey? Capture(Size constraint) =>

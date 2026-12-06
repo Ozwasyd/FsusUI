@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useFsusLocale, type FsusSize } from '@fsusui/core'
 import FsusPopover from '../popover/FsusPopover.vue'
 import FsusButton from '../button/FsusButton.vue'
@@ -89,31 +89,47 @@ const opaqueCss = computed(
 )
 const hueBaseCss = computed(() => `hsl(${hsva.h}, 100%, 50%)`)
 
+let lastNotifiedColor = ''
 const notifyActive = () => {
   const formatted = currentFormatted.value
+  if (formatted === lastNotifiedColor && inputText.value === formatted) return
+  lastNotifiedColor = formatted
   inputText.value = formatted
   emit('activeChange', formatted)
 }
 
+let activeDragCleanup: (() => void) | null = null
+onBeforeUnmount(() => {
+  activeDragCleanup?.()
+  activeDragCleanup = null
+})
+
 const bindDrag = (el: HTMLElement | null, update: (rx: number, ry: number) => void, e: PointerEvent) => {
   if (!el) return
   e.preventDefault()
+  activeDragCleanup?.()
+  const rect = el.getBoundingClientRect()
+  const left = rect.left
+  const top = rect.top
+  const w = rect.width || 1
+  const h = rect.height || 1
   const compute = (ev: PointerEvent) => {
-    const rect = el.getBoundingClientRect()
-    const w = rect.width || 1
-    const h = rect.height || 1
-    const rx = Math.min(1, Math.max(0, (ev.clientX - rect.left) / w))
-    const ry = Math.min(1, Math.max(0, (ev.clientY - rect.top) / h))
+    const rx = Math.min(1, Math.max(0, (ev.clientX - left) / w))
+    const ry = Math.min(1, Math.max(0, (ev.clientY - top) / h))
     update(rx, ry)
   }
   compute(e)
   const onMove = (ev: PointerEvent) => compute(ev)
-  const onUp = () => {
+  const cleanup = () => {
     window.removeEventListener('pointermove', onMove)
-    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointerup', cleanup)
+    window.removeEventListener('pointercancel', cleanup)
+    if (activeDragCleanup === cleanup) activeDragCleanup = null
   }
+  activeDragCleanup = cleanup
   window.addEventListener('pointermove', onMove)
-  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointerup', cleanup)
+  window.addEventListener('pointercancel', cleanup)
 }
 
 const onSvPointerDown = (e: PointerEvent) => {

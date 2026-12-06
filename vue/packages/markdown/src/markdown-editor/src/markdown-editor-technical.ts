@@ -358,7 +358,10 @@ export const resolveMarkdownTechnicalNode = (input: {
   const projection = resolveMarkdownEditorProjection(input.source, identity, input.projection)
   const located =
     input.nodeId && !input.nodeId.startsWith('regex:')
-      ? projection.nodes.find((node) => node.id === input.nodeId)
+      ? (() => {
+          const resolved = projection.resolve(input.nodeId!)
+          return resolved.status === 'current' ? resolved.node : undefined
+        })()
       : coveringTechnical(
           projection,
           input.selection?.start ?? 0,
@@ -443,6 +446,7 @@ export const createMarkdownTechnicalFeatureRequest = (input: {
 const diagnosticOf = (
   input: {
     readonly documentIdentity: MarkdownDocumentIdentity
+    readonly projection?: MarkdownStableProjection
     readonly source: string
     readonly selection?: MarkdownEditorSelection
   },
@@ -460,6 +464,7 @@ const diagnosticOf = (
       diagnosticNodeId: nodeId,
       documentIdentity: input.documentIdentity,
       intent: 'diagnostic',
+      projection: input.projection,
       selection: input.selection ?? {
         direction: 'none',
         end: range.start,
@@ -699,14 +704,18 @@ export const resolveMarkdownTechnicalAtomic = (input: {
   readonly kind?: MarkdownTechnicalNodeKind
   readonly mode?: MarkdownEditorMode
   readonly nodeId?: string
+  readonly projection?: MarkdownStableProjection
   readonly revision?: number
   readonly selection: MarkdownEditorSelection
   readonly source: string
 }): MarkdownAtomicNodePlan => {
+  const identity = input.documentIdentity ?? { epoch: 0, id: 'technical' }
+  const projection = resolveMarkdownEditorProjection(input.source, identity, input.projection)
   const node = resolveMarkdownTechnicalNode({
     documentIdentity: input.documentIdentity,
     kind: input.kind,
     nodeId: input.nodeId,
+    projection,
     revision: input.revision,
     selection: input.selection,
     source: input.source,
@@ -717,6 +726,7 @@ export const resolveMarkdownTechnicalAtomic = (input: {
     kind: node?.kind ?? input.kind,
     mode: input.mode,
     nodeId: node?.nodeId ?? input.nodeId,
+    projection,
     revision: input.revision,
     selection: input.selection,
     source: input.source,
@@ -726,13 +736,17 @@ export const resolveMarkdownTechnicalAtomic = (input: {
 export const resolveMarkdownTechnicalHeight = (input: {
   readonly documentIdentity?: MarkdownDocumentIdentity
   readonly kind?: MarkdownTechnicalNodeKind
+  readonly projection?: MarkdownStableProjection
   readonly revision?: number
   readonly selection: MarkdownEditorSelection
   readonly source: string
 }): MarkdownLiveLayoutPlan => {
+  const identity = input.documentIdentity ?? { epoch: 0, id: 'technical' }
+  const projection = resolveMarkdownEditorProjection(input.source, identity, input.projection)
   const node = resolveMarkdownTechnicalNode({
     documentIdentity: input.documentIdentity,
     kind: input.kind,
+    projection,
     revision: input.revision,
     selection: input.selection,
     source: input.source,
@@ -850,9 +864,16 @@ export const planMarkdownTechnicalPreview = <
     classification: Classification,
   ) => Readonly<Record<string, unknown>>,
 ) => {
+  const documentIdentity = input.documentIdentity ?? { epoch: 0, id: kind }
+  const projection = resolveMarkdownEditorProjection(
+    input.source,
+    documentIdentity,
+    (input as { readonly projection?: MarkdownStableProjection }).projection,
+  )
   const scope = {
-    documentIdentity: input.documentIdentity ?? { epoch: 0, id: kind },
+    documentIdentity,
     kind,
+    projection,
     revision: input.revision,
     source: input.source,
   }

@@ -389,9 +389,21 @@ public class FsusDistributionList : FsusProductPrimitiveControl
 
 public class FsusKpiGroup : FsusProductPrimitiveControl
 {
+  private readonly UniformGrid gridPanel;
+  private readonly double itemSpacing;
+
   public FsusKpiGroup()
     : base("fsus-kpi-group")
   {
+    itemSpacing = FsusTokens.Space1Thickness.Top;
+    gridPanel = new UniformGrid
+    {
+      Columns = 1,
+      Rows = 1,
+      Margin = new Thickness(0),
+    };
+    gridPanel.Classes.Add("fsus-kpi-group");
+    Content = gridPanel;
     Items.CollectionChanged += OnItemsChanged;
   }
 
@@ -401,52 +413,86 @@ public class FsusKpiGroup : FsusProductPrimitiveControl
   protected override void SyncState()
   {
     base.SyncState();
-    BuildVisualTree();
+    SyncGridLayout();
   }
 
   private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs eventArgs)
   {
+    if (eventArgs.Action == NotifyCollectionChangedAction.Add &&
+      eventArgs.NewItems is not null &&
+      eventArgs.NewStartingIndex == gridPanel.Children.Count)
+    {
+      for (var i = 0; i < eventArgs.NewItems.Count; i += 1)
+      {
+        if (eventArgs.NewItems[i] is FsusMetricItem item)
+        {
+          gridPanel.Children.Add(BuildMetricCard(item));
+        }
+      }
+      SyncState();
+      return;
+    }
+
+    if (eventArgs.Action == NotifyCollectionChangedAction.Remove &&
+      eventArgs.OldItems is not null &&
+      eventArgs.OldStartingIndex >= 0 &&
+      eventArgs.OldStartingIndex + eventArgs.OldItems.Count <= gridPanel.Children.Count)
+    {
+      gridPanel.Children.RemoveRange(eventArgs.OldStartingIndex, eventArgs.OldItems.Count);
+      SyncState();
+      return;
+    }
+
+    RebuildItems();
     SyncState();
   }
 
-  private void BuildVisualTree()
+  private void SyncGridLayout()
   {
-    var panel = new UniformGrid
+    if (gridPanel is null)
     {
-      Columns = IsMobile ? 1 : Math.Max(1, Math.Min(4, Items.Count)),
-      Rows = IsMobile ? 0 : 1,
-      Margin = new Thickness(0),
-    };
-    panel.Classes.Add("fsus-kpi-group");
-
-    foreach (var item in Items)
-    {
-      var content = new StackPanel
-      {
-        Spacing = FsusTokens.Space1Thickness.Top,
-        VerticalAlignment = VerticalAlignment.Top,
-      };
-      var label = new FsusText
-      {
-        Text = item.Label,
-        IsTruncated = true,
-        Variant = FsusTextVariant.Muted,
-      };
-      label.Classes.Add("fsus-metric-label");
-      content.Children.Add(label);
-
-      var value = new FsusText
-      {
-        Text = item.Value,
-        IsTruncated = true,
-        Variant = FsusTextVariant.Strong,
-      };
-      value.Classes.Add("fsus-metric-value");
-      content.Children.Add(value);
-      panel.Children.Add(content);
+      return;
     }
+    var cols = IsMobile ? 1 : Math.Max(1, Math.Min(4, Items.Count));
+    var rows = IsMobile ? 0 : 1;
+    if (gridPanel.Columns != cols) gridPanel.Columns = cols;
+    if (gridPanel.Rows != rows) gridPanel.Rows = rows;
+  }
 
-    Content = panel;
+  private void RebuildItems()
+  {
+    gridPanel.Children.Clear();
+    for (var i = 0; i < Items.Count; i += 1)
+    {
+      gridPanel.Children.Add(BuildMetricCard(Items[i]));
+    }
+  }
+
+  private StackPanel BuildMetricCard(FsusMetricItem item)
+  {
+    var content = new StackPanel
+    {
+      Spacing = itemSpacing,
+      VerticalAlignment = VerticalAlignment.Top,
+    };
+    var label = new FsusText
+    {
+      Text = item.Label,
+      IsTruncated = true,
+      Variant = FsusTextVariant.Muted,
+    };
+    label.Classes.Add("fsus-metric-label");
+    content.Children.Add(label);
+
+    var value = new FsusText
+    {
+      Text = item.Value,
+      IsTruncated = true,
+      Variant = FsusTextVariant.Strong,
+    };
+    value.Classes.Add("fsus-metric-value");
+    content.Children.Add(value);
+    return content;
   }
 }
 
@@ -691,7 +737,15 @@ internal static class FsusProductPrimitiveKeyboard
       return null;
     }
 
-    var index = keys.ToList().FindIndex((candidate) => candidate == focusedKey);
+    var index = -1;
+    for (var i = 0; i < keys.Count; i += 1)
+    {
+      if (keys[i] == focusedKey)
+      {
+        index = i;
+        break;
+      }
+    }
     if (index < 0)
     {
       index = 0;

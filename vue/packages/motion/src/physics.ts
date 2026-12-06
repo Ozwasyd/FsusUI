@@ -207,36 +207,65 @@ const sharedMotionRuntime = /*#__PURE__*/ shallowRef<FsusMotionRuntime>(defaultR
 let sharedMotionRuntimeConsumers = 0
 let sharedMotionObserver: MutationObserver | undefined
 let sharedMotionMediaCleanup: (() => void) | undefined
+let lastObservedRootMotion: string | undefined
+let lastObservedRootPreset: string | undefined
+let lastObservedRootStyle: string | undefined
+let hasObservedRootSnapshot = false
 
-const refreshSharedMotionRuntime = () => {
+const refreshSharedMotionRuntime = (force = false) => {
+  if (
+    !force &&
+    hasObservedRootSnapshot &&
+    sharedMotionRuntimeConsumers > 0 &&
+    typeof document !== 'undefined'
+  ) {
+    const root = document.documentElement
+    if (
+      root.dataset.fsusMotion === lastObservedRootMotion &&
+      root.dataset.fsusMotionPreset === lastObservedRootPreset &&
+      root.style.cssText === lastObservedRootStyle
+    ) {
+      return
+    }
+  }
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement
+    lastObservedRootMotion = root.dataset.fsusMotion
+    lastObservedRootPreset = root.dataset.fsusMotionPreset
+    lastObservedRootStyle = root.style.cssText
+    hasObservedRootSnapshot = true
+  }
   const next = getFsusMotionRuntime()
   if (!motionRuntimeEqual(sharedMotionRuntime.value, next)) {
     sharedMotionRuntime.value = next
   }
 }
 
+const onSharedMotionEnvChanged = () => refreshSharedMotionRuntime(true)
+
 const retainSharedMotionRuntime = () => {
   sharedMotionRuntimeConsumers += 1
   if (sharedMotionRuntimeConsumers === 1 && typeof window !== 'undefined' && typeof document !== 'undefined') {
-    refreshSharedMotionRuntime()
+    refreshSharedMotionRuntime(true)
     const media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
     if (media?.addEventListener) {
-      media.addEventListener('change', refreshSharedMotionRuntime)
-      sharedMotionMediaCleanup = () => media.removeEventListener('change', refreshSharedMotionRuntime)
+      media.addEventListener('change', onSharedMotionEnvChanged)
+      sharedMotionMediaCleanup = () => media.removeEventListener('change', onSharedMotionEnvChanged)
     }
-    sharedMotionObserver = new MutationObserver(refreshSharedMotionRuntime)
+    sharedMotionObserver = new MutationObserver(onSharedMotionEnvChanged)
     sharedMotionObserver.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['data-fsus-motion', 'data-fsus-motion-preset', 'style'],
     })
   } else {
-    refreshSharedMotionRuntime()
+    refreshSharedMotionRuntime(false)
   }
 }
 
 const releaseSharedMotionRuntime = () => {
   sharedMotionRuntimeConsumers = Math.max(0, sharedMotionRuntimeConsumers - 1)
   if (sharedMotionRuntimeConsumers === 0) {
+    hasObservedRootSnapshot = false
     sharedMotionMediaCleanup?.()
     sharedMotionMediaCleanup = undefined
     sharedMotionObserver?.disconnect()

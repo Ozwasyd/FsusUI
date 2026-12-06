@@ -774,14 +774,190 @@ export function sortNumberIndicesSync(
   )
 }
 
+let _strRadixKeys = new Uint32Array(0)
+let _strRadixIdxA = new Uint32Array(0)
+let _strRadixIdxB = new Uint32Array(0)
+const _strRadixCounts = new Uint32Array(256)
+
+function ensureStringRadixScratch(len: number): void {
+  if (_strRadixKeys.length < len) {
+    let cap = _strRadixKeys.length || 1024
+    while (cap < len) cap <<= 1
+    _strRadixKeys = new Uint32Array(cap)
+    _strRadixIdxA = new Uint32Array(cap)
+    _strRadixIdxB = new Uint32Array(cap)
+  }
+}
+
+function sortStringsRadix(data: string[], ascending: boolean): string[] {
+  const len = data.length
+  ensureStringRadixScratch(len)
+  const keys = _strRadixKeys
+  let src = _strRadixIdxA
+  let dst = _strRadixIdxB
+
+  // Detect common Latin-1 prefix in O(1) sample + verified during single O(N) pack
+  const s0 = data[0]!
+  const sMid = data[len >>> 1]!
+  const sLast = data[len - 1]!
+  let depth = 0
+  const maxSample = Math.min(s0.length, sMid.length, sLast.length, 64)
+  while (
+    depth < maxSample &&
+    s0.charCodeAt(depth) === sMid.charCodeAt(depth) &&
+    s0.charCodeAt(depth) === sLast.charCodeAt(depth)
+  ) {
+    depth++
+  }
+  if (depth > 0) {
+    const prefix = s0.slice(0, depth)
+    for (let i = 1; i < len; i++) {
+      if (!data[i]!.startsWith(prefix)) {
+        depth = 0
+        break
+      }
+    }
+  }
+
+  let firstKey = 0
+  let diffMask = 0
+  let allLatin1 = true
+  for (let i = 0; i < len; i++) {
+    src[i] = i
+    const s = data[i]!
+    const sLen = s.length
+    let k = 0
+    if (depth < sLen) {
+      const c0 = s.charCodeAt(depth)
+      if (c0 >= 255) {
+        allLatin1 = false
+        break
+      }
+      k = ((c0 + 1) << 24) >>> 0
+      if (depth + 1 < sLen) {
+        const c1 = s.charCodeAt(depth + 1)
+        if (c1 >= 255) {
+          allLatin1 = false
+          break
+        }
+        k = (k | ((c1 + 1) << 16)) >>> 0
+        if (depth + 2 < sLen) {
+          const c2 = s.charCodeAt(depth + 2)
+          if (c2 >= 255) {
+            allLatin1 = false
+            break
+          }
+          k = (k | ((c2 + 1) << 8)) >>> 0
+          if (depth + 3 < sLen) {
+            const c3 = s.charCodeAt(depth + 3)
+            if (c3 >= 255) {
+              allLatin1 = false
+              break
+            }
+            k = (k | (c3 + 1)) >>> 0
+          }
+        }
+      }
+    }
+    keys[i] = k
+    if (i === 0) {
+      firstKey = k
+    } else {
+      diffMask = (diffMask | (k ^ firstKey)) >>> 0
+    }
+  }
+
+  if (!allLatin1) {
+    const copy = data.slice()
+    copy.sort()
+    if (!ascending) copy.reverse()
+    return copy
+  }
+
+  // LSD radix sort over differing byte lanes (keys indexed by original string index idx!)
+  for (let shift = 0; shift < 32; shift += 8) {
+    if (((diffMask >>> shift) & 0xff) === 0) continue
+    _strRadixCounts.fill(0)
+    for (let i = 0; i < len; i++) {
+      const b = (keys[src[i]!]! >>> shift) & 0xff
+      _strRadixCounts[b] = _strRadixCounts[b]! + 1
+    }
+    let sum = 0
+    for (let b = 0; b < 256; b++) {
+      const c = _strRadixCounts[b]!
+      _strRadixCounts[b] = sum
+      sum += c
+    }
+    for (let i = 0; i < len; i++) {
+      const idx = src[i]!
+      const b = (keys[idx]! >>> shift) & 0xff
+      const pos = _strRadixCounts[b]!
+      _strRadixCounts[b] = pos + 1
+      dst[pos] = idx
+    }
+    const tmp = src
+    src = dst
+    dst = tmp
+  }
+
+  // Refine contiguous equal-key buckets (strings sharing the same 4 bytes at depth..depth+3)
+  let bStart = 0
+  while (bStart < len) {
+    const k = keys[src[bStart]!]!
+    let bEnd = bStart + 1
+    while (bEnd < len && keys[src[bEnd]!]! === k) {
+      bEnd++
+    }
+    const bCount = bEnd - bStart
+    if (bCount > 1 && (k & 0xff) !== 0) {
+      if (bCount <= 24) {
+        for (let i = bStart + 1; i < bEnd; i++) {
+          const idx = src[i]!
+          const val = data[idx]!
+          let j = i - 1
+          while (j >= bStart && data[src[j]!]! > val) {
+            src[j + 1] = src[j]!
+            j--
+          }
+          src[j + 1] = idx
+        }
+      } else {
+        const subIdx = new Array<number>(bCount)
+        for (let i = 0; i < bCount; i++) subIdx[i] = src[bStart + i]!
+        subIdx.sort((a, b) => {
+          const sa = data[a]!
+          const sb = data[b]!
+          return sa < sb ? -1 : sa > sb ? 1 : 0
+        })
+        for (let i = 0; i < bCount; i++) src[bStart + i] = subIdx[i]!
+      }
+    }
+    bStart = bEnd
+  }
+
+  const out = new Array<string>(len)
+  if (ascending) {
+    for (let i = 0; i < len; i++) {
+      out[i] = data[src[i]!]!
+    }
+  } else {
+    for (let i = 0; i < len; i++) {
+      out[i] = data[src[len - 1 - i]!]!
+    }
+  }
+  return out
+}
+
 function sortStringsFast(data: string[], ascending: boolean): string[] {
   const len = data.length
   if (len <= 1) return len === 0 ? [] : [data[0]!]
+  if (len >= 256) {
+    return sortStringsRadix(data, ascending)
+  }
   const copy = data.slice()
-  if (ascending) {
-    copy.sort()
-  } else {
-    copy.sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))
+  copy.sort()
+  if (!ascending) {
+    copy.reverse()
   }
   return copy
 }
@@ -840,6 +1016,46 @@ export function sortAsciiIndicesSync(
 // § 2  过滤
 // ─────────────────────────────────
 
+function containsAsciiCaseInsensitive(
+  haystack: string,
+  lowerCodes: Uint8Array,
+  firstLower: number,
+  firstUpper: number,
+): boolean {
+  const hLen = haystack.length
+  const kLen = lowerCodes.length
+  if (hLen < kLen) return false
+  const limit = hLen - kLen
+  if (kLen === 1) {
+    for (let i = 0; i <= limit; i += 1) {
+      const c = haystack.charCodeAt(i)
+      if (c === firstLower || c === firstUpper) return true
+    }
+    return false
+  }
+  const lastIdx = kLen - 1
+  const lastLower = lowerCodes[lastIdx]!
+  const lastUpper =
+    lastLower >= 97 && lastLower <= 122 ? lastLower - 32 : lastLower
+  for (let i = 0; i <= limit; i += 1) {
+    const c0 = haystack.charCodeAt(i)
+    if (c0 !== firstLower && c0 !== firstUpper) continue
+    const cl = haystack.charCodeAt(i + lastIdx)
+    if (cl !== lastLower && cl !== lastUpper) continue
+    let match = true
+    for (let j = 1; j < lastIdx; j += 1) {
+      let cj = haystack.charCodeAt(i + j)
+      if (cj >= 65 && cj <= 90) cj += 32
+      if (cj !== lowerCodes[j]!) {
+        match = false
+        break
+      }
+    }
+    if (match) return true
+  }
+  return false
+}
+
 function filterIndicesFast(
   data: string[],
   keyword: string,
@@ -847,7 +1063,8 @@ function filterIndicesFast(
 ): number[] {
   const len = data.length
   if (len === 0) return []
-  if (keyword.length === 0) {
+  const kLen = keyword.length
+  if (kLen === 0) {
     const out = new Array<number>(len)
     for (let i = 0; i < len; i++) out[i] = i
     return out
@@ -856,6 +1073,37 @@ function filterIndicesFast(
   if (caseSensitive) {
     for (let i = 0; i < len; i++) {
       if (data[i]!.includes(keyword)) out.push(i)
+    }
+    return out
+  }
+  let asciiKeyword = true
+  for (let i = 0; i < kLen; i += 1) {
+    if (keyword.charCodeAt(i) > 0x7f) {
+      asciiKeyword = false
+      break
+    }
+  }
+  if (asciiKeyword) {
+    const lowerCodes = new Uint8Array(kLen)
+    for (let i = 0; i < kLen; i += 1) {
+      let c = keyword.charCodeAt(i)
+      if (c >= 65 && c <= 90) c += 32
+      lowerCodes[i] = c
+    }
+    const firstLower = lowerCodes[0]!
+    const firstUpper =
+      firstLower >= 97 && firstLower <= 122 ? firstLower - 32 : firstLower
+    for (let i = 0; i < len; i += 1) {
+      if (
+        containsAsciiCaseInsensitive(
+          data[i]!,
+          lowerCodes,
+          firstLower,
+          firstUpper,
+        )
+      ) {
+        out.push(i)
+      }
     }
     return out
   }

@@ -556,6 +556,88 @@ void sortAsciiIndicesBuffer(const unsigned char* labels,
   return true;
 }
 
+[[gnu::always_inline]] inline std::int32_t selectProbeOffset(
+  const unsigned char* kw,
+  std::int32_t kwLen) noexcept
+{
+  const unsigned char first = kw[0];
+  if (kw[kwLen - 1] != first)
+    return kwLen - 1;
+  for (std::int32_t i = kwLen - 2; i >= 1; --i)
+  {
+    if (kw[i] != first)
+      return i;
+  }
+  return kwLen - 1;
+}
+
+inline void buildKmpPrefix(
+  const unsigned char* pat,
+  std::int32_t len,
+  std::int32_t* pi) noexcept
+{
+  pi[0] = 0;
+  std::int32_t k = 0;
+  for (std::int32_t i = 1; i < len; ++i)
+  {
+    while (k > 0 && pat[k] != pat[i])
+      k = pi[k - 1];
+    if (pat[k] == pat[i])
+      ++k;
+    pi[i] = k;
+  }
+}
+
+inline bool containsAsciiKmpCaseSensitive(
+  const unsigned char* text,
+  std::int32_t textLen,
+  const unsigned char* pat,
+  std::int32_t patLen,
+  const std::int32_t* pi) noexcept
+{
+  if (textLen < patLen)
+    return false;
+  std::int32_t q = 0;
+  for (std::int32_t i = 0; i < textLen; ++i)
+  {
+    const unsigned char c = text[i];
+    while (q > 0 && pat[q] != c)
+      q = pi[q - 1];
+    if (pat[q] == c)
+    {
+      ++q;
+      if (q == patLen)
+        return true;
+    }
+  }
+  return false;
+}
+
+inline bool containsAsciiKmpCaseInsensitive(
+  const unsigned char* text,
+  std::int32_t textLen,
+  const unsigned char* lowerPat,
+  std::int32_t patLen,
+  const std::int32_t* pi) noexcept
+{
+  if (textLen < patLen)
+    return false;
+  std::int32_t q = 0;
+  for (std::int32_t i = 0; i < textLen; ++i)
+  {
+    const unsigned char c = kAsciiLowerLut[text[i]];
+    while (q > 0 && lowerPat[q] != c)
+      q = pi[q - 1];
+    if (lowerPat[q] == c)
+    {
+      ++q;
+      if (q == patLen)
+        return true;
+    }
+  }
+  return false;
+}
+
 [[gnu::always_inline]] inline bool containsAsciiPreparedCaseSensitive(
   const unsigned char* label,
   std::int32_t labelLen,
@@ -570,27 +652,44 @@ void sortAsciiIndicesBuffer(const unsigned char* labels,
   }
 
   const unsigned char first = kw[0];
-  const unsigned char last = kw[kwLen - 1];
+  const std::int32_t probeOffset = selectProbeOffset(kw, kwLen);
+  const unsigned char probe = kw[probeOffset];
   const std::int32_t lastPos = labelLen - kwLen;
-  const std::int32_t middleLen = kwLen - 2;
+  const std::int32_t verifyLen = (probeOffset == kwLen - 1) ? (kwLen - 2) : (kwLen - 1);
   std::int32_t pos = 0;
+  std::int32_t falsePositives = 0;
+
+  auto fallbackKmp = [&](std::int32_t from) noexcept -> bool {
+    std::int32_t stackPi[256];
+    std::vector<std::int32_t> heapPi;
+    std::int32_t* pi = stackPi;
+    if (kwLen > 256)
+    {
+      heapPi.resize(static_cast<std::size_t>(kwLen));
+      pi = heapPi.data();
+    }
+    buildKmpPrefix(kw, kwLen, pi);
+    return containsAsciiKmpCaseSensitive(label + from, labelLen - from, kw, kwLen, pi);
+  };
 
 #ifdef __wasm_simd128__
   const v128_t vFirst = wasm_i8x16_splat(static_cast<std::int8_t>(first));
-  const v128_t vLast = wasm_i8x16_splat(static_cast<std::int8_t>(last));
+  const v128_t vProbe = wasm_i8x16_splat(static_cast<std::int8_t>(probe));
   for (; pos + 15 <= lastPos; pos += 16)
   {
     const v128_t blockFirst = wasm_v128_load(label + pos);
-    const v128_t blockLast = wasm_v128_load(label + pos + kwLen - 1);
+    const v128_t blockProbe = wasm_v128_load(label + pos + probeOffset);
     const v128_t eq = wasm_v128_and(
       wasm_i8x16_eq(blockFirst, vFirst),
-      wasm_i8x16_eq(blockLast, vLast));
+      wasm_i8x16_eq(blockProbe, vProbe));
     std::uint32_t mask = static_cast<std::uint32_t>(wasm_i8x16_bitmask(eq));
     while (mask != 0u)
     {
       const int bit = __builtin_ctz(mask);
-      if (matchMiddleCaseSensitive(label + pos + bit + 1, kw + 1, middleLen))
+      if (matchMiddleCaseSensitive(label + pos + bit + 1, kw + 1, verifyLen))
         return true;
+      if (kwLen >= 8 && ++falsePositives > 8)
+        return fallbackKmp(pos + bit + 1);
       mask &= (mask - 1u);
     }
   }
@@ -598,10 +697,12 @@ void sortAsciiIndicesBuffer(const unsigned char* labels,
 
   for (; pos <= lastPos; ++pos)
   {
-    if (label[pos] == first && label[pos + kwLen - 1] == last)
+    if (label[pos] == first && label[pos + probeOffset] == probe)
     {
-      if (matchMiddleCaseSensitive(label + pos + 1, kw + 1, middleLen))
+      if (matchMiddleCaseSensitive(label + pos + 1, kw + 1, verifyLen))
         return true;
+      if (kwLen >= 8 && ++falsePositives > 8)
+        return fallbackKmp(pos + 1);
     }
   }
   return false;
@@ -637,27 +738,44 @@ void sortAsciiIndicesBuffer(const unsigned char* labels,
     return false;
   }
 
-  const unsigned char last = lowerKw[kwLen - 1];
+  const std::int32_t probeOffset = selectProbeOffset(lowerKw, kwLen);
+  const unsigned char probe = lowerKw[probeOffset];
   const std::int32_t lastPos = labelLen - kwLen;
-  const std::int32_t middleLen = kwLen - 2;
+  const std::int32_t verifyLen = (probeOffset == kwLen - 1) ? (kwLen - 2) : (kwLen - 1);
   std::int32_t pos = 0;
+  std::int32_t falsePositives = 0;
+
+  auto fallbackKmp = [&](std::int32_t from) noexcept -> bool {
+    std::int32_t stackPi[256];
+    std::vector<std::int32_t> heapPi;
+    std::int32_t* pi = stackPi;
+    if (kwLen > 256)
+    {
+      heapPi.resize(static_cast<std::size_t>(kwLen));
+      pi = heapPi.data();
+    }
+    buildKmpPrefix(lowerKw, kwLen, pi);
+    return containsAsciiKmpCaseInsensitive(label + from, labelLen - from, lowerKw, kwLen, pi);
+  };
 
 #ifdef __wasm_simd128__
   const v128_t vFirst = wasm_i8x16_splat(static_cast<std::int8_t>(first));
-  const v128_t vLast = wasm_i8x16_splat(static_cast<std::int8_t>(last));
+  const v128_t vProbe = wasm_i8x16_splat(static_cast<std::int8_t>(probe));
   for (; pos + 15 <= lastPos; pos += 16)
   {
     const v128_t blockFirst = simdAsciiLower(wasm_v128_load(label + pos));
-    const v128_t blockLast = simdAsciiLower(wasm_v128_load(label + pos + kwLen - 1));
+    const v128_t blockProbe = simdAsciiLower(wasm_v128_load(label + pos + probeOffset));
     const v128_t eq = wasm_v128_and(
       wasm_i8x16_eq(blockFirst, vFirst),
-      wasm_i8x16_eq(blockLast, vLast));
+      wasm_i8x16_eq(blockProbe, vProbe));
     std::uint32_t mask = static_cast<std::uint32_t>(wasm_i8x16_bitmask(eq));
     while (mask != 0u)
     {
       const int bit = __builtin_ctz(mask);
-      if (matchMiddleCaseInsensitive(label + pos + bit + 1, lowerKw + 1, middleLen))
+      if (matchMiddleCaseInsensitive(label + pos + bit + 1, lowerKw + 1, verifyLen))
         return true;
+      if (kwLen >= 8 && ++falsePositives > 8)
+        return fallbackKmp(pos + bit + 1);
       mask &= (mask - 1u);
     }
   }
@@ -666,10 +784,12 @@ void sortAsciiIndicesBuffer(const unsigned char* labels,
   for (; pos <= lastPos; ++pos)
   {
     if (kAsciiLowerLut[label[pos]] == first &&
-        kAsciiLowerLut[label[pos + kwLen - 1]] == last)
+        kAsciiLowerLut[label[pos + probeOffset]] == probe)
     {
-      if (matchMiddleCaseInsensitive(label + pos + 1, lowerKw + 1, middleLen))
+      if (matchMiddleCaseInsensitive(label + pos + 1, lowerKw + 1, verifyLen))
         return true;
+      if (kwLen >= 8 && ++falsePositives > 8)
+        return fallbackKmp(pos + 1);
     }
   }
   return false;
@@ -900,42 +1020,79 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
       }
 
       const unsigned char first = kw[0];
-      const unsigned char last = kw[keywordLength - 1];
-      const std::int32_t middleLen = keywordLength - 2;
-      const std::int32_t lastOffset = keywordLength - 1;
+      const std::int32_t probeOffset = keywordLength > 1 ? selectProbeOffset(kw, keywordLength) : 0;
+      const unsigned char probe = kw[probeOffset];
+      const std::int32_t verifyLen = (probeOffset == keywordLength - 1) ? (keywordLength - 2) : (keywordLength - 1);
       const std::int32_t limit = totalBytes - keywordLength;
       const v128_t vFirst = wasm_i8x16_splat(static_cast<std::int8_t>(first));
-      const v128_t vLast = wasm_i8x16_splat(static_cast<std::int8_t>(last));
+      const v128_t vProbe = wasm_i8x16_splat(static_cast<std::int8_t>(probe));
 
       std::int32_t matchedCount = 0;
       std::int32_t rowHint = 0;
       std::int32_t lastEmittedRow = -1;
+      std::int32_t skipUntil = offsets[0];
       std::int32_t pos = offsets[0];
+      std::int32_t falsePositives = 0;
+      const std::int32_t fpBudget = keywordLength >= 8 ? std::max<std::int32_t>(64, (totalBytes / keywordLength) * 2) : 0;
 
-      auto handleHit = [&](std::int32_t hitPos) noexcept {
+      auto handleHit = [&](std::int32_t hitPos) noexcept -> std::int32_t {
         const std::int32_t row = findRowForBytePos(offsets, count, rowHint, hitPos);
         rowHint = row;
         if (row == lastEmittedRow)
-          return;
+          return skipUntil;
         const std::int32_t rowEnd = offsets[row] + lengths[row];
         if (hitPos >= offsets[row] && hitPos + keywordLength <= rowEnd)
         {
           out[matchedCount++] = row;
           lastEmittedRow = row;
+          skipUntil = (row + 1 < count) ? offsets[row + 1] : (limit + 1);
         }
+        return skipUntil;
+      };
+
+      auto finishRemainingWithKmp = [&](std::int32_t hitPos) noexcept -> std::int32_t {
+        const std::int32_t curRow = findRowForBytePos(offsets, count, rowHint, hitPos);
+        const std::int32_t startRow = (curRow == lastEmittedRow) ? (curRow + 1) : curRow;
+        std::int32_t stackPi[256];
+        std::vector<std::int32_t> heapPi;
+        std::int32_t* pi = stackPi;
+        if (keywordLength > 256)
+        {
+          heapPi.resize(static_cast<std::size_t>(keywordLength));
+          pi = heapPi.data();
+        }
+        buildKmpPrefix(kw, keywordLength, pi);
+        if (caseSensitive != 0)
+        {
+          for (std::int32_t r = startRow; r < count; ++r)
+          {
+            if (containsAsciiKmpCaseSensitive(labels + offsets[r], lengths[r], kw, keywordLength, pi))
+              out[matchedCount++] = r;
+          }
+        }
+        else
+        {
+          for (std::int32_t r = startRow; r < count; ++r)
+          {
+            if (containsAsciiKmpCaseInsensitive(labels + offsets[r], lengths[r], kw, keywordLength, pi))
+              out[matchedCount++] = r;
+          }
+        }
+        return matchedCount;
       };
 
       if (caseSensitive != 0)
       {
         if (keywordLength == 1)
         {
-          for (; pos + 63 <= limit; pos += 64)
+          while (pos + 63 <= limit)
           {
             const v128_t e0 = wasm_i8x16_eq(wasm_v128_load(labels + pos), vFirst);
             const v128_t e1 = wasm_i8x16_eq(wasm_v128_load(labels + pos + 16), vFirst);
             const v128_t e2 = wasm_i8x16_eq(wasm_v128_load(labels + pos + 32), vFirst);
             const v128_t e3 = wasm_i8x16_eq(wasm_v128_load(labels + pos + 48), vFirst);
             const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
+            const std::int32_t nextBlockPos = pos + 64;
             if (wasm_v128_any_true(any))
             {
               const std::uint32_t masks[4] = {
@@ -949,35 +1106,46 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
                 std::uint32_t m = masks[lane];
                 while (m != 0u)
                 {
-                  handleHit(pos + (lane << 4) + __builtin_ctz(m));
+                  const std::int32_t hit = pos + (lane << 4) + __builtin_ctz(m);
                   m &= (m - 1u);
+                  if (hit < skipUntil)
+                    continue;
+                  if (handleHit(hit) >= nextBlockPos)
+                    goto next_cs1_block;
                 }
               }
             }
+          next_cs1_block:
+            pos = std::max(nextBlockPos, skipUntil);
           }
           for (; pos <= limit; ++pos)
           {
             if (labels[pos] == first)
-              handleHit(pos);
+            {
+              const std::int32_t nextPos = handleHit(pos);
+              if (nextPos > pos + 1)
+                pos = nextPos - 1;
+            }
           }
           return matchedCount;
         }
 
-        for (; pos + 63 <= limit; pos += 64)
+        while (pos + 63 <= limit)
         {
           const v128_t e0 = wasm_v128_and(
             wasm_i8x16_eq(wasm_v128_load(labels + pos), vFirst),
-            wasm_i8x16_eq(wasm_v128_load(labels + pos + lastOffset), vLast));
+            wasm_i8x16_eq(wasm_v128_load(labels + pos + probeOffset), vProbe));
           const v128_t e1 = wasm_v128_and(
             wasm_i8x16_eq(wasm_v128_load(labels + pos + 16), vFirst),
-            wasm_i8x16_eq(wasm_v128_load(labels + pos + 16 + lastOffset), vLast));
+            wasm_i8x16_eq(wasm_v128_load(labels + pos + 16 + probeOffset), vProbe));
           const v128_t e2 = wasm_v128_and(
             wasm_i8x16_eq(wasm_v128_load(labels + pos + 32), vFirst),
-            wasm_i8x16_eq(wasm_v128_load(labels + pos + 32 + lastOffset), vLast));
+            wasm_i8x16_eq(wasm_v128_load(labels + pos + 32 + probeOffset), vProbe));
           const v128_t e3 = wasm_v128_and(
             wasm_i8x16_eq(wasm_v128_load(labels + pos + 48), vFirst),
-            wasm_i8x16_eq(wasm_v128_load(labels + pos + 48 + lastOffset), vLast));
+            wasm_i8x16_eq(wasm_v128_load(labels + pos + 48 + probeOffset), vProbe));
           const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
+          const std::int32_t nextBlockPos = pos + 64;
           if (wasm_v128_any_true(any))
           {
             const std::uint32_t masks[4] = {
@@ -992,19 +1160,38 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
               while (m != 0u)
               {
                 const std::int32_t hit = pos + (lane << 4) + __builtin_ctz(m);
-                if (matchMiddleCaseSensitive(labels + hit + 1, kw + 1, middleLen))
-                  handleHit(hit);
                 m &= (m - 1u);
+                if (hit < skipUntil)
+                  continue;
+                if (matchMiddleCaseSensitive(labels + hit + 1, kw + 1, verifyLen))
+                {
+                  if (handleHit(hit) >= nextBlockPos)
+                    goto next_cs_block;
+                }
+                else if (fpBudget > 0 && ++falsePositives > fpBudget)
+                {
+                  return finishRemainingWithKmp(hit);
+                }
               }
             }
           }
+        next_cs_block:
+          pos = std::max(nextBlockPos, skipUntil);
         }
         for (; pos <= limit; ++pos)
         {
-          if (labels[pos] == first && labels[pos + lastOffset] == last &&
-              matchMiddleCaseSensitive(labels + pos + 1, kw + 1, middleLen))
+          if (labels[pos] == first && labels[pos + probeOffset] == probe)
           {
-            handleHit(pos);
+            if (matchMiddleCaseSensitive(labels + pos + 1, kw + 1, verifyLen))
+            {
+              const std::int32_t nextPos = handleHit(pos);
+              if (nextPos > pos + 1)
+                pos = nextPos - 1;
+            }
+            else if (fpBudget > 0 && ++falsePositives > fpBudget)
+            {
+              return finishRemainingWithKmp(pos);
+            }
           }
         }
         return matchedCount;
@@ -1013,13 +1200,14 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
       // Case-insensitive continuous 64-byte SIMD128 scan
       if (keywordLength == 1)
       {
-        for (; pos + 63 <= limit; pos += 64)
+        while (pos + 63 <= limit)
         {
           const v128_t e0 = wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos)), vFirst);
           const v128_t e1 = wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 16)), vFirst);
           const v128_t e2 = wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 32)), vFirst);
           const v128_t e3 = wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 48)), vFirst);
           const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
+          const std::int32_t nextBlockPos = pos + 64;
           if (wasm_v128_any_true(any))
           {
             const std::uint32_t masks[4] = {
@@ -1033,35 +1221,46 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
               std::uint32_t m = masks[lane];
               while (m != 0u)
               {
-                handleHit(pos + (lane << 4) + __builtin_ctz(m));
+                const std::int32_t hit = pos + (lane << 4) + __builtin_ctz(m);
                 m &= (m - 1u);
+                if (hit < skipUntil)
+                  continue;
+                if (handleHit(hit) >= nextBlockPos)
+                  goto next_ci1_block;
               }
             }
           }
+        next_ci1_block:
+          pos = std::max(nextBlockPos, skipUntil);
         }
         for (; pos <= limit; ++pos)
         {
           if (kAsciiLowerLut[labels[pos]] == first)
-            handleHit(pos);
+          {
+            const std::int32_t nextPos = handleHit(pos);
+            if (nextPos > pos + 1)
+              pos = nextPos - 1;
+          }
         }
         return matchedCount;
       }
 
-      for (; pos + 63 <= limit; pos += 64)
+      while (pos + 63 <= limit)
       {
         const v128_t e0 = wasm_v128_and(
           wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos)), vFirst),
-          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + lastOffset)), vLast));
+          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + probeOffset)), vProbe));
         const v128_t e1 = wasm_v128_and(
           wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 16)), vFirst),
-          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 16 + lastOffset)), vLast));
+          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 16 + probeOffset)), vProbe));
         const v128_t e2 = wasm_v128_and(
           wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 32)), vFirst),
-          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 32 + lastOffset)), vLast));
+          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 32 + probeOffset)), vProbe));
         const v128_t e3 = wasm_v128_and(
           wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 48)), vFirst),
-          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 48 + lastOffset)), vLast));
+          wasm_i8x16_eq(simdAsciiLower(wasm_v128_load(labels + pos + 48 + probeOffset)), vProbe));
         const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
+        const std::int32_t nextBlockPos = pos + 64;
         if (wasm_v128_any_true(any))
         {
           const std::uint32_t masks[4] = {
@@ -1076,20 +1275,39 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
             while (m != 0u)
             {
               const std::int32_t hit = pos + (lane << 4) + __builtin_ctz(m);
-              if (matchMiddleCaseInsensitive(labels + hit + 1, kw + 1, middleLen))
-                handleHit(hit);
               m &= (m - 1u);
+              if (hit < skipUntil)
+                continue;
+              if (matchMiddleCaseInsensitive(labels + hit + 1, kw + 1, verifyLen))
+              {
+                if (handleHit(hit) >= nextBlockPos)
+                  goto next_ci_block;
+              }
+              else if (fpBudget > 0 && ++falsePositives > fpBudget)
+              {
+                return finishRemainingWithKmp(hit);
+              }
             }
           }
         }
+      next_ci_block:
+        pos = std::max(nextBlockPos, skipUntil);
       }
       for (; pos <= limit; ++pos)
       {
         if (kAsciiLowerLut[labels[pos]] == first &&
-            kAsciiLowerLut[labels[pos + lastOffset]] == last &&
-            matchMiddleCaseInsensitive(labels + pos + 1, kw + 1, middleLen))
+            kAsciiLowerLut[labels[pos + probeOffset]] == probe)
         {
-          handleHit(pos);
+          if (matchMiddleCaseInsensitive(labels + pos + 1, kw + 1, verifyLen))
+          {
+            const std::int32_t nextPos = handleHit(pos);
+            if (nextPos > pos + 1)
+              pos = nextPos - 1;
+          }
+          else if (fpBudget > 0 && ++falsePositives > fpBudget)
+          {
+            return finishRemainingWithKmp(pos);
+          }
         }
       }
       return matchedCount;

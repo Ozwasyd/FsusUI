@@ -593,25 +593,70 @@ public partial class FsusMarkdownEditor : TemplatedControl
     nativeSurface = null;
   }
 
+  private FsusMarkdownEditorMode lastAutoMode = (FsusMarkdownEditorMode)(-1);
+  private string? lastAutoCapability;
+  private int lastAutoSelStart = -1;
+  private int lastAutoSelEnd = -1;
+  private bool lastAutoReadOnly;
+  private bool lastAutoEnabled;
+  private bool lastAutoInvalid;
+  private bool lastAutoInitialized;
+
   private void SyncAutomationState()
   {
+    var mode = Mode;
+    var capability = CapabilityState;
     var selection = store.Selection;
-    var state = string.Join(
-      "; ",
-      $"mode={Mode.ToString().ToLowerInvariant()}",
-      $"capability={CapabilityState}",
-      $"selection={selection.Start}:{selection.End}",
-      $"caret={selection.End}",
-      IsReadOnly ? "readonly=true" : "readonly=false",
-      IsEnabled ? "disabled=false" : "disabled=true",
-      DataValidationErrors.GetHasErrors(this) ? "invalid=true" : "invalid=false",
-      "multiline=true");
+    var isReadOnly = IsReadOnly;
+    var isEnabled = IsEnabled;
+    var isInvalid = DataValidationErrors.GetHasErrors(this);
+    if (lastAutoInitialized &&
+      lastAutoMode == mode &&
+      string.Equals(lastAutoCapability, capability, StringComparison.Ordinal) &&
+      lastAutoSelStart == selection.Start &&
+      lastAutoSelEnd == selection.End &&
+      lastAutoReadOnly == isReadOnly &&
+      lastAutoEnabled == isEnabled &&
+      lastAutoInvalid == isInvalid)
+    {
+      return;
+    }
+    var readOnlyChanged = !lastAutoInitialized || lastAutoReadOnly != isReadOnly;
+    lastAutoMode = mode;
+    lastAutoCapability = capability;
+    lastAutoSelStart = selection.Start;
+    lastAutoSelEnd = selection.End;
+    lastAutoReadOnly = isReadOnly;
+    lastAutoEnabled = isEnabled;
+    lastAutoInvalid = isInvalid;
+    lastAutoInitialized = true;
+
+    var modeText = mode switch
+    {
+      FsusMarkdownEditorMode.Source => "source",
+      FsusMarkdownEditorMode.Live => "live",
+      FsusMarkdownEditorMode.Split => "split",
+      _ => "preview",
+    };
+    var state = string.Concat(
+      "mode=", modeText,
+      "; capability=", capability,
+      "; selection=", selection.Start.ToString(System.Globalization.CultureInfo.InvariantCulture),
+      ":", selection.End.ToString(System.Globalization.CultureInfo.InvariantCulture),
+      "; caret=", selection.End.ToString(System.Globalization.CultureInfo.InvariantCulture),
+      isReadOnly ? "; readonly=true" : "; readonly=false",
+      isEnabled ? "; disabled=false" : "; disabled=true",
+      isInvalid ? "; invalid=true" : "; invalid=false",
+      "; multiline=true");
     AutomationProperties.SetItemStatus(this, state);
-    AutomationProperties.SetHelpText(
-      this,
-      IsReadOnly
-        ? "Read-only multi-line Markdown text."
-        : "Editable multi-line Markdown text.");
+    if (readOnlyChanged)
+    {
+      AutomationProperties.SetHelpText(
+        this,
+        isReadOnly
+          ? "Read-only multi-line Markdown text."
+          : "Editable multi-line Markdown text.");
+    }
   }
 
   private void InvalidateAutomationChildren()
@@ -680,28 +725,30 @@ public partial class FsusMarkdownEditor : TemplatedControl
       }
     }
 
-    inputOwner.IsReadOnly = IsReadOnly;
-    inputOwner.FontFamily = FontFamily;
-    inputOwner.FontSize = FontSize;
-    inputOwner.FontStyle = FontStyle;
-    inputOwner.FontWeight = FontWeight;
-    inputOwner.FontStretch = FontStretch;
-    projectionView.FontFamily = FontFamily;
-    projectionView.FontSize = FontSize;
-    projectionView.FontStyle = FontStyle;
-    projectionView.FontWeight = FontWeight;
-    projectionView.FontStretch = FontStretch;
-    projectionView.Foreground = Foreground;
+    if (inputOwner.IsReadOnly != IsReadOnly) inputOwner.IsReadOnly = IsReadOnly;
+    if (!Equals(inputOwner.FontFamily, FontFamily)) inputOwner.FontFamily = FontFamily;
+    if (inputOwner.FontSize != FontSize) inputOwner.FontSize = FontSize;
+    if (inputOwner.FontStyle != FontStyle) inputOwner.FontStyle = FontStyle;
+    if (inputOwner.FontWeight != FontWeight) inputOwner.FontWeight = FontWeight;
+    if (inputOwner.FontStretch != FontStretch) inputOwner.FontStretch = FontStretch;
+    if (!Equals(projectionView.FontFamily, FontFamily)) projectionView.FontFamily = FontFamily;
+    if (projectionView.FontSize != FontSize) projectionView.FontSize = FontSize;
+    if (projectionView.FontStyle != FontStyle) projectionView.FontStyle = FontStyle;
+    if (projectionView.FontWeight != FontWeight) projectionView.FontWeight = FontWeight;
+    if (projectionView.FontStretch != FontStretch) projectionView.FontStretch = FontStretch;
+    if (!ReferenceEquals(projectionView.Foreground, Foreground)) projectionView.Foreground = Foreground;
 
     var live = Mode == FsusMarkdownEditorMode.Live;
     var nativeProjectionMode =
       Mode is FsusMarkdownEditorMode.Source or FsusMarkdownEditorMode.Live;
-    projectionView.IsVisible = nativeProjectionMode;
-    inputOwner.Foreground = nativeProjectionMode ? Brushes.Transparent : Foreground;
-    inputOwner.CaretBrush = nativeProjectionMode ? Brushes.Transparent : Foreground;
-    inputOwner.SelectionBrush = nativeProjectionMode ? Brushes.Transparent : null;
-    inputOwner.SelectionForegroundBrush = nativeProjectionMode ? Brushes.Transparent : null;
-    inputOwner.Background = Brushes.Transparent;
+    if (projectionView.IsVisible != nativeProjectionMode) projectionView.IsVisible = nativeProjectionMode;
+    var targetFg = nativeProjectionMode ? Brushes.Transparent : Foreground;
+    if (!ReferenceEquals(inputOwner.Foreground, targetFg)) inputOwner.Foreground = targetFg;
+    if (!ReferenceEquals(inputOwner.CaretBrush, targetFg)) inputOwner.CaretBrush = targetFg;
+    var targetSel = nativeProjectionMode ? Brushes.Transparent : null;
+    if (!ReferenceEquals(inputOwner.SelectionBrush, targetSel)) inputOwner.SelectionBrush = targetSel;
+    if (!ReferenceEquals(inputOwner.SelectionForegroundBrush, targetSel)) inputOwner.SelectionForegroundBrush = targetSel;
+    if (!ReferenceEquals(inputOwner.Background, Brushes.Transparent)) inputOwner.Background = Brushes.Transparent;
     var presentationText =
       live && projection.Snapshot is not null
         ? projection.DisplayText

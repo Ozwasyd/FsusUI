@@ -2,8 +2,8 @@ import {
   computed,
   defineComponent,
   h,
-  reactive,
   ref,
+  shallowRef,
   Teleport,
   Transition,
   watch,
@@ -31,7 +31,17 @@ export interface FsusCascaderOption {
 export type FsusCascaderPath = Array<string | number>
 export type FsusCascaderValue = FsusCascaderPath | FsusCascaderPath[]
 
-const pathKey = (path: FsusCascaderPath) => path.map(String).join('\u0000')
+const pathKey = (path: FsusCascaderPath): string => {
+  const len = path.length
+  if (len === 0) return ''
+  if (len === 1) return String(path[0])
+  if (len === 2) return `${String(path[0])}\u0000${String(path[1])}`
+  let out = String(path[0])
+  for (let i = 1; i < len; i += 1) {
+    out += `\u0000${String(path[i])}`
+  }
+  return out
+}
 
 const isMultiPaths = (val: FsusCascaderValue): val is FsusCascaderPath[] =>
   Array.isArray(val) && val.length > 0 && Array.isArray(val[0])
@@ -59,21 +69,22 @@ export const FsusCascaderPanel = defineComponent({
         ? (props.modelValue[0] ?? [])
         : ([...props.modelValue] as FsusCascaderPath)
 
-    const activePath = ref<FsusCascaderPath>(initialPath)
-    const lazyChildren = reactive<Record<string, FsusCascaderOption[]>>({})
-    const loadingKeys = ref<Set<string>>(new Set())
+    const activePath = shallowRef<FsusCascaderPath>(initialPath)
+    const lazyChildrenMap = new Map<string, FsusCascaderOption[]>()
+    const lazyVersion = ref(0)
+    const loadingKeys = shallowRef<Set<string>>(new Set())
 
-    const getChildren = (opt: FsusCascaderOption, fullPath: FsusCascaderPath): FsusCascaderOption[] => {
-      const k = pathKey(fullPath)
-      if (lazyChildren[k] !== undefined) return lazyChildren[k]!
+    const getChildrenByKey = (opt: FsusCascaderOption, k: string): FsusCascaderOption[] => {
+      const lazy = lazyChildrenMap.get(k)
+      if (lazy !== undefined) return lazy
       return opt.children ?? []
     }
 
-    const isLeafOption = (opt: FsusCascaderOption, fullPath: FsusCascaderPath): boolean => {
+    const isLeafOptionByKey = (opt: FsusCascaderOption, k: string): boolean => {
       if (opt.leaf === true) return true
-      const kids = getChildren(opt, fullPath)
+      const kids = getChildrenByKey(opt, k)
       if (kids.length > 0) return false
-      if (props.lazy && props.lazyLoad && lazyChildren[pathKey(fullPath)] === undefined) {
+      if (props.lazy && props.lazyLoad && !lazyChildrenMap.has(k)) {
         return false
       }
       return true
@@ -84,28 +95,56 @@ export const FsusCascaderPanel = defineComponent({
       return (props.modelValue as FsusCascaderPath[]).filter(Array.isArray)
     })
 
-    const selectedMultiSet = computed(() => new Set(selectedMultiPaths.value.map(pathKey)))
+    const selectedMultiSet = computed(() => {
+      const set = new Set<string>()
+      const paths = selectedMultiPaths.value
+      for (let i = 0; i < paths.length; i += 1) {
+        set.add(pathKey(paths[i]!))
+      }
+      return set
+    })
 
-    const columns = computed<Array<{ options: FsusCascaderOption[]; parentPath: FsusCascaderPath }>>(() => {
-      const cols: Array<{ options: FsusCascaderOption[]; parentPath: FsusCascaderPath }> = [
-        { options: props.options, parentPath: [] },
-      ]
+    const singleModelKey = computed(() =>
+      !props.multiple && !isMultiPaths(props.modelValue)
+        ? pathKey(props.modelValue as FsusCascaderPath)
+        : null,
+    )
+
+    const columns = computed<
+      Array<{ options: FsusCascaderOption[]; parentPath: FsusCascaderPath; parentKey: string }>
+    >(() => {
+      void lazyVersion.value
+      const cols: Array<{
+        options: FsusCascaderOption[]
+        parentPath: FsusCascaderPath
+        parentKey: string
+      }> = [{ options: props.options, parentPath: [], parentKey: '' }]
       let current = props.options
       const walked: FsusCascaderPath = []
-      for (const val of activePath.value) {
-        const found = current.find((o) => o.value === val)
+      let walkedKey = ''
+      const active = activePath.value
+      for (let i = 0; i < active.length; i += 1) {
+        const val = active[i]!
+        let found: FsusCascaderOption | undefined
+        for (let j = 0; j < current.length; j += 1) {
+          if (current[j]!.value === val) {
+            found = current[j]
+            break
+          }
+        }
         if (!found) break
         walked.push(found.value)
-        const kids = getChildren(found, walked)
+        walkedKey = walkedKey ? `${walkedKey}\u0000${String(found.value)}` : String(found.value)
+        const kids = getChildrenByKey(found, walkedKey)
         if (kids.length === 0) break
-        cols.push({ options: kids, parentPath: [...walked] })
+        cols.push({ options: kids, parentPath: walked.slice(), parentKey: walkedKey })
         current = kids
       }
       return cols
     })
 
-    const toggleMultiPath = (fullPath: FsusCascaderPath) => {
-      const k = pathKey(fullPath)
+    const toggleMultiPath = (fullPath: FsusCascaderPath, precomputedKey?: string) => {
+      const k = precomputedKey ?? pathKey(fullPath)
       const exists = selectedMultiSet.value.has(k)
       const next = exists
         ? selectedMultiPaths.value.filter((p) => pathKey(p) !== k)
@@ -124,7 +163,7 @@ export const FsusCascaderPanel = defineComponent({
         props.lazy &&
         props.lazyLoad &&
         !option.leaf &&
-        lazyChildren[k] === undefined &&
+        !lazyChildrenMap.has(k) &&
         !option.children?.length
       ) {
         const loading = new Set(loadingKeys.value)
@@ -132,7 +171,8 @@ export const FsusCascaderPanel = defineComponent({
         loadingKeys.value = loading
         try {
           const loaded = await props.lazyLoad(option, level)
-          lazyChildren[k] = Array.isArray(loaded) ? loaded : []
+          lazyChildrenMap.set(k, Array.isArray(loaded) ? loaded : [])
+          lazyVersion.value += 1
         } finally {
           const done = new Set(loadingKeys.value)
           done.delete(k)
@@ -140,44 +180,50 @@ export const FsusCascaderPanel = defineComponent({
         }
       }
 
-      const leaf = isLeafOption(option, nextPath)
+      const leaf = isLeafOptionByKey(option, k)
       if (props.multiple) {
-        if (leaf) toggleMultiPath(nextPath)
+        if (leaf) toggleMultiPath(nextPath, k)
       } else if (leaf) {
         emit('update:modelValue', nextPath)
         emit('change', nextPath)
       }
     }
 
-    return () =>
-      h(
+    return () => {
+      void lazyVersion.value
+      const singleKey = singleModelKey.value
+      const multiSet = props.multiple ? selectedMultiSet.value : null
+      const active = activePath.value
+      const loading = loadingKeys.value
+      const hasLoading = loading.size > 0
+      return h(
         'div',
         { class: 'fsus-cascader-panel' },
-        columns.value.map((col, level) =>
-          h(
+        columns.value.map((col, level) => {
+          const activeAtLevel = active[level]
+          const parentKey = col.parentKey
+          return h(
             'div',
             { key: level, class: 'fsus-cascader-panel__col', role: 'listbox' },
             col.options.map((opt) => {
-              const fullPath = [...col.parentPath, opt.value]
-              const k = pathKey(fullPath)
-              const leaf = isLeafOption(opt, fullPath)
-              const isExpanded = activePath.value[level] === opt.value
-              const isMultiChecked = props.multiple && selectedMultiSet.value.has(k)
-              const isSingleChecked =
-                !props.multiple &&
-                !isMultiPaths(props.modelValue) &&
-                pathKey(props.modelValue as FsusCascaderPath) === k
-              const isLoading = loadingKeys.value.has(k)
+              const valStr = String(opt.value)
+              const k = parentKey ? `${parentKey}\u0000${valStr}` : valStr
+              const leaf = isLeafOptionByKey(opt, k)
+              const isExpanded = activeAtLevel === opt.value
+              const isMultiChecked = multiSet !== null && multiSet.has(k)
+              const isSingleChecked = singleKey !== null && singleKey === k
+              const isLoading = hasLoading && loading.has(k)
               const canDirectlyCheck = !opt.disabled && (props.checkStrictly || leaf)
+              const selected = isExpanded || isMultiChecked || isSingleChecked
 
               return h(
                 'div',
                 {
-                  key: String(opt.value),
+                  key: valStr,
                   role: 'option',
                   class: 'fsus-cascader-panel__item',
-                  'aria-selected': isExpanded || isMultiChecked || isSingleChecked ? 'true' : 'false',
-                  'data-selected': isExpanded || isMultiChecked || isSingleChecked ? '' : undefined,
+                  'aria-selected': selected ? 'true' : 'false',
+                  'data-selected': selected ? '' : undefined,
                   'data-disabled': opt.disabled ? '' : undefined,
                   onClick: () => void expandOrSelect(level, opt),
                 },
@@ -190,7 +236,7 @@ export const FsusCascaderPanel = defineComponent({
                         disabled: opt.disabled,
                         'aria-label': opt.label,
                         onClick: (e: MouseEvent) => e.stopPropagation(),
-                        onChange: () => toggleMultiPath(fullPath),
+                        onChange: () => toggleMultiPath([...col.parentPath, opt.value], k),
                       })
                     : !props.multiple && props.checkStrictly && !opt.disabled
                       ? h('input', {
@@ -201,6 +247,7 @@ export const FsusCascaderPanel = defineComponent({
                           'aria-label': opt.label,
                           onClick: (e: MouseEvent) => e.stopPropagation(),
                           onChange: () => {
+                            const fullPath = [...col.parentPath, opt.value]
                             activePath.value = fullPath
                             emit('update:modelValue', fullPath)
                             emit('change', fullPath)
@@ -216,9 +263,10 @@ export const FsusCascaderPanel = defineComponent({
                 ],
               )
             }),
-          ),
-        ),
+          )
+        }),
       )
+    }
   },
 })
 
@@ -290,6 +338,19 @@ export const FsusCascader = defineComponent({
       props.multiple ? (props.modelValue as FsusCascaderPath[]).filter(Array.isArray) : [],
     )
 
+    const multiPathKeySet = computed(() => {
+      const set = new Set<string>()
+      const paths = multiPaths.value
+      for (let i = 0; i < paths.length; i += 1) {
+        set.add(pathKey(paths[i]!))
+      }
+      return set
+    })
+
+    const singleModelKey = computed(() =>
+      props.multiple ? '' : pathKey(props.modelValue as FsusCascaderPath),
+    )
+
     const displayLabel = computed(() =>
       props.multiple ? '' : formatPathLabel(props.modelValue as FsusCascaderPath),
     )
@@ -298,36 +359,40 @@ export const FsusCascader = defineComponent({
     const allFlattenedEntries = computed(() => {
       if (!props.filterable) return []
       const out: Array<{
+        key: string
         path: FsusCascaderPath
         label: string
         lowerLabel: string
         disabled: boolean
       }> = []
-      const walk = (
-        opts: FsusCascaderOption[],
-        pPath: FsusCascaderPath,
-        pLabels: string[],
-        parentDisabled: boolean,
-      ) => {
+      const pPath: FsusCascaderPath = []
+      const pLabels: string[] = []
+      const sep = props.separator
+      const strictly = props.checkStrictly
+      const walk = (opts: FsusCascaderOption[], parentDisabled: boolean) => {
         for (let i = 0; i < opts.length; i += 1) {
           const opt = opts[i]!
-          const nextPath = [...pPath, opt.value]
-          const nextLabels = [...pLabels, opt.label]
+          pPath.push(opt.value)
+          pLabels.push(opt.label)
           const isDis = parentDisabled || Boolean(opt.disabled)
           const hasKids = Boolean(opt.children?.length)
-          if (props.checkStrictly || !hasKids) {
-            const fullLabel = nextLabels.join(props.separator)
+          if (strictly || !hasKids) {
+            const fullLabel = pLabels.join(sep)
+            const pathCopy = pPath.slice()
             out.push({
-              path: nextPath,
+              key: pathKey(pathCopy),
+              path: pathCopy,
               label: fullLabel,
               lowerLabel: fullLabel.toLowerCase(),
               disabled: isDis,
             })
           }
-          if (hasKids) walk(opt.children!, nextPath, nextLabels, isDis)
+          if (hasKids) walk(opt.children!, isDis)
+          pPath.pop()
+          pLabels.pop()
         }
       }
-      walk(props.options, [], [], false)
+      walk(props.options, false)
       return out
     })
 
@@ -335,7 +400,7 @@ export const FsusCascader = defineComponent({
       const q = query.value.trim().toLowerCase()
       if (!props.filterable || !q) return []
       const entries = allFlattenedEntries.value
-      const out: Array<{ path: FsusCascaderPath; label: string; disabled: boolean }> = []
+      const out: Array<{ key: string; path: FsusCascaderPath; label: string; disabled: boolean }> = []
       for (let i = 0; i < entries.length; i += 1) {
         const entry = entries[i]!
         if (entry.lowerLabel.includes(q)) {
@@ -345,10 +410,10 @@ export const FsusCascader = defineComponent({
       return out
     })
 
-    const selectSuggestion = (path: FsusCascaderPath) => {
+    const selectSuggestion = (path: FsusCascaderPath, precomputedKey?: string) => {
       if (props.multiple) {
-        const k = pathKey(path)
-        const exists = multiPaths.value.some((p) => pathKey(p) === k)
+        const k = precomputedKey ?? pathKey(path)
+        const exists = multiPathKeySet.value.has(k)
         const next = exists
           ? multiPaths.value.filter((p) => pathKey(p) !== k)
           : [...multiPaths.value, path]
@@ -425,21 +490,22 @@ export const FsusCascader = defineComponent({
             h('div', { class: 'fsus-select__selection' }, [
               props.multiple && hasValue
                 ? [
-                    ...visibleTags.map((p) =>
-                      h('span', { key: pathKey(p), class: 'fsus-select__chip' }, [
-                        h('span', formatPathLabel(p)),
+                    ...visibleTags.map((p) => {
+                      const label = formatPathLabel(p)
+                      return h('span', { key: pathKey(p), class: 'fsus-select__chip' }, [
+                        h('span', label),
                         h(
                           'button',
                           {
                             type: 'button',
                             class: 'fsus-select__chip-close',
-                            'aria-label': `Remove ${formatPathLabel(p)}`,
+                            'aria-label': `Remove ${label}`,
                             onClick: (e: MouseEvent) => removeMultiPath(p, e),
                           },
                           [h(FsusIcon, { name: 'close', size: 10 })],
                         ),
-                      ]),
-                    ),
+                      ])
+                    }),
                     hiddenTagCount > 0
                       ? h('span', { class: 'fsus-select__chip fsus-select__chip--collapse' }, `+${hiddenTagCount}`)
                       : null,
@@ -516,10 +582,10 @@ export const FsusCascader = defineComponent({
                                 flatSuggestions.value.length === 0
                                   ? [h('div', { class: 'fsus-select__empty' }, t('common.noMatch'))]
                                   : flatSuggestions.value.map((s) => {
-                                      const k = pathKey(s.path)
+                                      const k = s.key
                                       const selected = props.multiple
-                                        ? multiPaths.value.some((p) => pathKey(p) === k)
-                                        : pathKey(props.modelValue as FsusCascaderPath) === k
+                                        ? multiPathKeySet.value.has(k)
+                                        : singleModelKey.value === k
                                       return h(
                                         'button',
                                         {
@@ -530,7 +596,7 @@ export const FsusCascader = defineComponent({
                                           disabled: s.disabled,
                                           'aria-selected': selected ? 'true' : 'false',
                                           'data-selected': selected ? '' : undefined,
-                                          onClick: () => !s.disabled && selectSuggestion(s.path),
+                                          onClick: () => !s.disabled && selectSuggestion(s.path, k),
                                         },
                                         [
                                           h('span', { class: 'fsus-select__option-label' }, s.label),

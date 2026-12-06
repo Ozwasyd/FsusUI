@@ -163,6 +163,18 @@ public sealed class FsusMarkdownNativeEventMachine
 
   public IReadOnlyList<FsusMarkdownNativeTraceEntry> Trace => trace;
 
+  [ThreadStatic]
+  private static EventIdentityCacheSlot[]? identityCache;
+  [ThreadStatic]
+  private static int identityCacheSlot;
+
+  private struct EventIdentityCacheSlot
+  {
+    public uint PrefixHash;
+    public string? Value;
+    public string? Result;
+  }
+
   public static string EventIdentity(FsusMarkdownNativeEventInput input)
   {
     var hash = FsusMarkdownInputHelpers.FnvOffsetBasis;
@@ -198,6 +210,28 @@ public sealed class FsusMarkdownNativeEventMachine
     hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
     if (input.Value is { Length: > 0 } value)
     {
+      if (value.Length >= 64)
+      {
+        var cache = identityCache ??= new EventIdentityCacheSlot[4];
+        for (var i = 0; i < cache.Length; i += 1)
+        {
+          if (cache[i].PrefixHash == hash && ReferenceEquals(cache[i].Value, value))
+          {
+            return cache[i].Result!;
+          }
+        }
+        var finalHash = FsusMarkdownInputHelpers.HashSpan(hash, value);
+        var formatted = FsusMarkdownInputHelpers.FormatBase36WithPrefix("native:", finalHash);
+        var slot = identityCacheSlot & 3;
+        cache[slot] = new EventIdentityCacheSlot
+        {
+          PrefixHash = hash,
+          Value = value,
+          Result = formatted,
+        };
+        identityCacheSlot = (slot + 1) & 3;
+        return formatted;
+      }
       hash = FsusMarkdownInputHelpers.HashSpan(hash, value);
     }
     return FsusMarkdownInputHelpers.FormatBase36WithPrefix("native:", hash);

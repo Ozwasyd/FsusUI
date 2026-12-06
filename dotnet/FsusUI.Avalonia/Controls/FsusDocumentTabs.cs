@@ -9,6 +9,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Globalization;
 
@@ -76,6 +77,18 @@ public class FsusDocumentTab : FsusTabPane
   public static readonly StyledProperty<string?> CloseAccessibleNameProperty =
     AvaloniaProperty.Register<FsusDocumentTab, string?>(nameof(CloseAccessibleName));
 
+  private static readonly string[] ItemStatusTable =
+  [
+    "available, saved, not closable",
+    "available, saved, closable",
+    "available, unsaved changes, not closable",
+    "available, unsaved changes, closable",
+    "selected, saved, not closable",
+    "selected, saved, closable",
+    "selected, unsaved changes, not closable",
+    "selected, unsaved changes, closable",
+  ];
+
   private Button? closeButton;
   private Point pointerOrigin;
   private bool pointerDragCandidate;
@@ -87,6 +100,7 @@ public class FsusDocumentTab : FsusTabPane
   public FsusDocumentTab()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-document-tab");
+    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.TabItem);
     SyncDocumentState();
   }
 
@@ -241,36 +255,38 @@ public class FsusDocumentTab : FsusTabPane
     if (
       change.Property == IsDirtyProperty ||
       change.Property == IsClosableProperty ||
-      change.Property == CloseAccessibleNameProperty ||
-      change.Property == HeaderProperty ||
-      change.Property == IsSelectedProperty ||
-      change.Property == IsEnabledProperty)
+      change.Property == CloseAccessibleNameProperty)
     {
       SyncDocumentState();
     }
   }
 
+  internal override void SyncState()
+  {
+    Classes.Set("fsus-selected", IsSelected);
+    Classes.Set("fsus-disabled", !IsEnabled);
+    SyncDocumentState();
+  }
+
   internal void SyncDocumentState()
   {
-    FsusComponentClasses.Ensure(this, "fsus-dirty", IsDirty);
-    FsusComponentClasses.Ensure(this, "fsus-closable", IsClosable);
+    var isSelected = IsSelected;
+    var isDirty = IsDirty;
+    var isClosable = IsClosable;
+    FsusComponentClasses.Ensure(this, "fsus-dirty", isDirty);
+    FsusComponentClasses.Ensure(this, "fsus-closable", isClosable);
     AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(null, Header));
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.TabItem);
     AutomationProperties.SetItemStatus(
       this,
-      string.Join(
-        ", ",
-        IsSelected ? "selected" : "available",
-        IsDirty ? "unsaved changes" : "saved",
-        IsClosable ? "closable" : "not closable"));
+      ItemStatusTable[(isSelected ? 4 : 0) | (isDirty ? 2 : 0) | (isClosable ? 1 : 0)]);
     AutomationProperties.SetHelpText(
       this,
-      IsDirty ? "This document has unsaved changes." : string.Empty);
+      isDirty ? "This document has unsaved changes." : string.Empty);
 
     if (closeButton is not null)
     {
-      closeButton.IsVisible = IsClosable;
-      closeButton.IsEnabled = IsClosable && IsEnabled;
+      closeButton.IsVisible = isClosable;
+      closeButton.IsEnabled = isClosable && IsEnabled;
       AutomationProperties.SetName(
         closeButton,
         CloseAccessibleName ??
@@ -278,7 +294,7 @@ public class FsusDocumentTab : FsusTabPane
       AutomationProperties.SetControlTypeOverride(closeButton, AutomationControlType.Button);
       AutomationProperties.SetHelpText(
         closeButton,
-        IsDirty ? "Close document with unsaved changes" : "Close document");
+        isDirty ? "Close document with unsaved changes" : "Close document");
     }
   }
 
@@ -320,6 +336,12 @@ public class FsusDocumentTabs : FsusTabs
   public static readonly StyledProperty<double> HeaderScrollStepProperty =
     AvaloniaProperty.Register<FsusDocumentTabs, double>(nameof(HeaderScrollStep), 120d);
 
+  private readonly List<FsusDocumentTab> cachedDocuments = [];
+  private readonly ReadOnlyCollection<FsusDocumentTab> documentsReadOnly;
+  private readonly Dictionary<string, FsusDocumentTab> documentsByKey = new(StringComparer.Ordinal);
+  private FsusDocumentTab? lastSelectedDocument;
+  private bool sizeOfSetSyncQueued;
+  private bool sizeOfSetDirty;
   private ScrollViewer? headerScrollViewer;
   private ContentPresenter? selectedContentHost;
   private bool isReordering;
@@ -327,6 +349,7 @@ public class FsusDocumentTabs : FsusTabs
 
   public FsusDocumentTabs()
   {
+    documentsReadOnly = cachedDocuments.AsReadOnly();
     FsusComponentClasses.SetBaseClasses(this, "fsus-document-tabs");
     if (Panes is INotifyCollectionChanged observable)
     {
@@ -340,7 +363,7 @@ public class FsusDocumentTabs : FsusTabs
   public event EventHandler<FsusDocumentTabReorderedEventArgs>? Reordered;
   public event EventHandler<FsusDocumentTabContextRequestedEventArgs>? DocumentContextRequested;
 
-  public IReadOnlyList<FsusDocumentTab> Documents => Panes.OfType<FsusDocumentTab>().ToArray();
+  public IReadOnlyList<FsusDocumentTab> Documents => documentsReadOnly;
 
   public double HeaderScrollStep
   {
@@ -360,10 +383,60 @@ public class FsusDocumentTabs : FsusTabs
 
   public double HeaderScrollOffset => headerScrollViewer?.Offset.X ?? 0d;
 
+  private FsusDocumentTab? FindDocumentByKey(string key)
+  {
+    if (string.IsNullOrEmpty(key))
+    {
+      return null;
+    }
+    if (documentsByKey.TryGetValue(key, out var cached) && cached.Key == key)
+    {
+      return cached;
+    }
+    for (var i = 0; i < cachedDocuments.Count; i += 1)
+    {
+      if (cachedDocuments[i].Key == key)
+      {
+        documentsByKey[key] = cachedDocuments[i];
+        return cachedDocuments[i];
+      }
+    }
+    return null;
+  }
+
+  private void RebuildDocumentCache()
+  {
+    cachedDocuments.Clear();
+    documentsByKey.Clear();
+    for (var i = 0; i < Panes.Count; i += 1)
+    {
+      if (Panes[i] is FsusDocumentTab doc)
+      {
+        cachedDocuments.Add(doc);
+        if (!string.IsNullOrEmpty(doc.Key))
+        {
+          documentsByKey.TryAdd(doc.Key, doc);
+        }
+      }
+    }
+  }
+
   public void AddDocument(FsusDocumentTab document)
   {
     ArgumentNullException.ThrowIfNull(document);
-    if (Panes.Any((pane) => pane.Key == document.Key))
+    var duplicate = !string.IsNullOrEmpty(document.Key) && documentsByKey.TryGetValue(document.Key, out var existing) && existing.Key == document.Key;
+    if (!duplicate && cachedDocuments.Count != Panes.Count)
+    {
+      for (var i = 0; i < Panes.Count; i += 1)
+      {
+        if (Panes[i].Key == document.Key)
+        {
+          duplicate = true;
+          break;
+        }
+      }
+    }
+    if (duplicate)
     {
       throw new ArgumentException(
         $"A document with key '{document.Key}' already exists.",
@@ -374,7 +447,8 @@ public class FsusDocumentTabs : FsusTabs
 
   public new void SelectKey(string key)
   {
-    if (Documents.Any((document) => document.Key == key && document.IsEnabled))
+    var doc = FindDocumentByKey(key);
+    if (doc is not null && doc.IsEnabled)
     {
       requestedSelectedKey = key;
     }
@@ -386,7 +460,7 @@ public class FsusDocumentTabs : FsusTabs
     string key,
     FsusDocumentTabCloseReason reason = FsusDocumentTabCloseReason.Programmatic)
   {
-    var document = Documents.FirstOrDefault((candidate) => candidate.Key == key);
+    var document = FindDocumentByKey(key);
     if (document is null || !document.IsEnabled || !document.IsClosable)
     {
       return false;
@@ -407,9 +481,9 @@ public class FsusDocumentTabs : FsusTabs
     Panes.Remove(document);
     if (wasSelected)
     {
-      var fallback = Documents.Count == 0
+      var fallback = cachedDocuments.Count == 0
         ? null
-        : Documents[Math.Min(oldIndex, Documents.Count - 1)];
+        : cachedDocuments[Math.Min(oldIndex, cachedDocuments.Count - 1)];
       if (fallback is not null)
       {
         SelectKey(fallback.Key);
@@ -426,7 +500,7 @@ public class FsusDocumentTabs : FsusTabs
     int newIndex,
     FsusDocumentTabReorderSource source = FsusDocumentTabReorderSource.Programmatic)
   {
-    var document = Documents.FirstOrDefault((candidate) => candidate.Key == key);
+    var document = FindDocumentByKey(key);
     if (document is null)
     {
       return false;
@@ -516,9 +590,8 @@ public class FsusDocumentTabs : FsusTabs
     string key,
     FsusTreeInteractionSource source)
   {
-    var document = Documents.FirstOrDefault(
-      (candidate) => candidate.Key == key && candidate.IsEnabled);
-    if (document is null)
+    var document = FindDocumentByKey(key);
+    if (document is null || !document.IsEnabled)
     {
       return false;
     }
@@ -634,32 +707,70 @@ public class FsusDocumentTabs : FsusTabs
 
   private void OnDocumentsChanged(object? sender, NotifyCollectionChangedEventArgs e)
   {
+    var appendOnly =
+      e.Action == NotifyCollectionChangedAction.Add &&
+      e.NewItems is not null &&
+      e.NewStartingIndex == Panes.Count - e.NewItems.Count &&
+      cachedDocuments.Count + e.NewItems.Count == Panes.Count;
+    var firstChangedPositionIndex = 0;
+
     if (e.OldItems is not null)
     {
-      foreach (var document in e.OldItems.OfType<FsusDocumentTab>())
+      for (var i = 0; i < e.OldItems.Count; i += 1)
       {
-        document.ParentDocumentTabs = null;
+        if (e.OldItems[i] is FsusDocumentTab document)
+        {
+          document.ParentDocumentTabs = null;
+        }
       }
     }
     if (e.NewItems is not null)
     {
-      foreach (var document in e.NewItems.OfType<FsusDocumentTab>())
+      for (var i = 0; i < e.NewItems.Count; i += 1)
       {
-        document.ParentDocumentTabs = this;
-        document.SyncDocumentState();
+        if (e.NewItems[i] is FsusDocumentTab document)
+        {
+          document.ParentDocumentTabs = this;
+        }
       }
     }
-    if (e.Action == NotifyCollectionChangedAction.Reset)
+
+    if (appendOnly && e.NewItems is not null)
     {
-      foreach (var document in Documents)
+      firstChangedPositionIndex = cachedDocuments.Count;
+      for (var i = 0; i < e.NewItems.Count; i += 1)
       {
-        document.ParentDocumentTabs = this;
+        if (e.NewItems[i] is FsusDocumentTab document)
+        {
+          cachedDocuments.Add(document);
+          if (!string.IsNullOrEmpty(document.Key))
+          {
+            documentsByKey.TryAdd(document.Key, document);
+          }
+        }
+        else
+        {
+          RebuildDocumentCache();
+          firstChangedPositionIndex = 0;
+          break;
+        }
+      }
+    }
+    else
+    {
+      RebuildDocumentCache();
+      if (e.Action == NotifyCollectionChangedAction.Reset)
+      {
+        for (var i = 0; i < cachedDocuments.Count; i += 1)
+        {
+          cachedDocuments[i].ParentDocumentTabs = this;
+        }
       }
     }
 
     if (!isReordering)
     {
-      SyncDocumentAutomation();
+      SyncDocumentAutomation(firstChangedPositionIndex, deferPriorSizeOfSet: appendOnly);
     }
     (ControlAutomationPeer.FromElement(this) as FsusDocumentTabsAutomationPeer)
       ?.InvalidateOwnedChildren();
@@ -669,17 +780,20 @@ public class FsusDocumentTabs : FsusTabs
     object? sender,
     FsusNavigationSelectionChangedEventArgs e)
   {
-    foreach (var document in Documents)
+    var nextSelected = FindDocumentByKey(SelectedKey);
+    if (lastSelectedDocument is not null && !ReferenceEquals(lastSelectedDocument, nextSelected))
     {
-      document.SyncDocumentState();
+      lastSelectedDocument.SyncDocumentState();
     }
+    nextSelected?.SyncDocumentState();
+    lastSelectedDocument = nextSelected;
     RevealActiveDocument();
-    SyncDocumentAutomation();
+    SyncDocumentAutomation(updateSetPositions: false);
   }
 
   private void RevealActiveDocument()
   {
-    var selected = Documents.FirstOrDefault((document) => document.Key == SelectedKey);
+    var selected = FindDocumentByKey(SelectedKey);
     if (selected is null)
     {
       return;
@@ -704,19 +818,63 @@ public class FsusDocumentTabs : FsusTabs
     FsusComponentClasses.Ensure(this, "fsus-can-scroll-forward", CanScrollForward);
   }
 
-  private void SyncDocumentAutomation()
+  internal void FlushPendingSizeOfSet()
   {
+    sizeOfSetSyncQueued = false;
+    if (!sizeOfSetDirty)
+    {
+      return;
+    }
+    sizeOfSetDirty = false;
+    var count = cachedDocuments.Count;
+    for (var index = 0; index < count; index++)
+    {
+      AutomationProperties.SetSizeOfSet(cachedDocuments[index], count);
+    }
+  }
+
+  private void SyncDocumentAutomation(
+    int firstChangedPositionIndex = 0,
+    bool updateSetPositions = true,
+    bool deferPriorSizeOfSet = false)
+  {
+    var count = cachedDocuments.Count;
     AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Tab);
     AutomationProperties.SetLiveSetting(this, AutomationLiveSetting.Polite);
     AutomationProperties.SetItemStatus(
       this,
       string.IsNullOrEmpty(SelectedKey)
-        ? $"{Documents.Count.ToString(CultureInfo.InvariantCulture)} documents"
-        : $"active {SelectedKey}, {Documents.Count.ToString(CultureInfo.InvariantCulture)} documents");
-    for (var index = 0; index < Documents.Count; index++)
+        ? $"{count.ToString(CultureInfo.InvariantCulture)} documents"
+        : $"active {SelectedKey}, {count.ToString(CultureInfo.InvariantCulture)} documents");
+    if (!updateSetPositions || count == 0)
     {
-      AutomationProperties.SetPositionInSet(Documents[index], index + 1);
-      AutomationProperties.SetSizeOfSet(Documents[index], Documents.Count);
+      return;
+    }
+    if (deferPriorSizeOfSet && firstChangedPositionIndex > 0)
+    {
+      for (var index = firstChangedPositionIndex; index < count; index++)
+      {
+        var doc = cachedDocuments[index];
+        AutomationProperties.SetPositionInSet(doc, index + 1);
+        AutomationProperties.SetSizeOfSet(doc, count);
+      }
+      sizeOfSetDirty = true;
+      if (!sizeOfSetSyncQueued)
+      {
+        sizeOfSetSyncQueued = true;
+        Dispatcher.UIThread.Post(FlushPendingSizeOfSet, DispatcherPriority.Loaded);
+      }
+      return;
+    }
+    sizeOfSetDirty = false;
+    for (var index = 0; index < count; index++)
+    {
+      var doc = cachedDocuments[index];
+      if (index >= firstChangedPositionIndex)
+      {
+        AutomationProperties.SetPositionInSet(doc, index + 1);
+      }
+      AutomationProperties.SetSizeOfSet(doc, count);
     }
   }
 
@@ -724,12 +882,29 @@ public class FsusDocumentTabs : FsusTabs
     : ControlAutomationPeer(owner), ISelectionProvider
   {
     public bool CanSelectMultiple => false;
-    public bool IsSelectionRequired => owner.Documents.Any((document) => document.IsEnabled);
+    public bool IsSelectionRequired
+    {
+      get
+      {
+        owner.FlushPendingSizeOfSet();
+        for (var i = 0; i < owner.cachedDocuments.Count; i += 1)
+        {
+          if (owner.cachedDocuments[i].IsEnabled) return true;
+        }
+        return false;
+      }
+    }
+
+    protected override IReadOnlyList<AutomationPeer>? GetChildrenCore()
+    {
+      owner.FlushPendingSizeOfSet();
+      return base.GetChildrenCore();
+    }
 
     public IReadOnlyList<AutomationPeer> GetSelection()
     {
-      var selected = owner.Documents.FirstOrDefault(
-        (document) => document.Key == owner.SelectedKey);
+      owner.FlushPendingSizeOfSet();
+      var selected = owner.FindDocumentByKey(owner.SelectedKey);
       return selected is null ? [] : [CreatePeerForElement(selected)];
     }
 

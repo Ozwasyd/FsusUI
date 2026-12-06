@@ -38,28 +38,67 @@ public class FsusOption : ContentControl
   public string? GroupLabel { get; internal set; }
   internal FsusSelect? ParentSelect { get; set; }
 
+  private bool hasSyncedState;
+  private bool lastSyncedSelected;
+  private bool lastSyncedHighlighted;
+  private bool lastSyncedDisabled;
+  private string? lastSyncedLabel;
+
   public FsusOption()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-option");
-    SyncState(false, false);
+    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.ListItem);
   }
 
   internal void SyncState(bool selected, bool highlighted)
   {
+    if (hasSyncedState &&
+      lastSyncedSelected == selected &&
+      lastSyncedHighlighted == highlighted &&
+      lastSyncedDisabled == IsDisabled &&
+      ReferenceEquals(lastSyncedLabel, Label) &&
+      (Content is not null || string.IsNullOrEmpty(Label)))
+    {
+      return;
+    }
+    var disabled = IsDisabled;
+    var isFirst = !hasSyncedState;
+    hasSyncedState = true;
+    lastSyncedSelected = selected;
+    lastSyncedHighlighted = highlighted;
+    lastSyncedDisabled = disabled;
+    lastSyncedLabel = Label;
+
     if (Content is null && !string.IsNullOrEmpty(Label))
     {
       Content = Label;
     }
-    FsusComponentClasses.Ensure(this, "fsus-selected", selected);
-    FsusComponentClasses.Ensure(this, "fsus-highlighted", highlighted);
-    FsusComponentClasses.Ensure(this, "fsus-disabled", IsDisabled);
-    IsEnabled = !IsDisabled;
-    IsHitTestVisible = !IsDisabled;
+    if (!isFirst || selected)
+    {
+      FsusComponentClasses.Ensure(this, "fsus-selected", selected);
+    }
+    if (!isFirst || highlighted)
+    {
+      FsusComponentClasses.Ensure(this, "fsus-highlighted", highlighted);
+    }
+    if (!isFirst || disabled)
+    {
+      FsusComponentClasses.Ensure(this, "fsus-disabled", disabled);
+    }
+    if (IsEnabled != !disabled)
+    {
+      IsEnabled = !disabled;
+    }
+    if (IsHitTestVisible != !disabled)
+    {
+      IsHitTestVisible = !disabled;
+    }
     AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(Label, Content));
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.ListItem);
     AutomationProperties.SetItemStatus(
       this,
-      $"{(selected ? "selected" : "available")}{(IsDisabled ? " disabled" : string.Empty)}");
+      selected
+        ? (disabled ? "selected disabled" : "selected")
+        : (disabled ? "available disabled" : "available"));
   }
 
   protected override AutomationPeer OnCreateAutomationPeer() =>
@@ -68,8 +107,7 @@ public class FsusOption : ContentControl
   private sealed class FsusOptionAutomationPeer(FsusOption owner)
     : ControlAutomationPeer(owner), ISelectionItemProvider
   {
-    public bool IsSelected => owner.ParentSelect?.SelectedValues.Any(
-      value => FsusSelect.ValuesEqual(value, owner.Value)) == true;
+    public bool IsSelected => owner.ParentSelect?.IsValueSelected(owner.Value) == true;
 
     public ISelectionProvider SelectionContainer =>
       owner.ParentSelect is null
@@ -142,6 +180,15 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
   public static readonly StyledProperty<string?> SelectedValuePathProperty =
     AvaloniaProperty.Register<FsusSelect, string?>(nameof(SelectedValuePath));
 
+  private readonly Dictionary<object, FsusOption> optionByValue = [];
+  private FsusOption? nullValueOption;
+  private readonly HashSet<object?> selectedValueSet = [];
+  private readonly Dictionary<FsusOption, int> filteredIndexByOption = [];
+  private readonly ReadOnlyCollection<FsusOption> filteredOptionsReadOnly;
+  private readonly ReadOnlyCollection<FsusOption> virtualizedOptionsReadOnly;
+  private readonly ReadOnlyCollection<object?> selectedValuesReadOnly;
+  private readonly ReadOnlyCollection<string> selectedLabelsReadOnly;
+  private FsusOption? lastSingleSelectedOption;
   protected readonly List<FsusOption> allOptions = [];
   protected readonly List<FsusOption> filteredOptions = [];
   protected readonly List<FsusOption> virtualizedOptions = [];
@@ -155,6 +202,7 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
   private readonly ScrollViewer? popupScrollViewer;
   private readonly StackPanel? optionsPanel;
   private bool isUpdatingSelectedValue;
+  private bool popupOptionsDirty;
 
   public FsusSelect() : this("fsus-select")
   {
@@ -162,6 +210,10 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
 
   protected FsusSelect(string baseClass)
   {
+    filteredOptionsReadOnly = filteredOptions.AsReadOnly();
+    virtualizedOptionsReadOnly = virtualizedOptions.AsReadOnly();
+    selectedValuesReadOnly = selectedValues.AsReadOnly();
+    selectedLabelsReadOnly = selectedLabels.AsReadOnly();
     FsusComponentClasses.SetBaseClasses(this, baseClass);
     if (baseClass != "fsus-select")
     {
@@ -169,6 +221,7 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     }
 
     Focusable = true;
+    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.ComboBox);
     hasProductionSelectSurface = baseClass == "fsus-select";
     if (hasProductionSelectSurface)
     {
@@ -241,7 +294,7 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
 
   public object? SelectedValue
   {
-    get => IsMultiple ? selectedValues.FirstOrDefault() : GetValue(SelectedValueProperty);
+    get => IsMultiple ? (selectedValues.Count > 0 ? selectedValues[0] : null) : GetValue(SelectedValueProperty);
     set => SetValue(SelectedValueProperty, value);
   }
 
@@ -277,11 +330,11 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
   public int VirtualizedStartIndex { get; private set; }
   public int VirtualizedOptionCount => virtualizedOptions.Count;
   public int EstimatedRetainedOptionControls => IsVirtualized ? virtualizedOptions.Count + 4 : filteredOptions.Count;
-  public IReadOnlyList<FsusOption> FilteredOptions => filteredOptions.AsReadOnly();
-  public IReadOnlyList<FsusOption> VirtualizedOptions => virtualizedOptions.AsReadOnly();
-  public IReadOnlyList<object?> SelectedValues => selectedValues.AsReadOnly();
-  public IReadOnlyList<string> SelectedLabels => selectedLabels.AsReadOnly();
-  public string SelectedLabel => selectedLabels.FirstOrDefault() ?? string.Empty;
+  public IReadOnlyList<FsusOption> FilteredOptions => filteredOptionsReadOnly;
+  public IReadOnlyList<FsusOption> VirtualizedOptions => virtualizedOptionsReadOnly;
+  public IReadOnlyList<object?> SelectedValues => selectedValuesReadOnly;
+  public IReadOnlyList<string> SelectedLabels => selectedLabelsReadOnly;
+  public string SelectedLabel => selectedLabels.Count > 0 ? selectedLabels[0] : string.Empty;
 
   protected virtual bool SupportsVirtualization => false;
   protected virtual bool IsLoadingState => false;
@@ -342,9 +395,22 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     return overlayHost.CloseAsync(OverlayEntry);
   }
 
+  private FsusOption? FindOptionByValue(object? value)
+  {
+    if (value is null)
+    {
+      return nullValueOption;
+    }
+    return optionByValue.TryGetValue(value, out var found) ? found : null;
+  }
+
+  internal bool IsValueSelected(object? value) => selectedValueSet.Contains(value);
+
   public virtual void RefreshOptions()
   {
     allOptions.Clear();
+    optionByValue.Clear();
+    nullValueOption = null;
     allOptions.AddRange(GetAdditionalOptions());
     foreach (var group in OptionGroups)
     {
@@ -352,25 +418,42 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
       allOptions.AddRange(group.Options);
     }
 
-    foreach (var option in Options)
+    for (var i = 0; i < Options.Count; i += 1)
     {
+      var option = Options[i];
       option.GroupLabel = null;
       allOptions.Add(option);
     }
 
-    foreach (var option in allOptions)
+    for (var i = 0; i < allOptions.Count; i += 1)
     {
+      var option = allOptions[i];
       option.ParentSelect = this;
+      if (option.Value is null)
+      {
+        nullValueOption ??= option;
+      }
+      else
+      {
+        optionByValue.TryAdd(option.Value, option);
+      }
     }
 
     RebuildFilteredOptions();
     if (hasProductionSelectSurface)
     {
-      SyncSelectionFromBindableValue(SelectedValue, emitChange: false);
+      SyncSelectionFromBindableValue(SelectedValue, emitChange: false, skipOptionSync: true);
     }
     SyncSelectionLabels();
     SyncOptionStates();
-    RebuildProductionPopupOptions();
+    if (selectPopup?.IsOpen == true)
+    {
+      RebuildProductionPopupOptions();
+    }
+    else
+    {
+      popupOptionsDirty = true;
+    }
     SyncState();
   }
 
@@ -385,7 +468,7 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
   public virtual bool SelectValue(object? value)
   {
     RefreshOptionsIfNeeded();
-    var option = allOptions.FirstOrDefault((candidate) => ValuesEqual(candidate.Value, value));
+    var option = FindOptionByValue(value);
     return option is not null && SelectOption(option);
   }
 
@@ -397,38 +480,69 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
       return false;
     }
 
-    var oldValue = selectedValues.ToArray();
+    var hasSelectionListener = SelectionChanged is not null;
+    var oldValue = hasSelectionListener ? selectedValues.ToArray() : null;
+    FsusOption? deselectedOption = null;
     if (IsMultiple)
     {
-      if (selectedValues.Any((value) => ValuesEqual(value, option.Value)))
+      if (!selectedValueSet.Add(option.Value))
       {
-        selectedValues.RemoveAll((value) => ValuesEqual(value, option.Value));
+        selectedValueSet.Remove(option.Value);
+        for (var i = selectedValues.Count - 1; i >= 0; i -= 1)
+        {
+          if (ValuesEqual(selectedValues[i], option.Value))
+          {
+            selectedValues.RemoveAt(i);
+            if (i < selectedLabels.Count)
+            {
+              selectedLabels.RemoveAt(i);
+            }
+          }
+        }
       }
       else
       {
         selectedValues.Add(option.Value);
+        selectedLabels.Add(option.Label ?? option.Value?.ToString() ?? string.Empty);
       }
     }
     else
     {
+      deselectedOption = lastSingleSelectedOption ??
+        (selectedValues.Count > 0 ? FindOptionByValue(selectedValues[0]) : null);
       selectedValues.Clear();
+      selectedValueSet.Clear();
+      selectedLabels.Clear();
       selectedValues.Add(option.Value);
+      selectedValueSet.Add(option.Value);
+      selectedLabels.Add(option.Label ?? option.Value?.ToString() ?? string.Empty);
+      lastSingleSelectedOption = option;
     }
 
-    SyncSelectionLabels();
-    SyncOptionStates();
+    // O(1) incremental sync of only the affected option(s) instead of all N options.
+    if (deselectedOption is not null && !ReferenceEquals(deselectedOption, option))
+    {
+      var prevIdx = filteredIndexByOption.TryGetValue(deselectedOption, out var pi) ? pi : -1;
+      deselectedOption.SyncState(selectedValueSet.Contains(deselectedOption.Value), prevIdx == HighlightedIndex);
+    }
+    var optIdx = filteredIndexByOption.TryGetValue(option, out var oi) ? oi : -1;
+    option.SyncState(selectedValueSet.Contains(option.Value), optIdx == HighlightedIndex);
+
     if (!IsMultiple)
     {
       isUpdatingSelectedValue = true;
       SetCurrentValue(SelectedValueProperty, option.Value);
       isUpdatingSelectedValue = false;
     }
-    if (hasProductionSelectSurface && OverlayEntry is null)
+    if (hasProductionSelectSurface && OverlayEntry is null && selectPopup?.IsOpen == true)
     {
       CloseProductionPopup();
     }
     SyncState();
-    EmitSelectionIfChanged(oldValue);
+    if (oldValue is not null)
+    {
+      EmitSelectionIfChanged(oldValue);
+    }
     return true;
   }
 
@@ -439,9 +553,12 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
       return;
     }
 
-    var oldValue = selectedValues.ToArray();
+    var hasSelectionListener = SelectionChanged is not null;
+    var oldValue = hasSelectionListener ? selectedValues.ToArray() : null;
     selectedValues.Clear();
+    selectedValueSet.Clear();
     selectedLabels.Clear();
+    lastSingleSelectedOption = null;
     isUpdatingSelectedValue = true;
     SetCurrentValue(SelectedValueProperty, null);
     isUpdatingSelectedValue = false;
@@ -499,6 +616,11 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
   protected virtual string ResolveAutomationName() =>
     FsusComponentClasses.ResolveName(AccessibleName, SelectedLabel);
 
+  internal virtual bool HandlesOwnAutomationItemStatus => false;
+
+  private string? lastSelectAutomationName;
+  private string? lastSelectItemStatus;
+
   protected virtual void SyncState()
   {
     FsusComponentClasses.SyncSize(this, Size);
@@ -513,15 +635,42 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     FsusComponentClasses.Ensure(this, "fsus-virtualized", IsVirtualized);
     FsusComponentClasses.Ensure(this, "fsus-loading", IsLoadingState);
     FsusComponentClasses.Ensure(this, "fsus-remote", IsRemoteState);
-    AutomationProperties.SetName(this, ResolveAutomationName());
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.ComboBox);
-    AutomationProperties.SetItemStatus(
-      this,
-      $"{(IsOpen ? "open" : "closed")} {(IsMultiple ? "multiple" : "single")} {selectedValues.Count.ToString(CultureInfo.InvariantCulture)} selected");
+    var name = ResolveAutomationName();
+    if (!string.Equals(lastSelectAutomationName, name, StringComparison.Ordinal))
+    {
+      lastSelectAutomationName = name;
+      AutomationProperties.SetName(this, name);
+    }
+    if (!HandlesOwnAutomationItemStatus)
+    {
+      var itemStatus = FormatSelectItemStatus(IsOpen, IsMultiple, selectedValues.Count);
+      if (!string.Equals(lastSelectItemStatus, itemStatus, StringComparison.Ordinal))
+      {
+        lastSelectItemStatus = itemStatus;
+        AutomationProperties.SetItemStatus(this, itemStatus);
+      }
+    }
     if (selectedText is not null)
     {
       selectedText.Text = SelectedLabel;
     }
+  }
+
+  private static string FormatSelectItemStatus(bool isOpen, bool isMultiple, int selectedCount)
+  {
+    if (selectedCount == 0)
+    {
+      return isOpen
+        ? (isMultiple ? "open multiple 0 selected" : "open single 0 selected")
+        : (isMultiple ? "closed multiple 0 selected" : "closed single 0 selected");
+    }
+    if (selectedCount == 1)
+    {
+      return isOpen
+        ? (isMultiple ? "open multiple 1 selected" : "open single 1 selected")
+        : (isMultiple ? "closed multiple 1 selected" : "closed single 1 selected");
+    }
+    return $"{(isOpen ? "open" : "closed")} {(isMultiple ? "multiple" : "single")} {selectedCount.ToString(CultureInfo.InvariantCulture)} selected";
   }
 
   protected override AutomationPeer OnCreateAutomationPeer() =>
@@ -604,14 +753,17 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
   protected void RebuildFilteredOptions()
   {
     filteredOptions.Clear();
+    filteredIndexByOption.Clear();
     var query = FilterText.Trim();
-    foreach (var option in allOptions)
+    for (var i = 0; i < allOptions.Count; i += 1)
     {
+      var option = allOptions[i];
       if (
         query.Length == 0 ||
         option.Label.Contains(query, StringComparison.OrdinalIgnoreCase) ||
         (option.Value?.ToString() ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase))
       {
+        filteredIndexByOption[option] = filteredOptions.Count;
         filteredOptions.Add(option);
       }
     }
@@ -632,7 +784,11 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     }
 
     var limit = Math.Max(1, VisibleOptionLimit);
-    virtualizedOptions.AddRange(filteredOptions.Skip(VirtualizedStartIndex).Take(limit));
+    var end = Math.Min(filteredOptions.Count, VirtualizedStartIndex + limit);
+    for (var i = VirtualizedStartIndex; i < end; i += 1)
+    {
+      virtualizedOptions.Add(filteredOptions[i]);
+    }
   }
 
   protected void SyncOptionStates()
@@ -641,7 +797,7 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     {
       var option = filteredOptions[index];
       option.SyncState(
-        selectedValues.Any((value) => ValuesEqual(value, option.Value)),
+        selectedValueSet.Contains(option.Value),
         index == HighlightedIndex);
     }
   }
@@ -649,9 +805,10 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
   protected void SyncSelectionLabels()
   {
     selectedLabels.Clear();
-    foreach (var selectedValue in selectedValues)
+    for (var i = 0; i < selectedValues.Count; i += 1)
     {
-      var option = allOptions.FirstOrDefault((candidate) => ValuesEqual(candidate.Value, selectedValue));
+      var selectedValue = selectedValues[i];
+      var option = FindOptionByValue(selectedValue);
       selectedLabels.Add(option?.Label ?? selectedValue?.ToString() ?? string.Empty);
     }
   }
@@ -668,14 +825,21 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
       return false;
     }
 
-    var current = HighlightedIndex < 0 ? -1 : HighlightedIndex;
+    var previous = HighlightedIndex;
+    var current = previous < 0 ? -1 : previous;
     for (var step = 0; step < filteredOptions.Count; step++)
     {
       current = (current + delta + filteredOptions.Count) % filteredOptions.Count;
       if (!filteredOptions[current].IsDisabled)
       {
         HighlightedIndex = current;
-        SyncOptionStates();
+        if (previous >= 0 && previous < filteredOptions.Count && previous != current)
+        {
+          var prevOpt = filteredOptions[previous];
+          prevOpt.SyncState(selectedValueSet.Contains(prevOpt.Value), false);
+        }
+        var curOpt = filteredOptions[current];
+        curOpt.SyncState(selectedValueSet.Contains(curOpt.Value), true);
         SyncState();
         return true;
       }
@@ -695,16 +859,40 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     }
 
     RefreshOptions();
+    if (popupOptionsDirty)
+    {
+      RebuildProductionPopupOptions();
+    }
     if (filteredOptions.Count == 0)
     {
       return;
     }
 
-    var selectedIndex = filteredOptions.FindIndex(option =>
-      selectedValues.Any(value => ValuesEqual(value, option.Value)) && !option.IsDisabled);
+    var selectedIndex = -1;
+    for (var i = 0; i < filteredOptions.Count; i += 1)
+    {
+      var opt = filteredOptions[i];
+      if (!opt.IsDisabled && selectedValueSet.Contains(opt.Value))
+      {
+        selectedIndex = i;
+        break;
+      }
+    }
+    var prevHighlight = HighlightedIndex;
     HighlightedIndex = selectedIndex >= 0 ? selectedIndex : FindFirstEnabledIndex(filteredOptions);
-    SyncOptionStates();
-    RebuildProductionPopupOptions();
+    if (prevHighlight != HighlightedIndex)
+    {
+      if (prevHighlight >= 0 && prevHighlight < filteredOptions.Count)
+      {
+        var prevOpt = filteredOptions[prevHighlight];
+        prevOpt.SyncState(selectedValueSet.Contains(prevOpt.Value), false);
+      }
+      if (HighlightedIndex >= 0 && HighlightedIndex < filteredOptions.Count)
+      {
+        var curOpt = filteredOptions[HighlightedIndex];
+        curOpt.SyncState(selectedValueSet.Contains(curOpt.Value), true);
+      }
+    }
     popupBorder.MinWidth = Math.Max(Bounds.Width, 1);
     selectPopup.Placement = ResolveViewportPlacement();
     selectPopup.IsOpen = true;
@@ -742,9 +930,7 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
           OpenProductionPopup();
           return IsOpen;
         }
-        var moved = MoveHighlight(key == Key.Down ? 1 : -1);
-        RebuildProductionPopupOptions();
-        return moved;
+        return MoveHighlight(key == Key.Down ? 1 : -1);
 
       case Key.Enter:
         if (selectPopup?.IsOpen != true)
@@ -774,21 +960,26 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
 
   private void RebuildProductionPopupOptions()
   {
+    popupOptionsDirty = false;
     if (optionsPanel is null)
     {
       return;
     }
 
     optionsPanel.Children.Clear();
-    var options = IsVirtualized ? VirtualizedOptions : FilteredOptions;
-    foreach (var option in options)
+    var options = IsVirtualized ? virtualizedOptions : filteredOptions;
+    if (options.Count == 0)
     {
-      if (option.Parent is Panel parent)
-      {
-        parent.Children.Remove(option);
-      }
-      optionsPanel.Children.Add(option);
+      return;
     }
+    for (var i = 0; i < options.Count; i += 1)
+    {
+      if (options[i].Parent is Panel parent)
+      {
+        parent.Children.Remove(options[i]);
+      }
+    }
+    optionsPanel.Children.AddRange(options);
   }
 
   private void OnOptionsPanelPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -806,23 +997,31 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     SyncState();
   }
 
-  private void SyncSelectionFromBindableValue(object? value, bool emitChange)
+  private void SyncSelectionFromBindableValue(object? value, bool emitChange, bool skipOptionSync = false)
   {
-    var oldValue = selectedValues.ToArray();
+    var hasSelectionListener = SelectionChanged is not null;
+    var oldValue = hasSelectionListener ? selectedValues.ToArray() : null;
     selectedValues.Clear();
+    selectedValueSet.Clear();
     selectedLabels.Clear();
+    lastSingleSelectedOption = null;
     if (value is not null)
     {
-      var option = allOptions.FirstOrDefault(candidate => ValuesEqual(candidate.Value, value));
+      var option = FindOptionByValue(value);
       if (option is not null && !option.IsDisabled)
       {
         selectedValues.Add(option.Value);
+        selectedValueSet.Add(option.Value);
+        lastSingleSelectedOption = option;
       }
     }
 
-    SyncSelectionLabels();
-    SyncOptionStates();
-    SyncState();
+    if (!skipOptionSync)
+    {
+      SyncSelectionLabels();
+      SyncOptionStates();
+      SyncState();
+    }
     if (emitChange)
     {
       EmitSelectionIfChanged(oldValue);
@@ -975,15 +1174,30 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
         .ToArray();
   }
 
-  private void EmitSelectionIfChanged(IReadOnlyList<object?> oldValue)
+  private void EmitSelectionIfChanged(IReadOnlyList<object?>? oldValue)
   {
-    if (oldValue.Count == selectedValues.Count &&
-      oldValue.Zip(selectedValues).All((pair) => ValuesEqual(pair.First, pair.Second)))
+    if (oldValue is null || SelectionChanged is null)
     {
       return;
     }
+    if (oldValue.Count == selectedValues.Count)
+    {
+      var same = true;
+      for (var i = 0; i < oldValue.Count; i += 1)
+      {
+        if (!ValuesEqual(oldValue[i], selectedValues[i]))
+        {
+          same = false;
+          break;
+        }
+      }
+      if (same)
+      {
+        return;
+      }
+    }
 
-    SelectionChanged?.Invoke(
+    SelectionChanged.Invoke(
       this,
       new FsusPickerSelectionChangedEventArgs(oldValue, selectedValues.ToArray()));
   }

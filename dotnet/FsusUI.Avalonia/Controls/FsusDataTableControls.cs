@@ -156,6 +156,7 @@ public class FsusDataTable : FsusTable
     "fsus-error",
   ];
 
+  private readonly IndexedRowCollection rows;
   private readonly List<FsusDataTableRow> viewRows = [];
   private readonly List<FsusDataTableRow> visibleRows = [];
   private readonly List<FsusDataTableColumn> visibleColumns = [];
@@ -172,6 +173,7 @@ public class FsusDataTable : FsusTable
 
   public FsusDataTable()
   {
+    rows = new IndexedRowCollection();
     viewRowsReadOnly = viewRows.AsReadOnly();
     visibleRowsReadOnly = visibleRows.AsReadOnly();
     visibleColumnsReadOnly = visibleColumns.AsReadOnly();
@@ -179,7 +181,7 @@ public class FsusDataTable : FsusTable
     SyncState();
   }
 
-  public Collection<FsusDataTableRow> Rows { get; } = [];
+  public Collection<FsusDataTableRow> Rows => rows;
   public Func<FsusDataTableRow, bool>? Filter { get; set; }
   public string? SortColumnKey { get; private set; }
   public FsusSortDirection SortDirection { get; private set; } = FsusSortDirection.None;
@@ -439,42 +441,109 @@ public class FsusDataTable : FsusTable
     return ValueTask.FromResult(true);
   }
 
-  private bool ContainsRowKey(string rowKey)
+  private bool ContainsRowKey(string rowKey) => rows.ContainsKey(rowKey);
+
+  private sealed class IndexedRowCollection : Collection<FsusDataTableRow>
   {
-    for (var i = 0; i < Rows.Count; i += 1)
+    private readonly Dictionary<string, int> keyCounts = new(StringComparer.Ordinal);
+
+    public bool ContainsKey(string key) => keyCounts.ContainsKey(key);
+
+    protected override void InsertItem(int index, FsusDataTableRow item)
     {
-      if (Rows[i].Key == rowKey)
+      base.InsertItem(index, item);
+      if (item is not null)
       {
-        return true;
+        keyCounts[item.Key] = keyCounts.GetValueOrDefault(item.Key) + 1;
       }
     }
-    return false;
+
+    protected override void RemoveItem(int index)
+    {
+      var existing = this[index];
+      base.RemoveItem(index);
+      Decrement(existing.Key);
+    }
+
+    protected override void SetItem(int index, FsusDataTableRow item)
+    {
+      var existing = this[index];
+      base.SetItem(index, item);
+      Decrement(existing.Key);
+      if (item is not null)
+      {
+        keyCounts[item.Key] = keyCounts.GetValueOrDefault(item.Key) + 1;
+      }
+    }
+
+    protected override void ClearItems()
+    {
+      base.ClearItems();
+      keyCounts.Clear();
+    }
+
+    private void Decrement(string key)
+    {
+      if (keyCounts.TryGetValue(key, out var count))
+      {
+        if (count <= 1) keyCounts.Remove(key);
+        else keyCounts[key] = count - 1;
+      }
+    }
   }
 
   private FsusDataTableColumn[] FilterColumnsByFixed(FsusDataTableFixedColumn fixedKind)
   {
-    var result = new List<FsusDataTableColumn>();
-    for (var i = 0; i < Columns.Count; i += 1)
+    var count = 0;
+    var cols = Columns;
+    for (var i = 0; i < cols.Count; i += 1)
     {
-      if (Columns[i].Fixed == fixedKind)
+      if (cols[i].Fixed == fixedKind)
       {
-        result.Add(Columns[i]);
+        count += 1;
       }
     }
-    return result.ToArray();
+    if (count == 0)
+    {
+      return [];
+    }
+    var result = new FsusDataTableColumn[count];
+    var write = 0;
+    for (var i = 0; i < cols.Count; i += 1)
+    {
+      if (cols[i].Fixed == fixedKind)
+      {
+        result[write++] = cols[i];
+      }
+    }
+    return result;
   }
 
   private FsusDataTableColumn[] FilterNonNoneFixedColumns()
   {
-    var result = new List<FsusDataTableColumn>();
-    for (var i = 0; i < Columns.Count; i += 1)
+    var count = 0;
+    var cols = Columns;
+    for (var i = 0; i < cols.Count; i += 1)
     {
-      if (Columns[i].Fixed != FsusDataTableFixedColumn.None)
+      if (cols[i].Fixed != FsusDataTableFixedColumn.None)
       {
-        result.Add(Columns[i]);
+        count += 1;
       }
     }
-    return result.ToArray();
+    if (count == 0)
+    {
+      return [];
+    }
+    var result = new FsusDataTableColumn[count];
+    var write = 0;
+    for (var i = 0; i < cols.Count; i += 1)
+    {
+      if (cols[i].Fixed != FsusDataTableFixedColumn.None)
+      {
+        result[write++] = cols[i];
+      }
+    }
+    return result;
   }
 
   private int CountFixedColumns()
@@ -528,36 +597,42 @@ public class FsusDataTable : FsusTable
       }
       else if (allString)
       {
-        var pairs = new (string? Key, int Index, FsusDataTableRow Row)[count];
-        for (var i = 0; i < count; i += 1)
+        var pairs = ArrayPool<(string? Key, int Index, FsusDataTableRow Row)>.Shared.Rent(count);
+        try
         {
-          pairs[i] = ((string?)keys[i], i, viewRows[i]);
+          for (var i = 0; i < count; i += 1)
+          {
+            pairs[i] = ((string?)keys[i], i, viewRows[i]);
+          }
+          Array.Sort(pairs, 0, count, StringPairComparer.Instance);
+          for (var i = 0; i < count; i += 1)
+          {
+            viewRows[i] = pairs[i].Row;
+          }
         }
-        Array.Sort(pairs, static (a, b) =>
+        finally
         {
-          var cmp = string.Compare(a.Key, b.Key, StringComparison.CurrentCulture);
-          return cmp != 0 ? cmp : a.Index.CompareTo(b.Index);
-        });
-        for (var i = 0; i < count; i += 1)
-        {
-          viewRows[i] = pairs[i].Row;
+          ArrayPool<(string? Key, int Index, FsusDataTableRow Row)>.Shared.Return(pairs, clearArray: true);
         }
       }
       else
       {
-        var pairs = new (object? Key, int Index, FsusDataTableRow Row)[count];
-        for (var i = 0; i < count; i += 1)
+        var pairs = ArrayPool<(object? Key, int Index, FsusDataTableRow Row)>.Shared.Rent(count);
+        try
         {
-          pairs[i] = (keys[i], i, viewRows[i]);
+          for (var i = 0; i < count; i += 1)
+          {
+            pairs[i] = (keys[i], i, viewRows[i]);
+          }
+          Array.Sort(pairs, 0, count, ObjectPairComparer.Instance);
+          for (var i = 0; i < count; i += 1)
+          {
+            viewRows[i] = pairs[i].Row;
+          }
         }
-        Array.Sort(pairs, static (a, b) =>
+        finally
         {
-          var cmp = FsusDataTableValueComparer.Instance.Compare(a.Key, b.Key);
-          return cmp != 0 ? cmp : a.Index.CompareTo(b.Index);
-        });
-        for (var i = 0; i < count; i += 1)
-        {
-          viewRows[i] = pairs[i].Row;
+          ArrayPool<(object? Key, int Index, FsusDataTableRow Row)>.Shared.Return(pairs, clearArray: true);
         }
       }
     }
@@ -939,6 +1014,28 @@ public class FsusDataTable : FsusTable
       _ when viewRows.Count == 0 => "empty",
       _ => "ready",
     };
+
+  private sealed class StringPairComparer : IComparer<(string? Key, int Index, FsusDataTableRow Row)>
+  {
+    public static StringPairComparer Instance { get; } = new();
+
+    public int Compare((string? Key, int Index, FsusDataTableRow Row) a, (string? Key, int Index, FsusDataTableRow Row) b)
+    {
+      var cmp = string.Compare(a.Key, b.Key, StringComparison.CurrentCulture);
+      return cmp != 0 ? cmp : a.Index.CompareTo(b.Index);
+    }
+  }
+
+  private sealed class ObjectPairComparer : IComparer<(object? Key, int Index, FsusDataTableRow Row)>
+  {
+    public static ObjectPairComparer Instance { get; } = new();
+
+    public int Compare((object? Key, int Index, FsusDataTableRow Row) a, (object? Key, int Index, FsusDataTableRow Row) b)
+    {
+      var cmp = FsusDataTableValueComparer.Instance.Compare(a.Key, b.Key);
+      return cmp != 0 ? cmp : a.Index.CompareTo(b.Index);
+    }
+  }
 
   private sealed class FsusDataTableValueComparer : IComparer<object?>
   {

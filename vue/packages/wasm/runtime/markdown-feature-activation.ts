@@ -230,35 +230,46 @@ const collectExistingIds = (root: ParentNode) =>
       .filter(Boolean),
   )
 
-const reserveUniqueId = (ids: Set<string>, base: string) => {
-  let id = base
-  let suffix = 2
-  while (ids.has(id)) {
-    id = `${base}-${suffix}`
-    suffix += 1
+const reserveUniqueId = (
+  ids: Set<string>,
+  nextSuffix: Map<string, number>,
+  base: string,
+) => {
+  if (!ids.has(base)) {
+    ids.add(base)
+    return base
   }
+  let suffix = nextSuffix.get(base) ?? 2
+  let id = `${base}-${suffix}`
+  while (ids.has(id)) {
+    suffix += 1
+    id = `${base}-${suffix}`
+  }
+  nextSuffix.set(base, suffix + 1)
   ids.add(id)
   return id
 }
 
 const activateHeadingSlugs = (root: ParentNode) => {
   const ids = collectExistingIds(root)
+  const nextSuffix = new Map<string, number>()
   let count = 0
-  Array.from(root.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')).forEach(
-    (heading, index) => {
-      if (!heading.id) {
-        heading.id = reserveUniqueId(
-          ids,
-          slugifyMarkdownHeading(
-            heading.textContent ?? '',
-            `section-${index + 1}`,
-          ),
-        )
-      }
-      heading.dataset.markdownHeading = heading.id
-      count += 1
-    },
-  )
+  const headings = root.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')
+  for (let index = 0; index < headings.length; index += 1) {
+    const heading = headings[index]!
+    if (!heading.id) {
+      heading.id = reserveUniqueId(
+        ids,
+        nextSuffix,
+        slugifyMarkdownHeading(
+          heading.textContent ?? '',
+          `section-${index + 1}`,
+        ),
+      )
+    }
+    heading.dataset.markdownHeading = heading.id
+    count += 1
+  }
   return count
 }
 

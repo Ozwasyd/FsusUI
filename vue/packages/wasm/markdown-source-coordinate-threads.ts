@@ -201,17 +201,20 @@ const crlfLineAsLfSnapshot = (
   raw: string,
   authority: MarkdownSourceCoordinateSnapshot,
 ): MarkdownSourceCoordinateSnapshot => {
-  const fakeColumns = authority.rawLineColumns.map((_, offset) => {
-    let line = 1
-    let start = 0
-    for (let index = 0; index < offset; index += 1) {
-      if (raw[index] === '\n' || raw[index] === '\r') {
+  const len = authority.rawLineColumns.length
+  const fakeColumns: { line: number; column: number }[] = new Array(len)
+  let line = 1
+  let start = 0
+  for (let offset = 0; offset < len; offset += 1) {
+    fakeColumns[offset] = { line, column: offset - start }
+    if (offset < raw.length) {
+      const code = raw.charCodeAt(offset)
+      if (code === 0x0a || code === 0x0d) {
         line += 1
-        start = index + 1
+        start = offset + 1
       }
     }
-    return { line, column: offset - start }
-  })
+  }
   return Object.freeze({
     ...authority,
     rawLineColumns: Object.freeze(fakeColumns),

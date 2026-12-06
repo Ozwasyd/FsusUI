@@ -132,7 +132,7 @@ public static class FsusMarkdownEditorPairInput
       return PassthroughPlan;
     }
 
-    var nodes = context.Nodes ?? DeriveNodes(source);
+    var nodes = context.Nodes ?? DeriveNodes(source, start);
 
     if (ContextDisablesPairing(nodes, start) || IsEscaped(source, start))
     {
@@ -295,13 +295,14 @@ public static class FsusMarkdownEditorPairInput
 
   /// <summary>
   /// Derives the projection nodes the Web resolver reads (kind + rawRange) when
-  /// no native projection is supplied.
+  /// no native projection is supplied. Stops once scanning passes <paramref name="targetOffset"/>
+  /// because no node starting after <paramref name="targetOffset"/> can cover it.
   /// </summary>
-  private static IReadOnlyList<FsusMarkdownPairInputNode> DeriveNodes(string source)
+  private static IReadOnlyList<FsusMarkdownPairInputNode> DeriveNodes(string source, int targetOffset)
   {
-    var fences = CollectFenceNodes(source);
+    var fences = CollectFenceNodes(source, targetOffset);
     var firstBracket = source.IndexOf('[');
-    if (firstBracket < 0)
+    if (firstBracket < 0 || firstBracket > targetOffset)
     {
       return fences;
     }
@@ -311,7 +312,8 @@ public static class FsusMarkdownEditorPairInput
       : new List<FsusMarkdownPairInputNode>(fences);
     var fenceCursor = 0;
     var index = firstBracket;
-    while (index >= 0 && index < source.Length)
+    var noMoreCloseParen = false;
+    while (index >= 0 && index <= targetOffset && index < source.Length)
     {
       while (fenceCursor < fences.Count && fences[fenceCursor].RawRange.End <= index)
       {
@@ -320,12 +322,16 @@ public static class FsusMarkdownEditorPairInput
       if (fenceCursor < fences.Count && index >= fences[fenceCursor].RawRange.Start)
       {
         var nextAfterFence = fences[fenceCursor].RawRange.End;
-        index = nextAfterFence < source.Length ? source.IndexOf('[', nextAfterFence) : -1;
+        index = nextAfterFence <= targetOffset && nextAfterFence < source.Length
+          ? source.IndexOf('[', nextAfterFence)
+          : -1;
         continue;
       }
       if (IsEscaped(source, index))
       {
-        index = index + 1 < source.Length ? source.IndexOf('[', index + 1) : -1;
+        index = index + 1 <= targetOffset && index + 1 < source.Length
+          ? source.IndexOf('[', index + 1)
+          : -1;
         continue;
       }
       var start = index > 0 && source[index - 1] == '!' && !IsEscaped(source, index - 1)
@@ -334,37 +340,54 @@ public static class FsusMarkdownEditorPairInput
       var labelEnd = source.IndexOf(']', index + 1);
       if (labelEnd == -1)
       {
-        index = index + 1 < source.Length ? source.IndexOf('[', index + 1) : -1;
-        continue;
+        // No ']' exists anywhere in source[(index + 1)..], so no later '[' can close either.
+        break;
       }
       if (labelEnd + 1 >= source.Length || source[labelEnd + 1] != '(')
       {
-        index = labelEnd + 1 < source.Length ? source.IndexOf('[', labelEnd + 1) : -1;
+        index = labelEnd + 1 <= targetOffset && labelEnd + 1 < source.Length
+          ? source.IndexOf('[', labelEnd + 1)
+          : -1;
         continue;
       }
-      var destinationEnd = source.IndexOf(')', labelEnd + 2);
+      var destinationEnd = noMoreCloseParen ? -1 : source.IndexOf(')', labelEnd + 2);
+      if (destinationEnd == -1)
+      {
+        noMoreCloseParen = true;
+      }
       var lineEnd = LineEndAt(source, labelEnd + 2);
       if (destinationEnd != -1 && destinationEnd < lineEnd)
       {
-        nodes.Add(new FsusMarkdownPairInputNode(
-          start == index ? "link" : "image",
-          new FsusMarkdownSourceRange(start, destinationEnd + 1)));
-        index = destinationEnd + 1 < source.Length ? source.IndexOf('[', destinationEnd + 1) : -1;
+        if (destinationEnd + 1 >= targetOffset)
+        {
+          nodes.Add(new FsusMarkdownPairInputNode(
+            start == index ? "link" : "image",
+            new FsusMarkdownSourceRange(start, destinationEnd + 1)));
+        }
+        index = destinationEnd + 1 <= targetOffset && destinationEnd + 1 < source.Length
+          ? source.IndexOf('[', destinationEnd + 1)
+          : -1;
       }
       else
       {
-        nodes.Add(new FsusMarkdownPairInputNode(
-          "malformed",
-          new FsusMarkdownSourceRange(start, lineEnd)));
-        index = lineEnd + 1 < source.Length ? source.IndexOf('[', lineEnd + 1) : -1;
+        if (lineEnd >= targetOffset)
+        {
+          nodes.Add(new FsusMarkdownPairInputNode(
+            "malformed",
+            new FsusMarkdownSourceRange(start, lineEnd)));
+        }
+        index = lineEnd + 1 <= targetOffset && lineEnd + 1 < source.Length
+          ? source.IndexOf('[', lineEnd + 1)
+          : -1;
       }
     }
     return nodes;
   }
 
-  private static IReadOnlyList<FsusMarkdownPairInputNode> CollectFenceNodes(string source)
+  private static IReadOnlyList<FsusMarkdownPairInputNode> CollectFenceNodes(string source, int targetOffset)
   {
-    if (source.AsSpan().IndexOfAny(FenceChars) < 0)
+    var searchLen = Math.Min(source.Length, targetOffset + 1);
+    if (searchLen <= 0 || source.AsSpan(0, searchLen).IndexOfAny(FenceChars) < 0)
     {
       return Array.Empty<FsusMarkdownPairInputNode>();
     }
@@ -375,6 +398,10 @@ public static class FsusMarkdownEditorPairInput
     var openStart = 0;
     while (lineStart <= source.Length)
     {
+      if (openCount == 0 && lineStart > targetOffset)
+      {
+        break;
+      }
       var newline = lineStart < source.Length ? source.IndexOf('\n', lineStart) : -1;
       var lineEnd = newline == -1 ? source.Length : newline;
       var trimmed = source.AsSpan(lineStart, lineEnd - lineStart).Trim();

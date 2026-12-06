@@ -282,20 +282,326 @@ const syntaxFromProjection = (
     atomic: node.presentation === 'live-atomic',
   }))
 
-const freezePoint = (point: MarkdownVisualPoint): MarkdownVisualPoint =>
-  Object.freeze({
+const freezePoint = (point: MarkdownVisualPoint): MarkdownVisualPoint => {
+  const out: Record<string, unknown> = {
     kind: point.kind,
     anchorId: point.anchorId,
     sourceOffset: point.sourceOffset,
-    ...(point.side === undefined ? {} : { side: point.side }),
-    ...(point.point === undefined ? {} : { point: point.point }),
-    ...(point.localOffset === undefined
-      ? {}
-      : { localOffset: point.localOffset }),
-    ...(point.hidden === undefined ? {} : { hidden: point.hidden }),
-    ...(point.parentId === undefined ? {} : { parentId: point.parentId }),
-    ...(point.virtual === undefined ? {} : { virtual: point.virtual }),
+  }
+  if (point.side !== undefined) out.side = point.side
+  if (point.point !== undefined) out.point = point.point
+  if (point.localOffset !== undefined) out.localOffset = point.localOffset
+  if (point.hidden !== undefined) out.hidden = point.hidden
+  if (point.parentId !== undefined) out.parentId = point.parentId
+  if (point.virtual !== undefined) out.virtual = point.virtual
+  return Object.freeze(out as unknown as MarkdownVisualPoint)
+}
+
+interface ElementarySweepTable {
+  readonly pts: Int32Array
+  readonly nodeByRank: readonly MarkdownAnchorSyntaxNode[]
+  readonly ptBestCovering: Int32Array
+  readonly ptBestAtomic: Int32Array
+  readonly ptBestAtStart: Int32Array
+  readonly ptBestAtEnd: Int32Array
+  readonly segBestCovering: Int32Array
+  readonly segBestAtomic: Int32Array
+}
+
+const heapPush = (heap: Int32Array, size: number, val: number): number => {
+  let idx = size
+  heap[idx] = val
+  while (idx > 0) {
+    const parent = (idx - 1) >>> 1
+    const pVal = heap[parent]!
+    if (pVal <= val) break
+    heap[idx] = pVal
+    idx = parent
+  }
+  heap[idx] = val
+  return size + 1
+}
+
+const heapPop = (heap: Int32Array, size: number): number => {
+  const nextSize = size - 1
+  if (nextSize <= 0) return 0
+  const val = heap[nextSize]!
+  let idx = 0
+  const half = nextSize >>> 1
+  while (idx < half) {
+    let child = (idx << 1) + 1
+    let cVal = heap[child]!
+    const right = child + 1
+    if (right < nextSize && heap[right]! < cVal) {
+      child = right
+      cVal = heap[right]!
+    }
+    if (val <= cVal) break
+    heap[idx] = cVal
+    idx = child
+  }
+  heap[idx] = val
+  return nextSize
+}
+
+const buildElementarySweepTable = (
+  syntax: readonly MarkdownAnchorSyntaxNode[],
+): ElementarySweepTable => {
+  const n = syntax.length
+  const nodeByRank = [...syntax].sort((a, b) => {
+    const spanDiff = a.end - a.start - (b.end - b.start)
+    if (spanDiff !== 0) return spanDiff
+    if (a.start !== b.start) return a.start - b.start
+    return a.id.localeCompare(b.id)
   })
+
+  // Collect & sort unique endpoints into pts: Int32Array
+  const rawPts = new Int32Array(n * 2)
+  for (let r = 0; r < n; r += 1) {
+    const node = nodeByRank[r]!
+    rawPts[r * 2] = node.start
+    rawPts[r * 2 + 1] = node.end
+  }
+  rawPts.sort()
+  let m = 0
+  for (let i = 0; i < rawPts.length; i += 1) {
+    if (i === 0 || rawPts[i] !== rawPts[i - 1]) {
+      rawPts[m++] = rawPts[i]!
+    }
+  }
+  const pts = rawPts.subarray(0, m)
+
+  // Sort start and end events by endpoint value (using rank order as tie-breaker)
+  const startOrder = new Int32Array(n)
+  const endOrder = new Int32Array(n)
+  for (let r = 0; r < n; r += 1) {
+    startOrder[r] = r
+    endOrder[r] = r
+  }
+  startOrder.sort((a, b) => nodeByRank[a]!.start - nodeByRank[b]!.start || a - b)
+  endOrder.sort((a, b) => nodeByRank[a]!.end - nodeByRank[b]!.end || a - b)
+
+  const ptBestCovering = new Int32Array(m).fill(-1)
+  const ptBestAtomic = new Int32Array(m).fill(-1)
+  const ptBestAtStart = new Int32Array(m).fill(-1)
+  const ptBestAtEnd = new Int32Array(m).fill(-1)
+  const segBestCovering = new Int32Array(m).fill(-1)
+  const segBestAtomic = new Int32Array(m).fill(-1)
+
+  const active = new Uint8Array(n)
+  const coverHeap = new Int32Array(n)
+  let coverSize = 0
+  const atomicHeap = new Int32Array(n)
+  let atomicSize = 0
+
+  let sCursor = 0
+  let eCursor = 0
+
+  for (let k = 0; k < m; k += 1) {
+    const e = pts[k]!
+    while (sCursor < n && nodeByRank[startOrder[sCursor]!]!.start === e) {
+      const r = startOrder[sCursor++]!
+      if (ptBestAtStart[k] === -1) ptBestAtStart[k] = r
+      active[r] = 1
+      coverSize = heapPush(coverHeap, coverSize, r)
+      const node = nodeByRank[r]!
+      if (node.atomic && node.end > node.start) {
+        atomicSize = heapPush(atomicHeap, atomicSize, r)
+      }
+    }
+
+    while (coverSize > 0 && active[coverHeap[0]!] === 0) {
+      coverSize = heapPop(coverHeap, coverSize)
+    }
+    if (coverSize > 0) ptBestCovering[k] = coverHeap[0]!
+
+    while (eCursor < n && nodeByRank[endOrder[eCursor]!]!.end === e) {
+      const r = endOrder[eCursor++]!
+      if (ptBestAtEnd[k] === -1) ptBestAtEnd[k] = r
+      active[r] = 0
+    }
+
+    while (coverSize > 0 && active[coverHeap[0]!] === 0) {
+      coverSize = heapPop(coverHeap, coverSize)
+    }
+    while (atomicSize > 0 && active[atomicHeap[0]!] === 0) {
+      atomicSize = heapPop(atomicHeap, atomicSize)
+    }
+    if (atomicSize > 0) {
+      ptBestAtomic[k] = atomicHeap[0]!
+      segBestAtomic[k] = atomicHeap[0]!
+    }
+    if (coverSize > 0) {
+      segBestCovering[k] = coverHeap[0]!
+    }
+  }
+
+  return {
+    pts,
+    nodeByRank,
+    ptBestCovering,
+    ptBestAtomic,
+    ptBestAtStart,
+    ptBestAtEnd,
+    segBestCovering,
+    segBestAtomic,
+  }
+}
+
+interface CenteredIntervalNode<T> {
+  readonly center: number
+  readonly byStart: readonly T[]
+  readonly byEnd: readonly T[]
+  readonly left: CenteredIntervalNode<T> | null
+  readonly right: CenteredIntervalNode<T> | null
+}
+
+const buildCenteredIntervalTree = <T>(
+  items: readonly T[],
+  getStart: (item: T) => number,
+  getEnd: (item: T) => number,
+): CenteredIntervalNode<T> | null => {
+  if (items.length === 0) return null
+  if (items.length <= 16) {
+    const byStart = [...items].sort((a, b) => getStart(a) - getStart(b))
+    const byEnd = [...items].sort((a, b) => getEnd(b) - getEnd(a))
+    const mid = byStart[byStart.length >>> 1]!
+    return {
+      center: (getStart(mid) + getEnd(mid)) >>> 1,
+      byStart,
+      byEnd,
+      left: null,
+      right: null,
+    }
+  }
+  const byStartAll = [...items].sort((a, b) => getStart(a) - getStart(b))
+  const midItem = byStartAll[byStartAll.length >>> 1]!
+  const center = getStart(midItem)
+  const leftItems: T[] = []
+  const rightItems: T[] = []
+  const crossing: T[] = []
+  for (let i = 0; i < byStartAll.length; i += 1) {
+    const item = byStartAll[i]!
+    const s = getStart(item)
+    const e = getEnd(item)
+    if (e < center) leftItems.push(item)
+    else if (s > center) rightItems.push(item)
+    else crossing.push(item)
+  }
+  const byEnd = [...crossing].sort((a, b) => getEnd(b) - getEnd(a))
+  return {
+    center,
+    byStart: crossing,
+    byEnd,
+    left: leftItems.length > 0 ? buildCenteredIntervalTree(leftItems, getStart, getEnd) : null,
+    right: rightItems.length > 0 ? buildCenteredIntervalTree(rightItems, getStart, getEnd) : null,
+  }
+}
+
+const queryCenteredPoint = <T>(
+  root: CenteredIntervalNode<T> | null,
+  point: number,
+  getStart: (item: T) => number,
+  getEnd: (item: T) => number,
+  visit: (item: T) => void,
+) => {
+  let node = root
+  while (node !== null) {
+    if (point < node.center) {
+      const arr = node.byStart
+      for (let i = 0; i < arr.length; i += 1) {
+        const item = arr[i]!
+        if (getStart(item) > point) break
+        if (getEnd(item) >= point) visit(item)
+      }
+      node = node.left
+    } else if (point > node.center) {
+      const arr = node.byEnd
+      for (let i = 0; i < arr.length; i += 1) {
+        const item = arr[i]!
+        if (getEnd(item) < point) break
+        if (getStart(item) <= point) visit(item)
+      }
+      node = node.right
+    } else {
+      const arr = node.byStart
+      for (let i = 0; i < arr.length; i += 1) {
+        const item = arr[i]!
+        if (getStart(item) <= point && getEnd(item) >= point) visit(item)
+      }
+      break
+    }
+  }
+}
+
+const queryCenteredRange = <T>(
+  root: CenteredIntervalNode<T> | null,
+  start: number,
+  end: number,
+  closed: boolean,
+  getStart: (item: T) => number,
+  getEnd: (item: T) => number,
+  visit: (item: T) => void,
+) => {
+  if (root === null) return
+  const stack: CenteredIntervalNode<T>[] = [root]
+  while (stack.length > 0) {
+    const node = stack.pop()!
+    if (closed) {
+      if (end < node.center) {
+        const arr = node.byStart
+        for (let i = 0; i < arr.length; i += 1) {
+          const item = arr[i]!
+          if (getStart(item) > end) break
+          if (getEnd(item) >= start) visit(item)
+        }
+        if (node.left) stack.push(node.left)
+      } else if (start > node.center) {
+        const arr = node.byEnd
+        for (let i = 0; i < arr.length; i += 1) {
+          const item = arr[i]!
+          if (getEnd(item) < start) break
+          if (getStart(item) <= end) visit(item)
+        }
+        if (node.right) stack.push(node.right)
+      } else {
+        const arr = node.byStart
+        for (let i = 0; i < arr.length; i += 1) {
+          const item = arr[i]!
+          if (getStart(item) <= end && getEnd(item) >= start) visit(item)
+        }
+        if (node.left) stack.push(node.left)
+        if (node.right) stack.push(node.right)
+      }
+    } else {
+      if (end <= node.center) {
+        const arr = node.byStart
+        for (let i = 0; i < arr.length; i += 1) {
+          const item = arr[i]!
+          if (getStart(item) >= end) break
+          if (getEnd(item) > start) visit(item)
+        }
+        if (node.left) stack.push(node.left)
+      } else if (start >= node.center) {
+        const arr = node.byEnd
+        for (let i = 0; i < arr.length; i += 1) {
+          const item = arr[i]!
+          if (getEnd(item) <= start) break
+          if (getStart(item) < end) visit(item)
+        }
+        if (node.right) stack.push(node.right)
+      } else {
+        const arr = node.byStart
+        for (let i = 0; i < arr.length; i += 1) {
+          const item = arr[i]!
+          if (getStart(item) < end && getEnd(item) > start) visit(item)
+        }
+        if (node.left) stack.push(node.left)
+        if (node.right) stack.push(node.right)
+      }
+    }
+  }
+}
 
 export const createMarkdownAnchorMap = (
   input: MarkdownAnchorMapInput,
@@ -343,45 +649,36 @@ export const createMarkdownAnchorMap = (
     projectionById.set(node.id, node)
   }
 
-  // Lazy projection interval index for entries that omit entry.projectionId
-  let projSorted: (typeof projectionNodes)[number][] | null = null
-  let projPrefixMaxEnd: Uint32Array | null = null
+  // Lazy static centered interval tree for entries that omit entry.projectionId
+  let projTree: CenteredIntervalNode<(typeof projectionNodes)[number]> | null | undefined
   const findContainingProjection = (start: number, end: number) => {
-    if (projSorted === null) {
-      projSorted = [...projectionNodes].sort(
-        (a, b) => a.rawRange.start - b.rawRange.start,
+    if (projTree === undefined) {
+      projTree = buildCenteredIntervalTree(
+        projectionNodes,
+        (n) => n.rawRange.start,
+        (n) => n.rawRange.end,
       )
-      projPrefixMaxEnd = new Uint32Array(projSorted.length)
-      let maxEnd = 0
-      for (let i = 0; i < projSorted.length; i += 1) {
-        const e = projSorted[i]!.rawRange.end
-        if (e > maxEnd) maxEnd = e
-        projPrefixMaxEnd[i] = maxEnd
-      }
-    }
-    let lo = 0
-    let hi = projSorted.length
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1
-      if (projSorted[mid]!.rawRange.start <= start) lo = mid + 1
-      else hi = mid
     }
     let best: (typeof projectionNodes)[number] | undefined
     let bestSpan = Number.POSITIVE_INFINITY
-    for (let i = lo - 1; i >= 0; i -= 1) {
-      if (projPrefixMaxEnd![i]! < end) break
-      const candidate = projSorted[i]!
-      if (candidate.rawRange.end < end) continue
-      const span = candidate.rawRange.end - candidate.rawRange.start
-      if (
-        !best ||
-        span < bestSpan ||
-        (span === bestSpan && candidate.id.localeCompare(best.id) < 0)
-      ) {
-        best = candidate
-        bestSpan = span
-      }
-    }
+    queryCenteredPoint(
+      projTree,
+      start,
+      (n) => n.rawRange.start,
+      (n) => n.rawRange.end,
+      (candidate) => {
+        if (candidate.rawRange.end < end) return
+        const span = candidate.rawRange.end - candidate.rawRange.start
+        if (
+          !best ||
+          span < bestSpan ||
+          (span === bestSpan && candidate.id.localeCompare(best.id) < 0)
+        ) {
+          best = candidate
+          bestSpan = span
+        }
+      },
+    )
     return best
   }
 
@@ -457,23 +754,17 @@ export const createMarkdownAnchorMap = (
     }
   }
 
-  // Build O(log N + K) interval index + O(1) boundary maps for locate / nodeAtBoundary / reveal
-  let isAlreadySorted = true
-  for (let i = 1; i < syntax.length; i += 1) {
-    if (syntax[i - 1]!.start > syntax[i]!.start) {
-      isAlreadySorted = false
-      break
+  // Static centered interval tree guarantees O(log N + K) stabbing & range overlap
+  // even when wide enclosing nodes span the entire document!
+  const getSyntaxStart = (n: MarkdownAnchorSyntaxNode) => n.start
+  const getSyntaxEnd = (n: MarkdownAnchorSyntaxNode) => n.end
+  let syntaxTree: CenteredIntervalNode<MarkdownAnchorSyntaxNode> | null | undefined
+  let syntaxOrderMap: Map<MarkdownAnchorSyntaxNode, number> | null = null
+  const ensureSyntaxTree = () => {
+    if (syntaxTree === undefined) {
+      syntaxTree = buildCenteredIntervalTree(syntax, getSyntaxStart, getSyntaxEnd)
     }
-  }
-  const sortedByStart = isAlreadySorted
-    ? syntax
-    : [...syntax].sort((left, right) => left.start - right.start)
-  const prefixMaxEnd = new Uint32Array(sortedByStart.length)
-  let runningMaxEnd = 0
-  for (let i = 0; i < sortedByStart.length; i += 1) {
-    const end = sortedByStart[i]!.end
-    if (end > runningMaxEnd) runningMaxEnd = end
-    prefixMaxEnd[i] = runningMaxEnd
+    return syntaxTree
   }
 
   // Lazy boundary lookup maps (only built if traverseHiddenMarker / nodeAtBoundary is used)
@@ -503,17 +794,6 @@ export const createMarkdownAnchorMap = (
     }
   }
 
-  const upperBoundStart = (offset: number) => {
-    let lo = 0
-    let hi = sortedByStart.length
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1
-      if (sortedByStart[mid]!.start <= offset) lo = mid + 1
-      else hi = mid
-    }
-    return lo
-  }
-
   const requireNode = (anchorId: string) => {
     const node = byId.get(anchorId)
     if (!node) {
@@ -523,6 +803,14 @@ export const createMarkdownAnchorMap = (
       )
     }
     return node
+  }
+
+  let syntaxSweep: ElementarySweepTable | null = null
+  const ensureSyntaxSweep = () => {
+    if (syntaxSweep === null) {
+      syntaxSweep = buildElementarySweepTable(syntax)
+    }
+    return syntaxSweep
   }
 
   const locate = (
@@ -536,20 +824,50 @@ export const createMarkdownAnchorMap = (
     let bestAtEnd: MarkdownAnchorSyntaxNode | undefined
     let bestCovering: MarkdownAnchorSyntaxNode | undefined
 
-    const upper = upperBoundStart(offset)
-    for (let i = upper - 1; i >= 0; i -= 1) {
-      if (prefixMaxEnd[i]! < offset) break
-      const node = sortedByStart[i]!
-      if (node.end < offset) continue
-      if (node.atomic && offset < node.end) {
-        if (!bestAtomic || isSmallerNode(node, bestAtomic)) bestAtomic = node
+    if (syntax.length <= 16) {
+      for (let i = 0; i < syntax.length; i += 1) {
+        const node = syntax[i]!
+        if (node.start <= offset && node.end >= offset) {
+          if (node.atomic && offset < node.end) {
+            if (!bestAtomic || isSmallerNode(node, bestAtomic)) bestAtomic = node
+          }
+          if (!bestCovering || isSmallerNode(node, bestCovering)) bestCovering = node
+          if (node.start === offset) {
+            if (!bestAtStart || isSmallerNode(node, bestAtStart)) bestAtStart = node
+          }
+          if (node.end === offset) {
+            if (!bestAtEnd || isSmallerNode(node, bestAtEnd)) bestAtEnd = node
+          }
+        }
       }
-      if (!bestCovering || isSmallerNode(node, bestCovering)) bestCovering = node
-      if (node.start === offset) {
-        if (!bestAtStart || isSmallerNode(node, bestAtStart)) bestAtStart = node
-      }
-      if (node.end === offset) {
-        if (!bestAtEnd || isSmallerNode(node, bestAtEnd)) bestAtEnd = node
+    } else {
+      const table = ensureSyntaxSweep()
+      const pts = table.pts
+      const m = pts.length
+      if (m > 0 && offset >= pts[0]! && offset <= pts[m - 1]!) {
+        let lo = 0
+        let hi = m - 1
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >>> 1
+          if (pts[mid]! <= offset) lo = mid
+          else hi = mid - 1
+        }
+        const nodes = table.nodeByRank
+        if (pts[lo] === offset) {
+          const a = table.ptBestAtomic[lo]!
+          if (a >= 0) bestAtomic = nodes[a]
+          const c = table.ptBestCovering[lo]!
+          if (c >= 0) bestCovering = nodes[c]
+          const s = table.ptBestAtStart[lo]!
+          if (s >= 0) bestAtStart = nodes[s]
+          const e = table.ptBestAtEnd[lo]!
+          if (e >= 0) bestAtEnd = nodes[e]
+        } else {
+          const a = table.segBestAtomic[lo]!
+          if (a >= 0) bestAtomic = nodes[a]
+          const c = table.segBestCovering[lo]!
+          if (c >= 0) bestCovering = nodes[c]
+        }
       }
     }
 
@@ -939,39 +1257,42 @@ export const createMarkdownAnchorMap = (
     let bestExact: MarkdownAnchorSyntaxNode | undefined
     let bestOverlap: MarkdownAnchorSyntaxNode | undefined
 
-    if (isAlreadySorted) {
-      const upper =
-        start === end ? upperBoundStart(end) : upperBoundStart(end - 1)
-      for (let i = upper - 1; i >= 0; i -= 1) {
-        if (start === end ? prefixMaxEnd[i]! < start : prefixMaxEnd[i]! <= start) {
-          break
-        }
-        const node = sortedByStart[i]!
-        const matches =
-          start === end
-            ? node.start <= start && node.end >= end
-            : node.start < end && node.end > start
-        if (!matches) continue
-        overlapping.push(node)
-        if (!bestOverlap || isSmallerNode(node, bestOverlap)) bestOverlap = node
-        if (node.start === start && node.end === end) {
-          if (!bestExact || isSmallerNode(node, bestExact)) bestExact = node
-        }
+    const recordHit = (node: MarkdownAnchorSyntaxNode) => {
+      overlapping.push(node)
+      if (!bestOverlap || isSmallerNode(node, bestOverlap)) bestOverlap = node
+      if (node.start === start && node.end === end) {
+        if (!bestExact || isSmallerNode(node, bestExact)) bestExact = node
       }
-      overlapping.reverse()
-    } else {
+    }
+
+    if (syntax.length <= 16) {
       for (let i = 0; i < syntax.length; i += 1) {
         const node = syntax[i]!
         const matches =
           start === end
             ? node.start <= start && node.end >= end
             : node.start < end && node.end > start
-        if (!matches) continue
-        overlapping.push(node)
-        if (!bestOverlap || isSmallerNode(node, bestOverlap)) bestOverlap = node
-        if (node.start === start && node.end === end) {
-          if (!bestExact || isSmallerNode(node, bestExact)) bestExact = node
+        if (matches) recordHit(node)
+      }
+    } else {
+      queryCenteredRange(
+        ensureSyntaxTree(),
+        start,
+        end,
+        start === end,
+        getSyntaxStart,
+        getSyntaxEnd,
+        recordHit,
+      )
+      if (overlapping.length > 1) {
+        if (syntaxOrderMap === null) {
+          syntaxOrderMap = new Map()
+          for (let i = 0; i < syntax.length; i += 1) {
+            syntaxOrderMap.set(syntax[i]!, i)
+          }
         }
+        const order = syntaxOrderMap
+        overlapping.sort((a, b) => order.get(a)! - order.get(b)!)
       }
     }
 

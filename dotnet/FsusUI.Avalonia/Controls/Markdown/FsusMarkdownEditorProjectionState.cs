@@ -147,6 +147,10 @@ internal sealed class FsusMarkdownEditorProjectionState
       return;
     }
 
+    var hasSingleBounds =
+      positionMap.TryGetSingleStageBounds(out var minFrom, out var maxTo, out var totalDelta) &&
+      beforeSource.Length + totalDelta == source.Length;
+
     var retainedCandidates = new List<FsusMarkdownProjectionSpan>(snapshot.Spans.Count);
     var originalCounts = new Dictionary<string, int>(snapshot.Spans.Count, StringComparer.Ordinal);
     var candidateCounts = new Dictionary<string, int>(snapshot.Spans.Count, StringComparer.Ordinal);
@@ -154,6 +158,25 @@ internal sealed class FsusMarkdownEditorProjectionState
     {
       var span = snapshot.Spans[i];
       originalCounts[span.NodeId] = originalCounts.GetValueOrDefault(span.NodeId) + 1;
+      if (hasSingleBounds)
+      {
+        var rStart = span.SourceRange.Start;
+        var rEnd = span.SourceRange.End;
+        if (rEnd < minFrom && rEnd <= beforeSource.Length && rEnd <= source.Length)
+        {
+          retainedCandidates.Add(span);
+          candidateCounts[span.NodeId] = candidateCounts.GetValueOrDefault(span.NodeId) + 1;
+          continue;
+        }
+        if (rStart > maxTo && rEnd <= beforeSource.Length && rEnd + totalDelta <= source.Length)
+        {
+          retainedCandidates.Add(totalDelta == 0
+            ? span
+            : span with { SourceRange = new(rStart + totalDelta, rEnd + totalDelta) });
+          candidateCounts[span.NodeId] = candidateCounts.GetValueOrDefault(span.NodeId) + 1;
+          continue;
+        }
+      }
       var mapped = positionMap.MapRange(span.SourceRange);
       if (mapped.Range is null || mapped.Deleted || mapped.PartiallyDeleted)
       {

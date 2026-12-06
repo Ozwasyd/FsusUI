@@ -198,7 +198,7 @@ export const FsusTable = defineComponent({
       return computeSummaryValues({
         showSummary: true,
         leafColumns: leafColumns.value,
-        rows: flatRows.value.map((r) => r.row),
+        rows: hasTreeData.value ? flatRows.value.map((r) => r.row) : sortedData.value,
         summaryMethod: props.summaryMethod,
         sumText: props.sumText,
         defaultSumText: t('table.sumText'),
@@ -217,7 +217,7 @@ export const FsusTable = defineComponent({
       const rows = flatRows.value.slice(slice.start, slice.end)
       const totalColCount = cols.length + (props.selectable ? 1 : 0) + (props.expandable ? 1 : 0)
       const isHorizontallyScrollable =
-        state.scrollLeft.value > 0 || state.canScrollRight.value
+        state.canScrollLeft.value || state.canScrollRight.value
 
       return h(
         'div',
@@ -230,7 +230,7 @@ export const FsusTable = defineComponent({
           'data-stripe': props.stripe ? '' : undefined,
           'data-border': props.border ? '' : undefined,
           'data-compact': props.compact ? '' : undefined,
-          'data-scroll-left': state.scrollLeft.value > 0 ? '' : undefined,
+          'data-scroll-left': state.canScrollLeft.value ? '' : undefined,
           'data-scroll-right': state.canScrollRight.value ? '' : undefined,
           style: props.height !== undefined ? { maxHeight: addUnit(props.height) } : undefined,
           onScroll: state.handleScroll,
@@ -274,7 +274,7 @@ export const FsusTable = defineComponent({
               fixedOffsets: fixedOffsets.value,
               spanMethod: props.spanMethod,
               emptyContent: slots.empty ? slots.empty() : (props.emptyText ?? t('table.empty')),
-              renderCellSlot: (colKey, scope) => slots[`cell-${colKey}`]?.(scope),
+              getCellSlot: (colKey) => slots[`cell-${colKey}`],
               renderExpandSlot: (scope) => slots.expand?.(scope),
               onRowClick: (row, realIdx) => emit('rowClick', row, realIdx),
               onToggleExpandRow: state.toggleExpandRow,

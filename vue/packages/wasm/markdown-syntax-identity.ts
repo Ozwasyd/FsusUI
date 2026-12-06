@@ -135,6 +135,8 @@ const sameDocument = (
   right: MarkdownDocumentIdentity,
 ) => left.id === right.id && left.epoch === right.epoch
 
+const TRUSTED_STABLE_PROJECTIONS = new WeakSet<MarkdownStableProjection>()
+
 const identityStateFrom = (
   previous: MarkdownStableProjection | undefined,
 ): Map<string, number> => {
@@ -145,6 +147,9 @@ const identityStateFrom = (
       if (Number.isInteger(ordinal) && ordinal >= 0) {
         nextOrdinalByKind.set(kind, ordinal)
       }
+    }
+    if (previous && TRUSTED_STABLE_PROJECTIONS.has(previous)) {
+      return nextOrdinalByKind
     }
   }
   const prevNodes = previous?.nodes
@@ -209,16 +214,105 @@ const alignEqualSequences = (
   const n = nextEnd - prefix
   if (m === 0 || n === 0) return nextToPrevious
 
-  // Small middle slice: flat Int32Array exact DP matching original tie-breaking
-  if (m * n <= 65_536) {
+  // Fast interning to dense Int32Array IDs makes all Myers/DP comparisons single integer ops
+  const strToId = new Map<string, number>()
+  let nextStrId = 1
+  const prevIds = new Int32Array(m)
+  for (let i = 0; i < m; i += 1) {
+    const s = previous[prefix + i]!
+    let id = strToId.get(s)
+    if (id === undefined) {
+      id = nextStrId++
+      strToId.set(s, id)
+    }
+    prevIds[i] = id
+  }
+  const nextIds = new Int32Array(n)
+  for (let j = 0; j < n; j += 1) {
+    const s = next[prefix + j]!
+    let id = strToId.get(s)
+    if (id === undefined) {
+      id = nextStrId++
+      strToId.set(s, id)
+    }
+    nextIds[j] = id
+  }
+
+  // Try Myers O((M+N)D) FIRST for small edit distances so small edits finish in O(M+N)!
+  const smallDpAllowed = m * n <= 65_536
+  const myersBudget = Math.min(m + n, smallDpAllowed ? 32 : 512)
+  const offset = myersBudget
+  const v = new Int32Array(myersBudget * 2 + 1)
+  const trace: Int32Array[] = []
+  let foundD = -1
+
+  outer: for (let d = 0; d <= myersBudget; d += 1) {
+    const snap = new Int32Array(d * 2 + 1)
+    for (let k = -d; k <= d; k += 2) {
+      let x: number
+      if (k === -d || (k !== d && v[offset + k - 1]! < v[offset + k + 1]!)) {
+        x = v[offset + k + 1]!
+      } else {
+        x = v[offset + k - 1]! + 1
+      }
+      let y = x - k
+      while (x < m && y < n && prevIds[x] === nextIds[y]) {
+        x += 1
+        y += 1
+      }
+      v[offset + k] = x
+      snap[k + d] = x
+      if (x >= m && y >= n) {
+        trace.push(snap)
+        foundD = d
+        break outer
+      }
+    }
+    trace.push(snap)
+  }
+
+  if (foundD !== -1) {
+    let x = m
+    let y = n
+    for (let d = foundD; d > 0; d -= 1) {
+      const k = x - y
+      const prevSnap = trace[d - 1]!
+      const prevD = d - 1
+      const prevK =
+        k === -d ||
+        (k !== d && prevSnap[k - 1 + prevD]! < prevSnap[k + 1 + prevD]!)
+          ? k + 1
+          : k - 1
+      const prevX = prevSnap[prevK + prevD]!
+      const prevY = prevX - prevK
+      const midX = prevK === k + 1 ? prevX : prevX + 1
+      const midY = prevK === k + 1 ? prevY + 1 : prevY
+      while (x > midX && y > midY) {
+        x -= 1
+        y -= 1
+        nextToPrevious[prefix + y] = prefix + x
+      }
+      x = prevX
+      y = prevY
+    }
+    while (x > 0 && y > 0) {
+      x -= 1
+      y -= 1
+      nextToPrevious[prefix + y] = prefix + x
+    }
+    return nextToPrevious
+  }
+
+  // Small middle slice fallback: flat Int32Array exact DP on interned IDs
+  if (smallDpAllowed) {
     const stride = n + 1
     const table = new Int32Array((m + 1) * stride)
     for (let i = m - 1; i >= 0; i -= 1) {
-      const pVal = previous[prefix + i]
+      const pVal = prevIds[i]!
       const row = i * stride
       const nextRow = row + stride
       for (let j = n - 1; j >= 0; j -= 1) {
-        if (pVal === next[prefix + j]) {
+        if (pVal === nextIds[j]) {
           table[row + j] = table[nextRow + j + 1]! + 1
         } else {
           const down = table[nextRow + j]!
@@ -233,7 +327,7 @@ const alignEqualSequences = (
       const row = i * stride
       const nextRow = row + stride
       if (
-        previous[prefix + i] === next[prefix + j] &&
+        prevIds[i] === nextIds[j] &&
         table[row + j] === table[nextRow + j + 1]! + 1
       ) {
         nextToPrevious[prefix + j] = prefix + i
@@ -248,7 +342,7 @@ const alignEqualSequences = (
     return nextToPrevious
   }
 
-  // Large middle slice: Hunt-Szymanski O((M+N+R) log N) LCS with O(M+N) memory
+  // Fallback for very large diffs (D > 512): Hunt-Szymanski LCS
   const nextPositions = new Map<string, number[]>()
   for (let j = n - 1; j >= 0; j -= 1) {
     const val = next[prefix + j]!
@@ -269,7 +363,6 @@ const alignEqualSequences = (
   for (let i = 0; i < m; i += 1) {
     const positions = nextPositions.get(previous[prefix + i]!)
     if (!positions) continue
-    // positions are already in strictly descending order
     for (let p = 0; p < positions.length; p += 1) {
       const j = positions[p]!
       let lo = 0
@@ -295,12 +388,6 @@ const alignEqualSequences = (
   }
   return nextToPrevious
 }
-
-const canMergeSlices = (left: string, right: string, merged: string) =>
-  merged === `${left}${right}` ||
-  merged === `${left.replace(/\n$/, '')}${right}` ||
-  merged === `${left.replace(/\n$/, '')} ${right}` ||
-  merged === `${left}\n${right}`
 
 const unwrapOnce = (text: string) => {
   const trimmedEnd = text.replace(/\n+$/g, '')
@@ -418,47 +505,95 @@ const assignIdentities = (
     assignedCount += 1
   }
 
-  // O(N) unchanged range remapping using a start-offset index (eliminates O(N^2) findIndex)
+  // O(N) unchanged range remapping: monotone two-pointer pass (zero Map/bucket allocations)
   if (change && prevLen > 0 && nextLen > 0) {
-    const nextByStart = new Map<number, number[]>()
-    for (let i = 0; i < nextLen; i += 1) {
-      const start = nextNodes[i]!.rawRange.start
-      let bucket = nextByStart.get(start)
-      if (!bucket) {
-        bucket = [i]
-        nextByStart.set(start, bucket)
-      } else {
-        bucket.push(i)
-      }
-    }
     const changeFrom = change.from
     const changeTo = change.to
     const changeDelta = change.insert.length - (changeTo - changeFrom)
-    for (let prevIdx = 0; prevIdx < prevLen; prevIdx += 1) {
-      const prevNode = prevNodes[prevIdx]!
-      const pStart = prevNode.rawRange.start
-      const pEnd = prevNode.rawRange.end
-      let mappedStart: number
-      let mappedEnd: number
-      if (pEnd <= changeFrom) {
-        mappedStart = pStart
-        mappedEnd = pEnd
-      } else if (pStart >= changeTo) {
-        mappedStart = pStart + changeDelta
-        mappedEnd = pEnd + changeDelta
-      } else {
-        continue
+    let nextSorted = true
+    for (let i = 1; i < nextLen; i += 1) {
+      if (nextNodes[i]!.rawRange.start < nextNodes[i - 1]!.rawRange.start) {
+        nextSorted = false
+        break
       }
-      const bucket = nextByStart.get(mappedStart)
-      if (!bucket) continue
-      const pKind = prevNode.kind
-      for (let b = 0; b < bucket.length; b += 1) {
-        const nextIdx = bucket[b]!
-        if (assigned[nextIdx] !== undefined) continue
-        const nextNode = nextNodes[nextIdx]!
-        if (nextNode.kind === pKind && nextNode.rawRange.end === mappedEnd) {
-          claim(nextIdx, prevIdx)
+    }
+    let prevSorted = nextSorted
+    if (prevSorted) {
+      for (let i = 1; i < prevLen; i += 1) {
+        if (prevNodes[i]!.rawRange.start < prevNodes[i - 1]!.rawRange.start) {
+          prevSorted = false
           break
+        }
+      }
+    }
+    if (prevSorted) {
+      let nCursor = 0
+      for (let prevIdx = 0; prevIdx < prevLen; prevIdx += 1) {
+        const prevNode = prevNodes[prevIdx]!
+        const pStart = prevNode.rawRange.start
+        const pEnd = prevNode.rawRange.end
+        let mappedStart: number
+        let mappedEnd: number
+        if (pEnd <= changeFrom) {
+          mappedStart = pStart
+          mappedEnd = pEnd
+        } else if (pStart >= changeTo) {
+          mappedStart = pStart + changeDelta
+          mappedEnd = pEnd + changeDelta
+        } else {
+          continue
+        }
+        while (nCursor < nextLen && nextNodes[nCursor]!.rawRange.start < mappedStart) {
+          nCursor += 1
+        }
+        const pKind = prevNode.kind
+        for (let k = nCursor; k < nextLen && nextNodes[k]!.rawRange.start === mappedStart; k += 1) {
+          if (assigned[k] !== undefined) continue
+          const nextNode = nextNodes[k]!
+          if (nextNode.kind === pKind && nextNode.rawRange.end === mappedEnd) {
+            claim(k, prevIdx)
+            break
+          }
+        }
+      }
+    } else {
+      const nextByStart = new Map<number, number[]>()
+      for (let i = 0; i < nextLen; i += 1) {
+        const start = nextNodes[i]!.rawRange.start
+        let bucket = nextByStart.get(start)
+        if (!bucket) {
+          bucket = [i]
+          nextByStart.set(start, bucket)
+        } else {
+          bucket.push(i)
+        }
+      }
+      for (let prevIdx = 0; prevIdx < prevLen; prevIdx += 1) {
+        const prevNode = prevNodes[prevIdx]!
+        const pStart = prevNode.rawRange.start
+        const pEnd = prevNode.rawRange.end
+        let mappedStart: number
+        let mappedEnd: number
+        if (pEnd <= changeFrom) {
+          mappedStart = pStart
+          mappedEnd = pEnd
+        } else if (pStart >= changeTo) {
+          mappedStart = pStart + changeDelta
+          mappedEnd = pEnd + changeDelta
+        } else {
+          continue
+        }
+        const bucket = nextByStart.get(mappedStart)
+        if (!bucket) continue
+        const pKind = prevNode.kind
+        for (let b = 0; b < bucket.length; b += 1) {
+          const nextIdx = bucket[b]!
+          if (assigned[nextIdx] !== undefined) continue
+          const nextNode = nextNodes[nextIdx]!
+          if (nextNode.kind === pKind && nextNode.rawRange.end === mappedEnd) {
+            claim(nextIdx, prevIdx)
+            break
+          }
         }
       }
     }
@@ -683,8 +818,9 @@ const assignIdentities = (
           }
         }
 
-        // 2. Moved (exact text match) — indexed by text
+        // 2. Moved (exact text match) — indexed by text with monotone bucket cursors
         const prevByText = new Map<string, number[]>()
+        const prevByTextCursor = new Map<string, number>()
         for (let i = 0; i < remPrev.length; i += 1) {
           const prevIdx = remPrev[i]!
           if (usedPrevious[prevIdx] === 1) continue
@@ -700,58 +836,150 @@ const assignIdentities = (
         for (let j = 0; j < remNext.length; j += 1) {
           const nextIndex = remNext[j]!
           if (assigned[nextIndex] !== undefined) continue
-          const candidates = prevByText.get(remNextText[j]!)
+          const textKey = remNextText[j]!
+          const candidates = prevByText.get(textKey)
           if (!candidates) continue
-          for (let c = 0; c < candidates.length; c += 1) {
-            const prevIdx = candidates[c]!
-            if (usedPrevious[prevIdx] === 0) {
-              claim(nextIndex, prevIdx)
-              break
+          let c = prevByTextCursor.get(textKey) ?? 0
+          while (c < candidates.length && usedPrevious[candidates[c]!] === 1) {
+            c += 1
+          }
+          if (c < candidates.length) {
+            claim(nextIndex, candidates[c]!)
+            c += 1
+          }
+          prevByTextCursor.set(textKey, c)
+        }
+
+        // 3. Split (prefix match) — deduplicated unique-text FIFO queues bucketed by first char
+        interface PrefixGroup {
+          readonly text: string
+          readonly trimmed: string
+          readonly indices: number[]
+          cursor: number
+        }
+        const uniqueGroups: PrefixGroup[] = []
+        const groupByText = new Map<string, PrefixGroup>()
+        const groupsByFirstChar = new Map<number, PrefixGroup[]>()
+        let hasEmptyActivePrev = false
+        for (let i = 0; i < remPrev.length; i += 1) {
+          const prevIdx = remPrev[i]!
+          if (usedPrevious[prevIdx] === 1) continue
+          const pt = remPrevText[i]!
+          let group = groupByText.get(pt)
+          if (!group) {
+            group = {
+              text: pt,
+              trimmed: pt.endsWith('\n') ? pt.slice(0, -1) : pt,
+              indices: [prevIdx],
+              cursor: 0,
+            }
+            groupByText.set(pt, group)
+            uniqueGroups.push(group)
+            if (pt.length === 0 || pt === '\n') {
+              hasEmptyActivePrev = true
+            } else {
+              const fc = pt.charCodeAt(0)
+              let bucket = groupsByFirstChar.get(fc)
+              if (!bucket) {
+                bucket = [group]
+                groupsByFirstChar.set(fc, bucket)
+              } else {
+                bucket.push(group)
+              }
+            }
+          } else {
+            group.indices.push(prevIdx)
+          }
+        }
+        if (uniqueGroups.length > 0) {
+          for (let j = 0; j < remNext.length; j += 1) {
+            const nextIndex = remNext[j]!
+            if (assigned[nextIndex] !== undefined) continue
+            const nextText = remNextText[j]!
+            const nextTrimmed = nextText.endsWith('\n')
+              ? nextText.slice(0, -1)
+              : nextText
+            const candidates =
+              hasEmptyActivePrev || nextTrimmed.length === 0
+                ? uniqueGroups
+                : groupsByFirstChar.get(nextTrimmed.charCodeAt(0))
+            if (!candidates) continue
+            for (let k = 0; k < candidates.length; k += 1) {
+              const group = candidates[k]!
+              while (
+                group.cursor < group.indices.length &&
+                usedPrevious[group.indices[group.cursor]!] === 1
+              ) {
+                group.cursor += 1
+              }
+              if (group.cursor >= group.indices.length) continue
+              const prevText = group.text
+              const prevTrimmed = group.trimmed
+              if (
+                prevText.startsWith(nextText) ||
+                nextText.startsWith(prevText) ||
+                prevText.startsWith(nextTrimmed) ||
+                nextText.startsWith(prevTrimmed)
+              ) {
+                claim(nextIndex, group.indices[group.cursor]!)
+                group.cursor += 1
+                break
+              }
             }
           }
         }
 
-        // 3. Split (prefix match)
-        for (let j = 0; j < remNext.length; j += 1) {
-          const nextIndex = remNext[j]!
-          if (assigned[nextIndex] !== undefined) continue
-          const nextText = remNextText[j]!
-          const nextTrimmed = nextText.endsWith('\n')
-            ? nextText.slice(0, -1)
-            : nextText
-          for (let i = 0; i < remPrev.length; i += 1) {
-            const prevIdx = remPrev[i]!
-            if (usedPrevious[prevIdx] === 1) continue
-            const prevText = remPrevText[i]!
-            const prevTrimmed = prevText.endsWith('\n')
-              ? prevText.slice(0, -1)
-              : prevText
-            if (
-              prevText.startsWith(nextText) ||
-              nextText.startsWith(prevText) ||
-              prevText.startsWith(nextTrimmed) ||
-              nextText.startsWith(prevTrimmed)
-            ) {
-              claim(nextIndex, prevIdx)
-              break
+        // 4. Merged (adjacent leftover pair) — O(N) hash index over all 4 merge forms
+        if (remPrev.length >= 2) {
+          const mergeByText = new Map<string, number[]>()
+          const addMergeForm = (form: string, pairIndex: number) => {
+            let list = mergeByText.get(form)
+            if (!list) {
+              list = [pairIndex]
+              mergeByText.set(form, list)
+            } else if (list[list.length - 1] !== pairIndex) {
+              list.push(pairIndex)
             }
           }
-        }
-
-        // 4. Merged (adjacent leftover pair)
-        for (let j = 0; j < remNext.length; j += 1) {
-          const nextIndex = remNext[j]!
-          if (assigned[nextIndex] !== undefined) continue
-          const nextText = remNextText[j]!
           for (let i = 0; i < remPrev.length - 1; i += 1) {
             const left = remPrev[i]!
             const right = remPrev[i + 1]!
             if (usedPrevious[left] === 1 || usedPrevious[right] === 1) continue
-            if (canMergeSlices(remPrevText[i]!, remPrevText[i + 1]!, nextText)) {
-              usedPrevious[right] = 1
-              usedPreviousCount += 1
-              claim(nextIndex, left)
-              break
+            const leftText = remPrevText[i]!
+            const rightText = remPrevText[i + 1]!
+            const leftNoNl = leftText.endsWith('\n')
+              ? leftText.slice(0, -1)
+              : leftText
+            addMergeForm(`${leftText}${rightText}`, i)
+            if (leftNoNl !== leftText) {
+              addMergeForm(`${leftNoNl}${rightText}`, i)
+            }
+            addMergeForm(`${leftNoNl} ${rightText}`, i)
+            addMergeForm(`${leftText}\n${rightText}`, i)
+          }
+          if (mergeByText.size > 0) {
+            const mergeCursor = new Map<string, number>()
+            for (let j = 0; j < remNext.length; j += 1) {
+              const nextIndex = remNext[j]!
+              if (assigned[nextIndex] !== undefined) continue
+              const nextText = remNextText[j]!
+              const candidates = mergeByText.get(nextText)
+              if (!candidates) continue
+              let c = mergeCursor.get(nextText) ?? 0
+              while (c < candidates.length) {
+                const pairIdx = candidates[c]!
+                const left = remPrev[pairIdx]!
+                const right = remPrev[pairIdx + 1]!
+                if (usedPrevious[left] === 0 && usedPrevious[right] === 0) {
+                  usedPrevious[right] = 1
+                  usedPreviousCount += 1
+                  claim(nextIndex, left)
+                  c += 1
+                  break
+                }
+                c += 1
+              }
+              mergeCursor.set(nextText, c)
             }
           }
         }
@@ -788,14 +1016,52 @@ export const stabilizeMarkdownEditorProjection = (
     previous,
     change,
   )
-  const nodes = projection.nodes.map((node, index) =>
-    Object.freeze({
-      ...node,
-      id: identities[index] as string,
-    }),
-  )
+  const rawNodes = projection.nodes
+  const nodes: MarkdownStableSyntaxNode[] = new Array(rawNodes.length)
+  for (let index = 0; index < rawNodes.length; index += 1) {
+    const node = rawNodes[index]!
+    const id = identities[index] as string
+    nodes[index] = node.table
+      ? Object.freeze({
+          blockIdentity: node.blockIdentity,
+          kind: node.kind,
+          status: node.status,
+          diagnosticCode: node.diagnosticCode,
+          presentation: node.presentation,
+          normalizedRange: node.normalizedRange,
+          rawRange: node.rawRange,
+          normalizedContentRanges: node.normalizedContentRanges,
+          rawContentRanges: node.rawContentRanges,
+          normalizedMarkerRanges: node.normalizedMarkerRanges,
+          rawMarkerRanges: node.rawMarkerRanges,
+          parentNormalizedRange: node.parentNormalizedRange,
+          parentRawRange: node.parentRawRange,
+          childNormalizedRanges: node.childNormalizedRanges,
+          childRawRanges: node.childRawRanges,
+          table: node.table,
+          id,
+        })
+      : Object.freeze({
+          blockIdentity: node.blockIdentity,
+          kind: node.kind,
+          status: node.status,
+          diagnosticCode: node.diagnosticCode,
+          presentation: node.presentation,
+          normalizedRange: node.normalizedRange,
+          rawRange: node.rawRange,
+          normalizedContentRanges: node.normalizedContentRanges,
+          rawContentRanges: node.rawContentRanges,
+          normalizedMarkerRanges: node.normalizedMarkerRanges,
+          rawMarkerRanges: node.rawMarkerRanges,
+          parentNormalizedRange: node.parentNormalizedRange,
+          parentRawRange: node.parentRawRange,
+          childNormalizedRanges: node.childNormalizedRanges,
+          childRawRanges: node.childRawRanges,
+          id,
+        })
+  }
 
-  return Object.freeze({
+  const result: MarkdownStableProjection = Object.freeze({
     documentIdentity: Object.freeze({
       id: documentIdentity.id,
       epoch: documentIdentity.epoch,
@@ -805,4 +1071,6 @@ export const stabilizeMarkdownEditorProjection = (
     nodes: Object.freeze(nodes),
     resolve: createMarkdownSyntaxIdentityResolver(documentIdentity, nodes),
   })
+  TRUSTED_STABLE_PROJECTIONS.add(result)
+  return result
 }

@@ -90,6 +90,12 @@ const findLineIndex = (starts: readonly number[], rawOffset: number): number => 
   return low
 }
 
+// Strictly UAX #29 GCB=Other, ExtPict=No, InCB=None BMP characters
+// (printable ASCII + CJK Unified Ideographs). Guaranteed standalone grapheme
+// whenever adjacent code units are also simple standalone units.
+const isSimpleStandaloneGraphemeUnit = (code: number): boolean =>
+  (code >= 0x20 && code <= 0x7e) || (code >= 0x4e00 && code <= 0x9fff)
+
 const graphemeBoundaryInLine = (
   rawSource: string,
   lineStart: number,
@@ -103,23 +109,40 @@ const graphemeBoundaryInLine = (
   if (!segmenter) {
     return { start: 0, end: rawSource.length }
   }
-  // Every LF (\n) is a mandatory UAX #29 grapheme break (only CR+LF stays joined,
-  // and lineStart..lineEnd keeps each line's trailing CR+LF together).
-  const slice = rawSource.slice(lineStart, lineEnd)
-  const localTarget = rawOffset - lineStart
-  let lastStart = 0
-  let lastEnd = 0
-  for (const segment of segmenter.segment(slice)) {
-    const segStart = segment.index
-    const segEnd = segStart + segment.segment.length
-    lastStart = segStart
-    lastEnd = segEnd
-    if (localTarget >= segStart && localTarget < segEnd) {
-      return { start: lineStart + segStart, end: lineStart + segEnd }
+  // O(1) UAX #29 fast-path for standalone ASCII / CJK ideographs with simple neighbors.
+  const targetPos = rawOffset === rawSource.length ? rawSource.length - 1 : rawOffset
+  if (targetPos >= lineStart && targetPos < lineEnd) {
+    const c = rawSource.charCodeAt(targetPos)
+    if (
+      isSimpleStandaloneGraphemeUnit(c) &&
+      (targetPos === lineStart ||
+        isSimpleStandaloneGraphemeUnit(rawSource.charCodeAt(targetPos - 1))) &&
+      (targetPos + 1 >= lineEnd ||
+        isSimpleStandaloneGraphemeUnit(rawSource.charCodeAt(targetPos + 1)))
+    ) {
+      return { start: targetPos, end: targetPos + 1 }
     }
   }
-  if (rawOffset === rawSource.length && lastEnd > lastStart) {
-    return { start: lineStart + lastStart, end: lineStart + lastEnd }
+  // O(1) random-access ICU break query via Intl.Segmenter.Segments.containing()
+  const slice = rawSource.slice(lineStart, lineEnd)
+  const localTarget = rawOffset - lineStart
+  const segments = segmenter.segment(slice)
+  if (localTarget >= 0 && localTarget < slice.length) {
+    const seg = segments.containing(localTarget)
+    if (seg) {
+      return {
+        start: lineStart + seg.index,
+        end: lineStart + seg.index + seg.segment.length,
+      }
+    }
+  } else if (rawOffset === rawSource.length && slice.length > 0) {
+    const seg = segments.containing(slice.length - 1)
+    if (seg) {
+      return {
+        start: lineStart + seg.index,
+        end: lineStart + seg.index + seg.segment.length,
+      }
+    }
   }
   return { start: rawOffset, end: rawOffset }
 }
@@ -315,79 +338,61 @@ export const createMarkdownSourceCoordinateMap = (
     !hasBom && !hasCr ? rawSource : normalizeMarkdownSource(rawSource)
   const normLen = normalizedSource.length
 
-  // Build compact typed-array raw<->normalized mappings only if normalization changed offsets
-  let rawToNormalized: Uint32Array | null = null
-  let firstRawByNorm: Uint32Array | null = null
-  let lastRawByNorm: Uint32Array | null = null
-
+  // Compact sparse collapsed-offset index (only BOM at 0 + '\r' of every CRLF pair).
+  // Eliminates 3 * 4 * rawLen dense Uint32Array allocations on CRLF documents while
+  // supporting O(log R) exact raw <-> normalized mapping!
+  let collapsedOffsets: number[] | null = null
   if (hasBom || hasCr) {
-    rawToNormalized = new Uint32Array(rawLen + 1)
-    firstRawByNorm = new Uint32Array(normLen + 1)
-    lastRawByNorm = new Uint32Array(normLen + 1)
-    firstRawByNorm.fill(0xffffffff)
-
-    let normalizedOffset = 0
-    let index = 0
+    const list: number[] = []
+    let idx = 0
     if (hasBom) {
-      rawToNormalized[0] = 0
-      firstRawByNorm[0] = 0
-      lastRawByNorm[0] = 0
-      index = 1
+      list.push(0)
+      idx = 1
     }
-    while (index < rawLen) {
-      rawToNormalized[index] = normalizedOffset
-      if (firstRawByNorm[normalizedOffset] === 0xffffffff) {
-        firstRawByNorm[normalizedOffset] = index
-      }
-      lastRawByNorm[normalizedOffset] = index
-
-      if (rawSource.charCodeAt(index) === 0x0d) {
-        if (index + 1 < rawLen && rawSource.charCodeAt(index + 1) === 0x0a) {
-          rawToNormalized[index + 1] = normalizedOffset
-          lastRawByNorm[normalizedOffset] = index + 1
-          index += 2
-        } else {
-          index += 1
-        }
-        normalizedOffset += 1
+    while (idx < rawLen) {
+      if (
+        rawSource.charCodeAt(idx) === 0x0d &&
+        idx + 1 < rawLen &&
+        rawSource.charCodeAt(idx + 1) === 0x0a
+      ) {
+        list.push(idx)
+        idx += 2
         continue
       }
-      index += 1
-      normalizedOffset += 1
+      idx += 1
     }
-    if (normalizedOffset !== normLen) {
+    if (rawLen - list.length !== normLen) {
       throw new MarkdownRuntimeError(
         'invariant',
         'coordinate map drifted from normalizeMarkdownSource',
       )
     }
-    rawToNormalized[rawLen] = normalizedOffset
-    if (firstRawByNorm[normalizedOffset] === 0xffffffff) {
-      firstRawByNorm[normalizedOffset] = rawLen
-    }
-    lastRawByNorm[normalizedOffset] = rawLen
+    if (list.length > 0) collapsedOffsets = list
   }
 
-  // Lazy compact UTF-16 <-> UTF-8 tables (only materialized on first UTF-8 query)
-  let utf8AtRaw: Int32Array | null = null
-  let validRawOffsets: Uint32Array | null = null
-  let validUtf8Offsets: Uint32Array | null = null
-  let validBoundaryCount = 0
+  // Lazy 64-char checkpoint UTF-16 <-> UTF-8 tables (64x less memory than dense tables)
+  const UTF8_STRIDE = 64
+  let utf8CheckRaw: Uint32Array | null = null
+  let utf8CheckBytes: Uint32Array | null = null
+  let utf8CheckCount = 0
+  let totalUtf8Bytes = 0
 
-  const ensureUtf8Tables = () => {
-    if (utf8AtRaw !== null) return
-    utf8AtRaw = new Int32Array(rawLen + 1)
-    utf8AtRaw.fill(-1)
-    validRawOffsets = new Uint32Array(rawLen + 1)
-    validUtf8Offsets = new Uint32Array(rawLen + 1)
+  const ensureUtf8Checkpoints = () => {
+    if (utf8CheckRaw !== null) return
+    const cap = Math.floor(rawLen / UTF8_STRIDE) + 3
+    utf8CheckRaw = new Uint32Array(cap)
+    utf8CheckBytes = new Uint32Array(cap)
     let utf8Offset = 0
     let index = 0
     let count = 0
+    let nextMark = 0
     while (index < rawLen) {
-      utf8AtRaw[index] = utf8Offset
-      validRawOffsets[count] = index
-      validUtf8Offsets[count] = utf8Offset
-      count += 1
+      if (index >= nextMark) {
+        utf8CheckRaw[count] = index
+        utf8CheckBytes[count] = utf8Offset
+        count += 1
+        nextMark = index + UTF8_STRIDE
+      }
       const code = rawSource.charCodeAt(index)
       if (isHighSurrogate(code)) {
         utf8Offset += 4
@@ -403,30 +408,58 @@ export const createMarkdownSourceCoordinateMap = (
         index += 1
       }
     }
-    utf8AtRaw[rawLen] = utf8Offset
-    validRawOffsets[count] = rawLen
-    validUtf8Offsets[count] = utf8Offset
-    validBoundaryCount = count + 1
+    utf8CheckRaw[count] = rawLen
+    utf8CheckBytes[count] = utf8Offset
+    utf8CheckCount = count + 1
+    totalUtf8Bytes = utf8Offset
+  }
+
+  const countCollapsedBefore = (rawOffset: number): number => {
+    const arr = collapsedOffsets!
+    let lo = 0
+    let hi = arr.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (arr[mid]! < rawOffset) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+
+  const collapsedBoundsForNorm = (
+    normalizedOffset: number,
+  ): [number, number] => {
+    const arr = collapsedOffsets!
+    const len = arr.length
+    // arr[k] - k is non-decreasing; find [lb, ub) where arr[k] - k === normalizedOffset
+    let lo = 0
+    let hi = len
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (arr[mid]! - mid < normalizedOffset) lo = mid + 1
+      else hi = mid
+    }
+    const lb = lo
+    hi = len
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (arr[mid]! - mid <= normalizedOffset) lo = mid + 1
+      else hi = mid
+    }
+    return [normalizedOffset + lb, normalizedOffset + lo]
   }
 
   const toNormalizedOffset = (rawOffset: MarkdownSourceOffset) => {
     assertIntegerOffset(rawOffset, 'raw offset', rawLen)
-    return rawToNormalized ? rawToNormalized[rawOffset]! : rawOffset
+    return collapsedOffsets ? rawOffset - countCollapsedBefore(rawOffset) : rawOffset
   }
 
   const rawCaretsAtNormalized = (normalizedOffset: MarkdownSourceOffset) => {
     assertIntegerOffset(normalizedOffset, 'normalized offset', normLen)
-    if (!firstRawByNorm || !lastRawByNorm) {
+    if (!collapsedOffsets) {
       return Object.freeze([normalizedOffset])
     }
-    const first = firstRawByNorm[normalizedOffset]!
-    const last = lastRawByNorm[normalizedOffset]!
-    if (first === 0xffffffff) {
-      throw new MarkdownRuntimeError(
-        'invariant',
-        `normalized offset ${normalizedOffset} has no raw caret`,
-      )
-    }
+    const [first, last] = collapsedBoundsForNorm(normalizedOffset)
     if (first === last) return Object.freeze([first])
     const carets: number[] = []
     for (let r = first; r <= last; r += 1) carets.push(r)
@@ -437,31 +470,17 @@ export const createMarkdownSourceCoordinateMap = (
     normalizedOffset: MarkdownSourceOffset,
   ): MarkdownSourceRange => {
     assertIntegerOffset(normalizedOffset, 'normalized offset', normLen)
-    if (!firstRawByNorm || !lastRawByNorm) {
+    if (!collapsedOffsets) {
       return Object.freeze({ start: normalizedOffset, end: normalizedOffset })
     }
-    const first = firstRawByNorm[normalizedOffset]!
-    const last = lastRawByNorm[normalizedOffset]!
-    if (first === 0xffffffff) {
-      throw new MarkdownRuntimeError(
-        'invariant',
-        `normalized offset ${normalizedOffset} has no raw caret`,
-      )
-    }
+    const [first, last] = collapsedBoundsForNorm(normalizedOffset)
     return Object.freeze({ start: first, end: last })
   }
 
   const toUniqueRawOffset = (normalizedOffset: MarkdownSourceOffset) => {
     assertIntegerOffset(normalizedOffset, 'normalized offset', normLen)
-    if (!firstRawByNorm || !lastRawByNorm) return normalizedOffset
-    const first = firstRawByNorm[normalizedOffset]!
-    const last = lastRawByNorm[normalizedOffset]!
-    if (first === 0xffffffff) {
-      throw new MarkdownRuntimeError(
-        'invariant',
-        `normalized offset ${normalizedOffset} has no raw caret`,
-      )
-    }
+    if (!collapsedOffsets) return normalizedOffset
+    const [first, last] = collapsedBoundsForNorm(normalizedOffset)
     if (first !== last) {
       throw new MarkdownRuntimeError(
         'protocol',
@@ -476,15 +495,8 @@ export const createMarkdownSourceCoordinateMap = (
     options?: { readonly affinity?: MarkdownSourceAffinity },
   ) => {
     assertIntegerOffset(normalizedOffset, 'normalized offset', normLen)
-    if (!firstRawByNorm || !lastRawByNorm) return normalizedOffset
-    const first = firstRawByNorm[normalizedOffset]!
-    const last = lastRawByNorm[normalizedOffset]!
-    if (first === 0xffffffff) {
-      throw new MarkdownRuntimeError(
-        'invariant',
-        `normalized offset ${normalizedOffset} has no raw caret`,
-      )
-    }
+    if (!collapsedOffsets) return normalizedOffset
+    const [first, last] = collapsedBoundsForNorm(normalizedOffset)
     return options?.affinity === 'forward' ? last : first
   }
 
@@ -515,15 +527,51 @@ export const createMarkdownSourceCoordinateMap = (
   const toRawUtf8Offset = (rawOffset: MarkdownSourceOffset) => {
     assertIntegerOffset(rawOffset, 'raw offset', rawLen)
     if (!hasNonAscii) return rawOffset
-    ensureUtf8Tables()
-    const mapped = utf8AtRaw![rawOffset]!
-    if (mapped < 0) {
+    if (
+      rawOffset > 0 &&
+      rawOffset < rawLen &&
+      isHighSurrogate(rawSource.charCodeAt(rawOffset - 1))
+    ) {
       throw new MarkdownRuntimeError(
         'protocol',
         `raw offset ${rawOffset} is not a UTF-16 code-unit boundary`,
       )
     }
-    return mapped
+    ensureUtf8Checkpoints()
+    if (rawOffset === rawLen) return totalUtf8Bytes
+    // Binary search last checkpoint <= rawOffset
+    let lo = 0
+    let hi = utf8CheckCount - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1
+      if (utf8CheckRaw![mid]! <= rawOffset) lo = mid
+      else hi = mid - 1
+    }
+    let idx = utf8CheckRaw![lo]!
+    let bytes = utf8CheckBytes![lo]!
+    while (idx < rawOffset) {
+      const code = rawSource.charCodeAt(idx)
+      if (isHighSurrogate(code)) {
+        bytes += 4
+        idx += 2
+      } else if (code <= 0x7f) {
+        bytes += 1
+        idx += 1
+      } else if (code <= 0x7ff) {
+        bytes += 2
+        idx += 1
+      } else {
+        bytes += 3
+        idx += 1
+      }
+    }
+    if (idx !== rawOffset) {
+      throw new MarkdownRuntimeError(
+        'protocol',
+        `raw offset ${rawOffset} is not a UTF-16 code-unit boundary`,
+      )
+    }
+    return bytes
   }
 
   const toRawOffsetFromUtf8 = (utf8Offset: MarkdownSourceUtf8Offset) => {
@@ -542,16 +590,40 @@ export const createMarkdownSourceCoordinateMap = (
       }
       return utf8Offset
     }
-    ensureUtf8Tables()
-    let low = 0
-    let high = validBoundaryCount - 1
-    while (low <= high) {
-      const mid = (low + high) >>> 1
-      const midVal = validUtf8Offsets![mid]!
-      if (midVal === utf8Offset) return validRawOffsets![mid]!
-      if (midVal < utf8Offset) low = mid + 1
-      else high = mid - 1
+    ensureUtf8Checkpoints()
+    if (utf8Offset > totalUtf8Bytes) {
+      throw new MarkdownRuntimeError(
+        'protocol',
+        `UTF-8 offset ${utf8Offset} is outside the map`,
+      )
     }
+    if (utf8Offset === totalUtf8Bytes) return rawLen
+    let lo = 0
+    let hi = utf8CheckCount - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1
+      if (utf8CheckBytes![mid]! <= utf8Offset) lo = mid
+      else hi = mid - 1
+    }
+    let idx = utf8CheckRaw![lo]!
+    let bytes = utf8CheckBytes![lo]!
+    while (bytes < utf8Offset && idx < rawLen) {
+      const code = rawSource.charCodeAt(idx)
+      if (isHighSurrogate(code)) {
+        bytes += 4
+        idx += 2
+      } else if (code <= 0x7f) {
+        bytes += 1
+        idx += 1
+      } else if (code <= 0x7ff) {
+        bytes += 2
+        idx += 1
+      } else {
+        bytes += 3
+        idx += 1
+      }
+    }
+    if (bytes === utf8Offset) return idx
     throw new MarkdownRuntimeError(
       'protocol',
       `UTF-8 offset ${utf8Offset} is outside the map`,

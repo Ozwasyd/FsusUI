@@ -56,30 +56,57 @@ export interface MarkdownOutlineActiveInput {
   readonly previous?: MarkdownOutlineActiveResult | null
 }
 
-const sortedItems = (items: readonly MarkdownEditorOutlineItem[]) =>
-  [...items].sort(
-    (left, right) => left.sourceRange.start - right.sourceRange.start,
-  )
+const sortedOutlineCache = new WeakMap<
+  readonly MarkdownEditorOutlineItem[],
+  readonly MarkdownEditorOutlineItem[]
+>()
+
+const sortedItems = (
+  items: readonly MarkdownEditorOutlineItem[],
+): readonly MarkdownEditorOutlineItem[] => {
+  const cached = sortedOutlineCache.get(items)
+  if (cached) return cached
+  let isSorted = true
+  for (let i = 1; i < items.length; i += 1) {
+    if (items[i - 1]!.sourceRange.start > items[i]!.sourceRange.start) {
+      isSorted = false
+      break
+    }
+  }
+  const ordered = isSorted
+    ? items
+    : [...items].sort(
+        (left, right) => left.sourceRange.start - right.sourceRange.start,
+      )
+  sortedOutlineCache.set(items, ordered)
+  return ordered
+}
+
+const binarySearchHeadingIndex = (
+  ordered: readonly MarkdownEditorOutlineItem[],
+  offset: number,
+): number => {
+  let lo = 0
+  let hi = ordered.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (ordered[mid]!.sourceRange.start <= offset) lo = mid + 1
+    else hi = mid
+  }
+  return lo - 1
+}
 
 export const headingIndexAtSourceOffset = (
   items: readonly MarkdownEditorOutlineItem[],
   offset: number,
-) => {
-  const ordered = sortedItems(items)
-  let found = -1
-  for (let index = 0; index < ordered.length; index += 1) {
-    if (ordered[index]!.sourceRange.start <= offset) found = index
-    else break
-  }
-  return found
-}
+) => binarySearchHeadingIndex(sortedItems(items), offset)
 
 export const headingAtSourceOffset = (
   items: readonly MarkdownEditorOutlineItem[],
   offset: number,
 ): MarkdownEditorOutlineItem | null => {
   const ordered = sortedItems(items)
-  const index = headingIndexAtSourceOffset(ordered, offset)
+  const index = binarySearchHeadingIndex(ordered, offset)
   return index >= 0 ? ordered[index]! : null
 }
 

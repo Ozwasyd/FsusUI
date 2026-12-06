@@ -164,6 +164,7 @@ export const createMarkdownEmbedBudgetSession = (
 ): MarkdownEmbedBudgetSession => {
   const cache = new Map<string, { readonly key: MarkdownEmbedCacheKey; readonly identity: string }>()
   const tasks = new Map<string, MarkdownEmbedBudgetTask>()
+  const activeTasksByDoc = new Map<string, Set<MarkdownEmbedBudgetTask>>()
   let taskSeq = 0
   let activeTaskCount = 0
 
@@ -177,6 +178,12 @@ export const createMarkdownEmbedBudgetSession = (
     if (!task.cancelled) {
       tasks.set(task.id, task)
       activeTaskCount += 1
+      let docSet = activeTasksByDoc.get(documentId)
+      if (!docSet) {
+        docSet = new Set()
+        activeTasksByDoc.set(documentId, docSet)
+      }
+      docSet.add(task)
     }
     return task
   }
@@ -186,16 +193,26 @@ export const createMarkdownEmbedBudgetSession = (
     if (task && !task.cancelled) {
       task.cancelled = true
       activeTaskCount = Math.max(0, activeTaskCount - 1)
+      const docSet = activeTasksByDoc.get(task.documentId)
+      if (docSet) {
+        docSet.delete(task)
+        if (docSet.size === 0) activeTasksByDoc.delete(task.documentId)
+      }
     }
   }
 
   const abortDocument = (documentId: string, documentEpoch?: number) => {
-    for (const task of tasks.values()) {
-      if (task.cancelled || task.documentId !== documentId) continue
+    const docSet = activeTasksByDoc.get(documentId)
+    if (!docSet) return
+    for (const task of docSet) {
       if (documentEpoch !== undefined && task.documentEpoch !== documentEpoch) continue
-      task.cancelled = true
-      activeTaskCount = Math.max(0, activeTaskCount - 1)
+      if (!task.cancelled) {
+        task.cancelled = true
+        activeTaskCount = Math.max(0, activeTaskCount - 1)
+      }
+      docSet.delete(task)
     }
+    if (docSet.size === 0) activeTasksByDoc.delete(documentId)
   }
 
   const getCached = (key: MarkdownEmbedCacheKey) => cache.get(markdownEmbedCacheKey(key))?.identity
@@ -221,14 +238,22 @@ export const createMarkdownEmbedBudgetSession = (
     readonly now?: () => number
   }): MarkdownEmbedWalkResult => {
     const started = (input.now ?? Date.now)()
+    const now = input.now ?? Date.now
     const identities: string[] = []
     let nodes = 0
     let bytes = 0
     let maxDepth = 0
-    const stack: { node: MarkdownEmbedWalkNode; path: readonly string[]; depth: number }[] = [
-      { node: input.root, path: [], depth: 1 },
+    const pathSet = new Set<string>()
+    // Enter/exit DFS stack avoids O(depth) path copying and O(depth) cycle scan per node.
+    const stack: { node: MarkdownEmbedWalkNode; depth: number; exitIdentity?: string }[] = [
+      { node: input.root, depth: 1 },
     ]
     while (stack.length > 0) {
+      const current = stack.pop()!
+      if (current.exitIdentity !== undefined) {
+        pathSet.delete(current.exitIdentity)
+        continue
+      }
       if (input.task?.cancelled) {
         return Object.freeze({
           ok: false,
@@ -237,12 +262,11 @@ export const createMarkdownEmbedBudgetSession = (
           depth: maxDepth,
           nodes,
           bytes,
-          ms: (input.now ?? Date.now)() - started,
+          ms: now() - started,
         })
       }
-      const current = stack.pop()!
       const identity = markdownEmbedTargetIdentityKey(current.node)
-      if (pathContainsMarkdownEmbedCycle(current.path, identity)) {
+      if (pathSet.has(identity)) {
         return Object.freeze({
           ok: false,
           failure: 'cycle',
@@ -250,7 +274,7 @@ export const createMarkdownEmbedBudgetSession = (
           depth: current.depth,
           nodes,
           bytes,
-          ms: (input.now ?? Date.now)() - started,
+          ms: now() - started,
         })
       }
       if (current.depth > budget.maxDepth) {
@@ -261,14 +285,14 @@ export const createMarkdownEmbedBudgetSession = (
           depth: current.depth,
           nodes,
           bytes,
-          ms: (input.now ?? Date.now)() - started,
+          ms: now() - started,
         })
       }
       nodes += 1
       bytes += current.node.bytes
       maxDepth = Math.max(maxDepth, current.depth)
       identities.push(identity)
-      const elapsed = (input.now ?? Date.now)() - started
+      const elapsed = now() - started
       const stats = evaluateMarkdownEmbedBudget({
         depth: maxDepth,
         nodes,
@@ -286,7 +310,7 @@ export const createMarkdownEmbedBudgetSession = (
           ms: elapsed,
         })
       }
-      if (input.task && [...tasks.values()].filter((task) => !task.cancelled).length > budget.maxConcurrent) {
+      if (input.task && activeTaskCount > budget.maxConcurrent) {
         return Object.freeze({
           ok: false,
           failure: 'concurrency-exceeded',
@@ -306,17 +330,20 @@ export const createMarkdownEmbedBudgetSession = (
         theme: input.theme,
         locale: input.locale,
       })
-      const nextPath = [...current.path, identity]
-      const children = current.node.children ?? []
-      for (let index = children.length - 1; index >= 0; index -= 1) {
-        stack.push({ node: children[index]!, path: nextPath, depth: current.depth + 1 })
+      const children = current.node.children
+      if (children && children.length > 0) {
+        pathSet.add(identity)
+        stack.push({ node: current.node, depth: current.depth, exitIdentity: identity })
+        for (let index = children.length - 1; index >= 0; index -= 1) {
+          stack.push({ node: children[index]!, depth: current.depth + 1 })
+        }
       }
     }
     return Object.freeze({
       ok: true,
       nodes,
       bytes,
-      ms: (input.now ?? Date.now)() - started,
+      ms: now() - started,
       depth: maxDepth,
       identities: Object.freeze(identities),
     })

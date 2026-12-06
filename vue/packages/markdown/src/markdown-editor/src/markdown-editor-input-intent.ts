@@ -310,19 +310,55 @@ export const resolveMarkdownBlockInputContext = (input: {
   return { kind: mapContextKind(node.kind), node }
 }
 
+const intentGraphemeSegmenter =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null
+
+const isSimpleGraphemeUnit = (code: number) =>
+  (code >= 0x20 && code <= 0x7e) || (code >= 0x4e00 && code <= 0x9fff)
+
+const graphemeRangeAtLocal = (source: string, pos: number) => {
+  const len = source.length
+  const c = source.charCodeAt(pos)
+  if (
+    isSimpleGraphemeUnit(c) &&
+    (pos === 0 || isSimpleGraphemeUnit(source.charCodeAt(pos - 1))) &&
+    (pos + 1 >= len || isSimpleGraphemeUnit(source.charCodeAt(pos + 1)))
+  ) {
+    return { start: pos, end: pos + 1 }
+  }
+  if (!intentGraphemeSegmenter) {
+    const map = createMarkdownSourceCoordinateMap(source)
+    return map.graphemeBoundaryAt(pos)
+  }
+  const prevNl = pos > 0 ? source.lastIndexOf('\n', pos - 1) : -1
+  const lineStart = prevNl === -1 ? 0 : prevNl + 1
+  const nextNl = source.indexOf('\n', pos)
+  const lineEnd = nextNl === -1 ? len : nextNl + 1
+  const slice = source.slice(lineStart, lineEnd)
+  const seg = intentGraphemeSegmenter.segment(slice).containing(pos - lineStart)
+  if (seg) {
+    return {
+      start: lineStart + seg.index,
+      end: lineStart + seg.index + seg.segment.length,
+    }
+  }
+  return { start: pos, end: Math.min(len, pos + 1) }
+}
+
 const deleteGrapheme = (
   source: string,
   offset: number,
   direction: 'backward' | 'forward',
 ) => {
-  const map = createMarkdownSourceCoordinateMap(source)
   if (direction === 'backward') {
     if (offset <= 0) return null
-    const boundary = map.graphemeBoundaryAt(offset - 1)
+    const boundary = graphemeRangeAtLocal(source, offset - 1)
     return createMarkdownEditorInputTransaction(boundary.start, offset, '', boundary.start)
   }
   if (offset >= source.length) return null
-  const boundary = map.graphemeBoundaryAt(offset)
+  const boundary = graphemeRangeAtLocal(source, offset)
   return createMarkdownEditorInputTransaction(offset, boundary.end, '', offset)
 }
 

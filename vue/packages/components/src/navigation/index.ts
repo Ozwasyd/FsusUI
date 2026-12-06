@@ -33,12 +33,12 @@ const flattenTopVNodes = (nodes: VNode[]): VNode[] => {
 
 // ─── Menu ──────────────────────────────────────────────────────────────────────
 interface MenuCtx {
-  activeIndex: string
-  mode: 'horizontal' | 'vertical'
-  collapsed: boolean
+  activeIndex: ComputedRef<string>
+  mode: ComputedRef<'horizontal' | 'vertical'>
+  collapsed: ComputedRef<boolean>
   select: (index: string) => void
 }
-const MENU_KEY: InjectionKey<ComputedRef<MenuCtx>> = Symbol('fsus-menu')
+const MENU_KEY: InjectionKey<MenuCtx> = Symbol('fsus-menu')
 
 export const FsusMenu = defineComponent({
   name: 'FsusMenu',
@@ -112,14 +112,22 @@ export const FsusMenu = defineComponent({
       sliceIndex.value = fitCount
     }
 
-    onMounted(() => {
-      void nextTick(recalculateOverflow)
-      if (typeof ResizeObserver !== 'undefined' && menuRef.value) {
+    const syncOverflowObserver = () => {
+      resizeObserver?.disconnect()
+      resizeObserver = null
+      if (props.mode === 'horizontal' && props.ellipsis && typeof ResizeObserver !== 'undefined' && menuRef.value) {
         resizeObserver = new ResizeObserver(() => {
           recalculateOverflow()
         })
         resizeObserver.observe(menuRef.value)
       }
+    }
+
+    onMounted(() => {
+      if (props.mode === 'horizontal' && props.ellipsis) {
+        void nextTick(recalculateOverflow)
+      }
+      syncOverflowObserver()
     })
 
     onBeforeUnmount(() => {
@@ -127,33 +135,46 @@ export const FsusMenu = defineComponent({
     })
 
     watch(
-      () => [props.mode, props.ellipsis],
+      () => [props.mode, props.ellipsis] as const,
       () => {
         cachedItemWidths = []
         sliceIndex.value = -1
-        void nextTick(recalculateOverflow)
+        syncOverflowObserver()
+        if (props.mode === 'horizontal' && props.ellipsis) {
+          void nextTick(recalculateOverflow)
+        }
       },
     )
 
-    provide(
-      MENU_KEY,
-      computed(() => ({
-        activeIndex: active.value,
-        mode: props.mode,
-        collapsed: props.collapse,
-        select,
-      })),
-    )
+    provide(MENU_KEY, {
+      activeIndex: active,
+      mode: computed(() => props.mode),
+      collapsed: computed(() => props.collapse),
+      select,
+    })
 
     expose({ recalculateOverflow })
 
     return () => {
+      const canOverflow = props.mode === 'horizontal' && props.ellipsis
+      if (!canOverflow) {
+        return h(
+          'ul',
+          {
+            ref: menuRef,
+            class: 'fsus-menu',
+            role: 'menubar',
+            'aria-orientation': props.mode,
+            'data-mode': props.mode,
+            'data-collapse': props.collapse ? '' : undefined,
+            onKeydown,
+          },
+          slots.default?.(),
+        )
+      }
+
       const rawChildren = flattenTopVNodes(slots.default?.() ?? [])
-      const hasOverflow =
-        props.mode === 'horizontal' &&
-        props.ellipsis &&
-        sliceIndex.value >= 0 &&
-        sliceIndex.value < rawChildren.length
+      const hasOverflow = sliceIndex.value >= 0 && sliceIndex.value < rawChildren.length
 
       const visibleNodes = hasOverflow ? rawChildren.slice(0, sliceIndex.value) : rawChildren
       const overflowNodes = hasOverflow ? rawChildren.slice(sliceIndex.value) : []
@@ -211,7 +232,7 @@ export const FsusMenuItem = defineComponent({
   emits: ['click'],
   setup(props, { emit, slots }) {
     const ctx = inject(MENU_KEY, undefined)
-    const isActive = computed(() => ctx?.value.activeIndex === props.index)
+    const isActive = computed(() => ctx?.activeIndex.value === props.index)
     return () =>
       h(
         'li',
@@ -226,7 +247,7 @@ export const FsusMenuItem = defineComponent({
           onClick: () => {
             if (props.disabled) return
             emit('click', props.index)
-            ctx?.value.select(props.index)
+            ctx?.select(props.index)
           },
         },
         slots.default?.(),
@@ -286,13 +307,13 @@ interface TabPaneMeta {
   closable?: boolean
 }
 interface TabsCtx {
-  active: string | number
+  active: ComputedRef<string | number>
   getTabId: (name: string | number) => string
   getPanelId: (name: string | number) => string
   register: (pane: TabPaneMeta) => void
   unregister: (name: string | number) => void
 }
-const TABS_KEY: InjectionKey<ComputedRef<TabsCtx>> = Symbol('fsus-tabs')
+const TABS_KEY: InjectionKey<TabsCtx> = Symbol('fsus-tabs')
 
 export const FsusTabPane = defineComponent({
   name: 'FsusTabPane',
@@ -305,7 +326,7 @@ export const FsusTabPane = defineComponent({
   setup(props, { slots }) {
     const ctx = inject(TABS_KEY, undefined)
     const sync = () => {
-      ctx?.value.register({
+      ctx?.register({
         name: props.name,
         label: props.label || String(props.name),
         disabled: props.disabled,
@@ -315,18 +336,19 @@ export const FsusTabPane = defineComponent({
     sync()
     watch(() => [props.name, props.label, props.disabled, props.closable], sync)
     onBeforeUnmount(() => {
-      ctx?.value.unregister(props.name)
+      ctx?.unregister(props.name)
     })
+    const isActive = computed(() => ctx !== undefined && ctx.active.value === props.name)
     return () =>
-      ctx?.value.active === props.name
+      isActive.value && ctx
         ? h(
             'div',
             {
               key: String(props.name),
-              id: ctx.value.getPanelId(props.name),
+              id: ctx.getPanelId(props.name),
               class: 'fsus-tabs__pane',
               role: 'tabpanel',
-              'aria-labelledby': ctx.value.getTabId(props.name),
+              'aria-labelledby': ctx.getTabId(props.name),
             },
             slots.default?.(),
           )
@@ -346,7 +368,12 @@ export const FsusTabs = defineComponent({
   emits: ['update:modelValue', 'tabChange', 'tabRemove', 'tabAdd', 'edit'],
   setup(props, { emit, slots }) {
     const config = useFsusConfig()
-    const panes = ref<TabPaneMeta[]>([])
+    const paneMap = new Map<string | number, TabPaneMeta>()
+    const paneVersion = ref(0)
+    const panes = computed<TabPaneMeta[]>(() => {
+      void paneVersion.value
+      return Array.from(paneMap.values())
+    })
     const tabListRef = ref<HTMLElement | null>(null)
     const navScrollRef = ref<HTMLElement | null>(null)
     const isScrollable = ref(false)
@@ -464,22 +491,29 @@ export const FsusTabs = defineComponent({
       () => void nextTick(syncNavLayout),
     )
 
-    provide(
-      TABS_KEY,
-      computed(() => ({
-        active: active.value,
-        getTabId,
-        getPanelId,
-        register(meta: TabPaneMeta) {
-          const idx = panes.value.findIndex((p) => p.name === meta.name)
-          if (idx === -1) panes.value.push(meta)
-          else panes.value[idx] = meta
-        },
-        unregister(name: string | number) {
-          panes.value = panes.value.filter((p) => p.name !== name)
-        },
-      })),
-    )
+    provide(TABS_KEY, {
+      active,
+      getTabId,
+      getPanelId,
+      register(meta: TabPaneMeta) {
+        const existing = paneMap.get(meta.name)
+        if (
+          existing &&
+          existing.label === meta.label &&
+          existing.disabled === meta.disabled &&
+          existing.closable === meta.closable
+        ) {
+          return
+        }
+        paneMap.set(meta.name, meta)
+        paneVersion.value += 1
+      },
+      unregister(name: string | number) {
+        if (paneMap.delete(name)) {
+          paneVersion.value += 1
+        }
+      },
+    })
 
     watch(active, (next, prev) => {
       if (prev !== undefined && prev !== '' && next !== prev) {
@@ -511,8 +545,9 @@ export const FsusTabs = defineComponent({
       const showAdd = props.editable || props.addable
 
       // Extract pane metadata directly from slot VNodes on first/SSR render before child setup runs
-      const slotPanes: TabPaneMeta[] = []
-      if (children) {
+      let renderedPanes = panes.value
+      if (renderedPanes.length === 0 && children) {
+        const slotPanes: TabPaneMeta[] = []
         for (const vnode of flattenTopVNodes(children)) {
           const vType = vnode.type as { name?: string } | undefined
           if (vType?.name === 'FsusTabPane' && vnode.props && vnode.props.name !== undefined) {
@@ -525,8 +560,8 @@ export const FsusTabs = defineComponent({
             })
           }
         }
+        renderedPanes = slotPanes
       }
-      const renderedPanes = panes.value.length > 0 ? panes.value : slotPanes
       const resolvedActive = props.modelValue || renderedPanes[0]?.name || ''
       const motionMode = config.value.motion?.mode
       const motionAttr =
@@ -740,11 +775,11 @@ export const FsusPageHeader = defineComponent({
 
 // ─── Steps ─────────────────────────────────────────────────────────────────────
 interface StepsCtx {
-  active: number
-  direction: 'horizontal' | 'vertical'
+  active: ComputedRef<number>
+  direction: ComputedRef<'horizontal' | 'vertical'>
   register: () => number
 }
-const STEPS_KEY: InjectionKey<ComputedRef<StepsCtx>> = Symbol('fsus-steps')
+const STEPS_KEY: InjectionKey<StepsCtx> = Symbol('fsus-steps')
 
 export const FsusSteps = defineComponent({
   name: 'FsusSteps',
@@ -754,14 +789,11 @@ export const FsusSteps = defineComponent({
   },
   setup(props, { slots }) {
     let seed = 0
-    provide(
-      STEPS_KEY,
-      computed(() => ({
-        active: props.active,
-        direction: props.direction,
-        register: () => seed++,
-      })),
-    )
+    provide(STEPS_KEY, {
+      active: computed(() => props.active),
+      direction: computed(() => props.direction),
+      register: () => seed++,
+    })
     return () =>
       h('ol', { class: 'fsus-steps', 'data-direction': props.direction }, slots.default?.())
   },
@@ -776,10 +808,10 @@ export const FsusStep = defineComponent({
   },
   setup(props, { slots }) {
     const ctx = inject(STEPS_KEY, undefined)
-    const index = ctx ? ctx.value.register() : 0
+    const index = ctx ? ctx.register() : 0
     const resolvedStatus = computed(() => {
       if (props.status) return props.status
-      const active = ctx?.value.active ?? 0
+      const active = ctx?.active.value ?? 0
       if (index < active) return 'finish'
       if (index === active) return 'process'
       return 'wait'

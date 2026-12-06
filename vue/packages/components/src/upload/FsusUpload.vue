@@ -118,6 +118,7 @@ const uploadViaXhr = (entry: FsusUploadFile): Promise<unknown> =>
       xhr.upload.onprogress = (ev: ProgressEvent) => {
         if (!ev.lengthComputable || ev.total <= 0) return
         const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100))
+        if (pct === entry.progress) return
         entry.progress = pct
         notifyListMutation()
         emit('progress', pct, entry, fileList.value)

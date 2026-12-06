@@ -159,17 +159,24 @@ export const renderTableHeader = (ctx: RenderTableHeaderContext): VNode =>
                       h(
                         'div',
                         { class: 'fsus-table__filter-list' },
-                        col.filters!.map((opt) => {
-                          const checked = (ctx.draftFilters[col.key] ?? []).includes(opt.value)
-                          return h('label', { key: String(opt.value), class: 'fsus-table__filter-item' }, [
-                            h('input', {
-                              type: col.filterMultiple === false ? 'radio' : 'checkbox',
-                              checked,
-                              onChange: () => ctx.onToggleDraftFilterValue(col, opt.value),
-                            }),
-                            h('span', opt.text),
-                          ])
-                        }),
+                        (() => {
+                          const draftSet = new Set(ctx.draftFilters[col.key] ?? [])
+                          return col.filters!.map((opt) => {
+                            const checked = draftSet.has(opt.value)
+                            return h(
+                              'label',
+                              { key: String(opt.value), class: 'fsus-table__filter-item' },
+                              [
+                                h('input', {
+                                  type: col.filterMultiple === false ? 'radio' : 'checkbox',
+                                  checked,
+                                  onChange: () => ctx.onToggleDraftFilterValue(col, opt.value),
+                                }),
+                                h('span', opt.text),
+                              ],
+                            )
+                          })
+                        })(),
                       ),
                       h('div', { class: 'fsus-table__filter-actions' }, [
                         h(
@@ -227,10 +234,16 @@ export interface RenderTableBodyContext {
   fixedOffsets: TableFixedOffsets
   spanMethod?: FsusTableSpanMethod
   emptyContent: VNode[] | string
-  renderCellSlot: (
+  getCellSlot: (
     colKey: string,
-    scope: { row: Record<string, any>; column: FsusTableColumnDef; value: unknown; index: number },
-  ) => VNode[] | undefined
+  ) =>
+    | ((scope: {
+        row: Record<string, any>
+        column: FsusTableColumnDef
+        value: unknown
+        index: number
+      }) => VNode[])
+    | undefined
   renderExpandSlot: (scope: { row: Record<string, any>; index: number }) => VNode[] | undefined
   onRowClick: (row: Record<string, any>, realIdx: number) => void
   onToggleExpandRow: (row: Record<string, any>, key: string | number) => void
@@ -251,7 +264,7 @@ export const renderTableBody = (ctx: RenderTableBodyContext): VNode => {
     ])
   }
 
-  // Precompute per-column styles, fixed attrs, and prop paths ONCE per render (O(C) instead of O(R * C))
+  // Precompute per-column styles, fixed attrs, prop paths, and cell slots ONCE per render (O(C) instead of O(R * C))
   const cols = ctx.columns
   const colCount = cols.length
   const colMeta = new Array<{
@@ -261,6 +274,7 @@ export const renderTableBody = (ctx: RenderTableBodyContext): VNode => {
     readonly dataFixedEdge: string | undefined
     readonly propKey: string
     readonly simpleProp: boolean
+    readonly cellSlot: ReturnType<RenderTableBodyContext['getCellSlot']>
   }>(colCount)
   for (let c = 0; c < colCount; c += 1) {
     const col = cols[c]!
@@ -273,6 +287,7 @@ export const renderTableBody = (ctx: RenderTableBodyContext): VNode => {
       dataFixedEdge: fixedAttrs['data-fixed-edge'],
       propKey,
       simpleProp: !propKey.includes('.') && !propKey.includes('['),
+      cellSlot: ctx.getCellSlot(col.key),
     }
   }
 
@@ -335,22 +350,16 @@ export const renderTableBody = (ctx: RenderTableBodyContext): VNode => {
         continue
       }
       const raw = meta.simpleProp ? row[meta.propKey] : getByPath(row, meta.propKey)
-      const customCell = ctx.renderCellSlot(col.key, {
-        row,
-        column: col,
-        value: raw,
-        index: realIdx,
-      })
-      const content =
-        customCell !== undefined
-          ? customCell
-          : col.slotRender
-            ? col.slotRender({ row, column: col, value: raw, index: realIdx })
-            : col.formatter
-              ? [col.formatter(row, realIdx)]
-              : raw !== undefined && raw !== null
-                ? String(raw)
-                : ''
+      let content: (VNode | string)[] | string | undefined
+      if (meta.cellSlot) {
+        content = meta.cellSlot({ row, column: col, value: raw, index: realIdx })
+      } else if (col.slotRender) {
+        content = col.slotRender({ row, column: col, value: raw, index: realIdx })
+      } else if (col.formatter) {
+        content = [col.formatter(row, realIdx)]
+      } else {
+        content = raw !== undefined && raw !== null ? String(raw) : ''
+      }
 
       const cellChildren =
         colIdx === 0 && (ctx.hasTreeData || depth > 0)

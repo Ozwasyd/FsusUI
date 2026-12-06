@@ -8,6 +8,7 @@ internal sealed class FsusVariableSizeIndex
   private double[] tree = [0d];
   private int count;
   private double estimatedSize = 1d;
+  private double totalDeviation;
 
   public int Count => count;
   public int LastLookupSteps { get; private set; }
@@ -23,6 +24,7 @@ internal sealed class FsusVariableSizeIndex
 
     count = itemCount;
     estimatedSize = estimate;
+    totalDeviation = 0d;
     var required = count + 1;
     if (tree.Length < required)
     {
@@ -106,11 +108,12 @@ internal sealed class FsusVariableSizeIndex
     return Math.Clamp(index, 0, localCount - 1);
   }
 
-  public double TotalSize => PrefixSize(count);
+  public double TotalSize => count * estimatedSize + totalDeviation;
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   private void Add(int index, double delta)
   {
+    totalDeviation += delta;
     var localTree = tree;
     var localCount = count;
     for (var cursor = index + 1; cursor <= localCount; cursor += cursor & -cursor)

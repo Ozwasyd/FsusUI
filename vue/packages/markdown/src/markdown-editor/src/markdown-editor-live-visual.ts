@@ -151,6 +151,20 @@ const collectBlockSpans = (
       const sortedMarkers = [...node.rawMarkerRanges].sort(
         (left, right) => left.start - right.start,
       )
+      const contentRanges = node.rawContentRanges
+      let contentSorted = true
+      for (let c = 1; c < contentRanges.length; c += 1) {
+        if (contentRanges[c]!.start < contentRanges[c - 1]!.start) {
+          contentSorted = false
+          break
+        }
+      }
+      const orderedContents = contentSorted
+        ? contentRanges
+        : [...contentRanges].sort((a, b) => a.start - b.start)
+      let contentCursor = 0
+      const contentLen = orderedContents.length
+
       for (let index = 0; index < sortedMarkers.length; index += 1) {
         const markerRange = sortedMarkers[index]!
         const markerText = source.slice(markerRange.start, markerRange.end)
@@ -165,11 +179,16 @@ const collectBlockSpans = (
         if (TASK_CHECKED_RE.test(markerText)) {
           const limit =
             sortedMarkers[index + 1]?.start ?? node.rawRange.end
-          for (const contentRange of node.rawContentRanges) {
-            if (
-              contentRange.start >= markerRange.end &&
-              contentRange.end <= limit
-            ) {
+          while (
+            contentCursor < contentLen &&
+            orderedContents[contentCursor]!.start < markerRange.end
+          ) {
+            contentCursor += 1
+          }
+          let k = contentCursor
+          while (k < contentLen && orderedContents[k]!.start < limit) {
+            const contentRange = orderedContents[k]!
+            if (contentRange.end <= limit) {
               pushSpan(
                 contentRange.start,
                 contentRange.end,
@@ -178,7 +197,9 @@ const collectBlockSpans = (
                 10,
               )
             }
+            k += 1
           }
+          contentCursor = k
         }
       }
       continue

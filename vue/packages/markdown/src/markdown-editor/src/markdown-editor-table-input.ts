@@ -1,4 +1,9 @@
-import type { MarkdownDocumentIdentity } from '@fsusui/wasm/markdown-runtime'
+import {
+  createMarkdownEditorProjection,
+  stabilizeMarkdownEditorProjection,
+  type MarkdownDocumentIdentity,
+  type MarkdownStableProjection,
+} from '@fsusui/wasm/markdown-runtime'
 import type {
   MarkdownEditorSelection,
   MarkdownEditorTransaction,
@@ -15,6 +20,7 @@ import {
   planMarkdownTableInsertRow,
   resolveMarkdownTableEntry,
   resolveMarkdownTableIdentityStatus,
+  resolveMarkdownTableDimensions,
   resolveSerializedMarkdownTableSelection,
   resolveMarkdownTableCellAtOffset,
   resolveMarkdownTableCellCoordinates,
@@ -64,6 +70,7 @@ export interface MarkdownTableInputContext {
     kind: 'row' | 'column' | 'table'
     index?: number
   }>
+  readonly projection?: MarkdownStableProjection
 }
 
 export interface MarkdownTableInputResult {
@@ -130,6 +137,7 @@ export const resolveMarkdownTableInputIntent = (
     cellText = '',
     cellOffset = 0,
     structuredSelection,
+    projection,
   } = context
 
   const withoutTransaction = (
@@ -160,10 +168,18 @@ export const resolveMarkdownTableInputIntent = (
   if (expectedRevision !== undefined && expectedRevision < 0)
     return reject('stale')
 
+  const tableProjection =
+    projection ??
+    stabilizeMarkdownEditorProjection(
+      createMarkdownEditorProjection(source),
+      documentIdentity,
+    )
+
   const tableIdentityStatus = resolveMarkdownTableIdentityStatus(
     source,
     documentIdentity,
     cell.tableId,
+    tableProjection,
   )
   if (tableIdentityStatus !== 'current') {
     return reject('stale', { ...cell, status: 'deleted' })
@@ -173,6 +189,7 @@ export const resolveMarkdownTableInputIntent = (
     source,
     documentIdentity,
     cell.tableId,
+    tableProjection,
   )
   if (!table) return reject('missing', { ...cell, status: 'deleted' })
 
@@ -182,17 +199,25 @@ export const resolveMarkdownTableInputIntent = (
     cell.tableId,
     cell.row,
     cell.column,
+    undefined,
+    tableProjection,
   )
   if (!matchesCellAnchor(cell, resolvedCell)) {
     return reject('stale', { ...cell, status: 'invalid' })
   }
 
-  const slice = source.slice(table.range.start, table.range.end)
-  const parsed = parseMarkdownTableBlock(slice)
-  if (!parsed) return reject('malformed', { ...cell, status: 'invalid' })
+  const dims = resolveMarkdownTableDimensions(
+    source,
+    documentIdentity,
+    cell.tableId,
+    tableProjection,
+  )
+  if (!dims || dims.rowCount < 1 || dims.columnCount < 1) {
+    return reject('malformed', { ...cell, status: 'invalid' })
+  }
 
-  const totalRows = 1 + parsed.rows.length
-  const totalColumns = parsed.columnCount
+  const totalRows = dims.rowCount
+  const totalColumns = dims.columnCount
   const r = cell.row
   const c = cell.column
   const collapsed = context.selection.start === context.selection.end

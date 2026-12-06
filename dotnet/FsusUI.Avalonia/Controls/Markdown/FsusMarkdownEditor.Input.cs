@@ -459,16 +459,27 @@ public partial class FsusMarkdownEditor
     _ => null,
   };
 
+  private FsusMarkdownProjectionSnapshot? cachedBlockInputSnapshot;
+  private IReadOnlyList<FsusMarkdownBlockInputNode> cachedBlockInputNodes = [];
+
   private IReadOnlyList<FsusMarkdownBlockInputNode> CurrentBlockInputNodes()
   {
     var snapshot = projection.Snapshot;
     if (snapshot is null)
     {
+      cachedBlockInputSnapshot = null;
+      cachedBlockInputNodes = [];
       return [];
     }
-    var nodes = new List<FsusMarkdownBlockInputNode>(snapshot.Spans.Count);
-    foreach (var span in snapshot.Spans)
+    if (ReferenceEquals(cachedBlockInputSnapshot, snapshot))
     {
+      return cachedBlockInputNodes;
+    }
+    var spans = snapshot.Spans;
+    var nodes = new List<FsusMarkdownBlockInputNode>(spans.Count);
+    for (var i = 0; i < spans.Count; i += 1)
+    {
+      var span = spans[i];
       if (span.SemanticKind is not null)
       {
         nodes.Add(new FsusMarkdownBlockInputNode(
@@ -478,6 +489,8 @@ public partial class FsusMarkdownEditor
           span.SourceRange.End));
       }
     }
+    cachedBlockInputSnapshot = snapshot;
+    cachedBlockInputNodes = nodes;
     return nodes;
   }
 

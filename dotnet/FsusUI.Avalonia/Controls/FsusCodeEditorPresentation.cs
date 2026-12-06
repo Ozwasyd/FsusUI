@@ -16,6 +16,7 @@ internal sealed class FsusCodeEditorPresentation : global::Avalonia.Controls.Pri
   private FsusCodeEditorDocumentMap map = FsusCodeEditorDocumentMap.Create(string.Empty);
   private FsusCodeEditorSelection selection = new(0, 0);
   private IReadOnlyList<FsusCodeEditorHighlightSpan> highlightSpans = [];
+  private IReadOnlyList<FsusCodeEditorHighlightSpan> orderedHighlightSpans = [];
   private Vector scrollOffset;
   private bool wordWrap;
   private int tabWidth = 4;
@@ -24,12 +25,13 @@ internal sealed class FsusCodeEditorPresentation : global::Avalonia.Controls.Pri
   private IBrush? mutedBrush;
 
   private readonly Dictionary<int, CachedLine> lineCache = new(RealizedLineLimit);
+  private readonly Dictionary<int, TextLayout> lineNumberCache = new(RealizedLineLimit);
+  private IBrush? lineNumberCacheBrush;
   private double cachedContentWidth = double.NaN;
   private int cachedGutterDigits = -1;
   private double cachedGutterWidth;
   private Pen? cachedCaretPen;
   private IBrush? cachedCaretForeground;
-  private bool spansSorted = true;
 
   public event EventHandler<FsusCodeEditorRealizedLinesChangedEventArgs>? RealizedLinesChanged;
 
@@ -52,14 +54,14 @@ internal sealed class FsusCodeEditorPresentation : global::Avalonia.Controls.Pri
     IBrush? muted)
   {
     var clampedTabWidth = Math.Clamp(spacesPerTab, 1, 16);
-    var layoutInvalidated =
+    var contentInvalidated =
       !ReferenceEquals(text, source) ||
       !ReferenceEquals(map, documentMap) ||
-      !ReferenceEquals(highlightSpans, spans) ||
       wordWrap != wraps ||
       tabWidth != clampedTabWidth ||
       !ReferenceEquals(accentBrush, accent) ||
       !ReferenceEquals(mutedBrush, muted);
+    var spansChanged = !ReferenceEquals(highlightSpans, spans);
 
     text = source;
     map = documentMap;
@@ -72,19 +74,37 @@ internal sealed class FsusCodeEditorPresentation : global::Avalonia.Controls.Pri
     accentBrush = accent;
     mutedBrush = muted;
 
-    if (layoutInvalidated)
+    if (contentInvalidated)
     {
       ClearLineCache();
-      spansSorted = IsSortedByStart(spans);
+    }
+    if (contentInvalidated || spansChanged)
+    {
+      if (IsSortedByStart(spans))
+      {
+        orderedHighlightSpans = spans;
+      }
+      else
+      {
+        var copy = new FsusCodeEditorHighlightSpan[spans.Count];
+        for (var i = 0; i < spans.Count; i += 1) copy[i] = spans[i];
+        Array.Sort(copy, static (a, b) => a.Start.CompareTo(b.Start));
+        orderedHighlightSpans = copy;
+      }
     }
 
     UpdateRealizedRange();
+    if (!contentInvalidated && lineCache.Count > RealizedLineLimit * 2)
+    {
+      EvictDistantCachedLines();
+    }
     InvalidateVisual();
   }
 
   protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
   {
     ClearLineCache();
+    ClearLineNumberCache();
     base.OnDetachedFromVisualTree(e);
   }
 
@@ -104,14 +124,26 @@ internal sealed class FsusCodeEditorPresentation : global::Avalonia.Controls.Pri
     var y = (FirstRealizedLine - 1) * lineHeight - scrollOffset.Y;
 
     var spanCursor = 0;
-    if (spansSorted && highlightSpans.Count > 0 && FirstRealizedLine <= LastRealizedLine)
+    var spanCount = orderedHighlightSpans.Count;
+    if (spanCount > 0 && FirstRealizedLine <= LastRealizedLine)
     {
       var firstStart = map.GetLineStart(FirstRealizedLine);
-      while (spanCursor < highlightSpans.Count &&
-        highlightSpans[spanCursor].Start + highlightSpans[spanCursor].Length <= firstStart)
+      // Binary search first span with Start >= firstStart (walk back briefly for any spanning overlap).
+      var lo = 0;
+      var hi = spanCount;
+      while (lo < hi)
       {
-        spanCursor += 1;
+        var mid = lo + ((hi - lo) >> 1);
+        if (orderedHighlightSpans[mid].Start + orderedHighlightSpans[mid].Length <= firstStart)
+        {
+          lo = mid + 1;
+        }
+        else
+        {
+          hi = mid;
+        }
       }
+      spanCursor = lo;
     }
 
     using var clip = context.PushClip(new Rect(0, 0, Bounds.Width, Bounds.Height));
@@ -132,15 +164,15 @@ internal sealed class FsusCodeEditorPresentation : global::Avalonia.Controls.Pri
         var layout = CreateLineLayout(expanded.Text, typeface, foreground, overrides, contentWidth);
         if (lineCache.Count >= RealizedLineLimit * 2)
         {
-          ClearLineCache();
+          EvictDistantCachedLines();
         }
         cached = new CachedLine(layout, expanded, start, end);
         lineCache[line] = cached;
       }
-      else if (spansSorted)
+      else
       {
-        while (spanCursor < highlightSpans.Count &&
-          highlightSpans[spanCursor].Start + highlightSpans[spanCursor].Length <= end)
+        while (spanCursor < spanCount &&
+          orderedHighlightSpans[spanCursor].Start + orderedHighlightSpans[spanCursor].Length <= end)
         {
           spanCursor += 1;
         }
@@ -173,9 +205,39 @@ internal sealed class FsusCodeEditorPresentation : global::Avalonia.Controls.Pri
       change.Property == ForegroundProperty)
     {
       ClearLineCache();
+      ClearLineNumberCache();
       cachedGutterDigits = -1;
       UpdateRealizedRange();
       InvalidateVisual();
+    }
+  }
+
+  private readonly List<int> evictScratch = new(RealizedLineLimit);
+
+  private void EvictDistantCachedLines()
+  {
+    var keepFirst = FirstRealizedLine - OverscanLines;
+    var keepLast = LastRealizedLine + OverscanLines;
+    evictScratch.Clear();
+    foreach (var pair in lineCache)
+    {
+      if (pair.Key < keepFirst || pair.Key > keepLast)
+      {
+        evictScratch.Add(pair.Key);
+      }
+    }
+    if (evictScratch.Count == 0)
+    {
+      ClearLineCache();
+      return;
+    }
+    for (var i = 0; i < evictScratch.Count; i += 1)
+    {
+      var key = evictScratch[i];
+      if (lineCache.Remove(key, out var entry))
+      {
+        entry.Layout.Dispose();
+      }
     }
   }
 
@@ -187,6 +249,16 @@ internal sealed class FsusCodeEditorPresentation : global::Avalonia.Controls.Pri
     }
     lineCache.Clear();
     cachedContentWidth = double.NaN;
+  }
+
+  private void ClearLineNumberCache()
+  {
+    foreach (var entry in lineNumberCache.Values)
+    {
+      entry.Dispose();
+    }
+    lineNumberCache.Clear();
+    lineNumberCacheBrush = null;
   }
 
   private static bool IsSortedByStart(IReadOnlyList<FsusCodeEditorHighlightSpan> spans)
@@ -233,35 +305,25 @@ internal sealed class FsusCodeEditorPresentation : global::Avalonia.Controls.Pri
     IBrush foreground,
     ref int spanCursor)
   {
-    var count = highlightSpans.Count;
+    var count = orderedHighlightSpans.Count;
     if (count == 0)
     {
       return Array.Empty<ValueSpan<TextRunProperties>>();
     }
 
     List<ValueSpan<TextRunProperties>>? overrides = null;
-    if (spansSorted)
+    while (spanCursor < count && orderedHighlightSpans[spanCursor].Start + orderedHighlightSpans[spanCursor].Length <= lineStart)
     {
-      while (spanCursor < count && highlightSpans[spanCursor].Start + highlightSpans[spanCursor].Length <= lineStart)
-      {
-        spanCursor += 1;
-      }
-      for (var i = spanCursor; i < count; i += 1)
-      {
-        var span = highlightSpans[i];
-        if (span.Start >= lineEnd)
-        {
-          break;
-        }
-        AppendHighlightOverride(span, lineStart, lineEnd, expanded, baseTypeface, foreground, ref overrides);
-      }
+      spanCursor += 1;
     }
-    else
+    for (var i = spanCursor; i < count; i += 1)
     {
-      for (var i = 0; i < count; i += 1)
+      var span = orderedHighlightSpans[i];
+      if (span.Start >= lineEnd)
       {
-        AppendHighlightOverride(highlightSpans[i], lineStart, lineEnd, expanded, baseTypeface, foreground, ref overrides);
+        break;
       }
+      AppendHighlightOverride(span, lineStart, lineEnd, expanded, baseTypeface, foreground, ref overrides);
     }
     return (IReadOnlyList<ValueSpan<TextRunProperties>>?)overrides ?? Array.Empty<ValueSpan<TextRunProperties>>();
   }
@@ -359,11 +421,25 @@ internal sealed class FsusCodeEditorPresentation : global::Avalonia.Controls.Pri
     Typeface typeface,
     IBrush brush)
   {
-    using var layout = new TextLayout(
-      line.ToString(CultureInfo.InvariantCulture),
-      typeface,
-      FontSize,
-      brush);
+    if (!ReferenceEquals(lineNumberCacheBrush, brush))
+    {
+      ClearLineNumberCache();
+      lineNumberCacheBrush = brush;
+    }
+    if (!lineNumberCache.TryGetValue(line, out var layout))
+    {
+      if (lineNumberCache.Count >= RealizedLineLimit * 2)
+      {
+        ClearLineNumberCache();
+        lineNumberCacheBrush = brush;
+      }
+      layout = new TextLayout(
+        line.ToString(CultureInfo.InvariantCulture),
+        typeface,
+        FontSize,
+        brush);
+      lineNumberCache[line] = layout;
+    }
     layout.Draw(
       context,
       new Point(

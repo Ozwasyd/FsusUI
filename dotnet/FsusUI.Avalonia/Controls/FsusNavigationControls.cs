@@ -38,12 +38,15 @@ public class FsusTabs : TabControl
     AvaloniaProperty.Register<FsusTabs, string?>(nameof(AccessibleName));
 
   private readonly ObservableCollection<FsusTabPane> panes = [];
+  private readonly Dictionary<string, FsusTabPane> paneByKey = new(StringComparer.Ordinal);
+  private FsusTabPane? lastSelectedPane;
   private bool paneSelectionCommitPending;
 
   public FsusTabs()
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-tabs");
     Focusable = true;
+    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Tab);
     panes.CollectionChanged += OnPanesChanged;
     base.SelectionChanged += OnBaseSelectionChanged;
     ItemsSource = panes;
@@ -75,19 +78,62 @@ public class FsusTabs : TabControl
     set => SetValue(AccessibleNameProperty, value);
   }
 
+  private FsusTabPane? FindPaneByKey(string key)
+  {
+    if (string.IsNullOrEmpty(key))
+    {
+      return null;
+    }
+    if (paneByKey.TryGetValue(key, out var cached) && cached.Key == key)
+    {
+      return cached;
+    }
+    for (var i = 0; i < panes.Count; i += 1)
+    {
+      if (panes[i].Key == key)
+      {
+        paneByKey[key] = panes[i];
+        return panes[i];
+      }
+    }
+    return null;
+  }
+
+  private void RebuildPaneKeyIndex()
+  {
+    paneByKey.Clear();
+    for (var i = 0; i < panes.Count; i += 1)
+    {
+      var key = panes[i].Key;
+      if (!string.IsNullOrEmpty(key))
+      {
+        paneByKey.TryAdd(key, panes[i]);
+      }
+    }
+  }
+
   public void SelectKey(string key)
   {
-    var pane = panes.FirstOrDefault((candidate) => candidate.Key == key);
+    var pane = FindPaneByKey(key);
     if (pane is null || !pane.IsEnabled)
     {
       SyncPanes();
       return;
     }
 
+    var previous = lastSelectedPane;
     SelectedKey = pane.Key;
     FocusedKey = pane.Key;
+    lastSelectedPane = pane;
     SelectedItem = pane;
-    SyncPanes();
+    if (previous is not null && !ReferenceEquals(previous, pane))
+    {
+      previous.IsSelected = false;
+      previous.SyncState();
+    }
+    pane.IsSelected = true;
+    pane.SyncState();
+    SyncAutomation();
     SelectionChanged?.Invoke(this, new FsusNavigationSelectionChangedEventArgs(pane.Key));
   }
 
@@ -98,14 +144,14 @@ public class FsusTabs : TabControl
       return;
     }
 
-    var current = panes.FirstOrDefault((pane) => pane.Key == FocusedKey);
+    var current = FindPaneByKey(FocusedKey);
     var currentIndex = Math.Max(0, current is null ? -1 : panes.IndexOf(current));
     var next = key switch
     {
       Key.Right => FindEnabledFrom(currentIndex + 1, 1),
       Key.Left => FindEnabledFrom(currentIndex - 1, -1),
-      Key.Home => panes.FirstOrDefault((pane) => pane.IsEnabled),
-      Key.End => panes.LastOrDefault((pane) => pane.IsEnabled),
+      Key.Home => FindEnabledFrom(0, 1),
+      Key.End => FindEnabledFrom(panes.Count - 1, -1),
       _ => null,
     };
 
@@ -117,7 +163,7 @@ public class FsusTabs : TabControl
 
   public bool RequestPaneContext(string key, FsusTreeInteractionSource source)
   {
-    var pane = panes.FirstOrDefault((candidate) => candidate.Key == key);
+    var pane = FindPaneByKey(key);
     if (pane is null || !pane.IsEnabled)
     {
       return false;
@@ -164,9 +210,18 @@ public class FsusTabs : TabControl
       return;
     }
 
+    var previous = lastSelectedPane;
     SelectedKey = pane.Key;
     FocusedKey = pane.Key;
-    SyncPanes();
+    lastSelectedPane = pane;
+    if (previous is not null && !ReferenceEquals(previous, pane))
+    {
+      previous.IsSelected = false;
+      previous.SyncState();
+    }
+    pane.IsSelected = true;
+    pane.SyncState();
+    SyncAutomation();
     SelectionChanged?.Invoke(
       this,
       new FsusNavigationSelectionChangedEventArgs(pane.Key));
@@ -197,20 +252,43 @@ public class FsusTabs : TabControl
 
   private void OnPanesChanged(object? sender, NotifyCollectionChangedEventArgs e)
   {
-    var firstEnabled = panes.FirstOrDefault((pane) => pane.IsEnabled);
-    if (firstEnabled is null)
+    if (e.Action == NotifyCollectionChangedAction.Add && e.NewItems is not null)
     {
-      SelectedKey = string.Empty;
-      FocusedKey = string.Empty;
+      for (var i = 0; i < e.NewItems.Count; i += 1)
+      {
+        if (e.NewItems[i] is FsusTabPane added && !string.IsNullOrEmpty(added.Key))
+        {
+          paneByKey.TryAdd(added.Key, added);
+        }
+      }
     }
     else
     {
-      if (!panes.Any((pane) => pane.Key == SelectedKey && pane.IsEnabled))
+      RebuildPaneKeyIndex();
+    }
+
+    FsusTabPane? selectedPane = FindPaneByKey(SelectedKey);
+    if (selectedPane is null || !selectedPane.IsEnabled)
+    {
+      var firstEnabled = FindEnabledFrom(0, 1);
+      if (firstEnabled is null)
+      {
+        SelectedKey = string.Empty;
+        FocusedKey = string.Empty;
+        selectedPane = null;
+      }
+      else
       {
         SelectedKey = firstEnabled.Key;
+        selectedPane = firstEnabled;
       }
+    }
+    lastSelectedPane = selectedPane;
 
-      if (!panes.Any((pane) => pane.Key == FocusedKey && pane.IsEnabled))
+    if (selectedPane is not null)
+    {
+      var focusedPane = FindPaneByKey(FocusedKey);
+      if (focusedPane is null || !focusedPane.IsEnabled)
       {
         FocusedKey = SelectedKey;
       }
@@ -221,11 +299,9 @@ public class FsusTabs : TabControl
     if (e.NewItems is not null &&
         e.Action is NotifyCollectionChangedAction.Add or NotifyCollectionChangedAction.Replace)
     {
-      var selectedPane = panes.FirstOrDefault(
-        (pane) => pane.Key == SelectedKey && pane.IsEnabled);
-      foreach (var pane in e.NewItems.OfType<FsusTabPane>())
+      for (var i = 0; i < e.NewItems.Count; i += 1)
       {
-        if (!ReferenceEquals(pane, selectedPane) && pane.IsSelected)
+        if (e.NewItems[i] is FsusTabPane pane && !ReferenceEquals(pane, selectedPane) && pane.IsSelected)
         {
           pane.IsSelected = false;
         }
@@ -249,24 +325,38 @@ public class FsusTabs : TabControl
     Dispatcher.UIThread.Post(() =>
     {
       paneSelectionCommitPending = false;
-      var selectedPane = panes.FirstOrDefault(
-        (pane) => pane.Key == SelectedKey && pane.IsEnabled);
+      var selectedPane = FindPaneByKey(SelectedKey);
+      if (selectedPane is not null && !selectedPane.IsEnabled)
+      {
+        selectedPane = null;
+      }
+      lastSelectedPane = selectedPane;
       if (!ReferenceEquals(SelectedItem, selectedPane))
       {
         SelectedItem = selectedPane;
       }
-      foreach (var pane in panes)
+      for (var i = 0; i < panes.Count; i += 1)
       {
-        pane.IsSelected = pane.Key == SelectedKey;
+        var pane = panes[i];
+        var shouldSelect = ReferenceEquals(pane, selectedPane);
+        if (pane.IsSelected != shouldSelect)
+        {
+          pane.IsSelected = shouldSelect;
+        }
       }
     });
   }
 
   private void SyncPanes()
   {
-    foreach (var pane in panes)
+    for (var i = 0; i < panes.Count; i += 1)
     {
-      pane.IsSelected = pane.Key == SelectedKey;
+      var pane = panes[i];
+      var shouldSelect = pane.Key == SelectedKey;
+      if (pane.IsSelected != shouldSelect)
+      {
+        pane.IsSelected = shouldSelect;
+      }
       pane.SyncState();
     }
 
@@ -276,7 +366,6 @@ public class FsusTabs : TabControl
   private void SyncAutomation()
   {
     AutomationProperties.SetName(this, AccessibleName ?? string.Empty);
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Tab);
     AutomationProperties.SetItemStatus(this, string.IsNullOrWhiteSpace(SelectedKey) ? string.Empty : "selected");
   }
 }
@@ -290,7 +379,11 @@ public class FsusTabPane : TabItem
   {
     FsusComponentClasses.SetBaseClasses(this, "fsus-tab-pane");
     Focusable = true;
-    SyncState();
+    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Tab);
+    if (GetType() == typeof(FsusTabPane))
+    {
+      SyncState();
+    }
   }
 
   public string Key
@@ -338,7 +431,6 @@ public class FsusTabPane : TabItem
     base.OnPropertyChanged(change);
 
     if (
-      change.Property == KeyProperty ||
       change.Property == HeaderProperty ||
       change.Property == IsEnabledProperty ||
       change.Property == IsSelectedProperty)
@@ -347,12 +439,11 @@ public class FsusTabPane : TabItem
     }
   }
 
-  internal void SyncState()
+  internal virtual void SyncState()
   {
     FsusComponentClasses.Ensure(this, "fsus-selected", IsSelected);
     FsusComponentClasses.Ensure(this, "fsus-disabled", !IsEnabled);
     AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(null, Header));
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Tab);
     AutomationProperties.SetItemStatus(
       this,
       IsSelected ? "selected" : IsEnabled ? "available" : "disabled");

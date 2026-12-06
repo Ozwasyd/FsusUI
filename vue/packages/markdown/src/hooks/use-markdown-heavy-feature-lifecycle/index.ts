@@ -211,6 +211,8 @@ export const createMarkdownHeavyFeatureLifecycle = (
   )
   const cache = new Map<string, CacheEntry>()
   const nodes = new Map<string, NodeRecord>()
+  const activeRecords = new Set<NodeRecord>()
+  let staticNodesCount = 0
   let cacheBytes = 0
   let clock = 0
   let aborts = 0
@@ -223,6 +225,22 @@ export const createMarkdownHeavyFeatureLifecycle = (
   let disposed = false
 
   const notifyMetricsChange = () => options.onMetricsChange?.(metrics())
+
+  const removeRecordTracking = (record: NodeRecord) => {
+    if (record.state === 'active-work') {
+      activeRecords.delete(record)
+    } else {
+      staticNodesCount = Math.max(0, staticNodesCount - 1)
+    }
+  }
+
+  const transitionToStatic = (record: NodeRecord) => {
+    if (record.state === 'active-work') {
+      activeRecords.delete(record)
+      record.state = 'static-mounted'
+      staticNodesCount += 1
+    }
+  }
 
   const releaseActiveResource = (record: NodeRecord) => {
     record.removeResourceChange?.()
@@ -265,6 +283,7 @@ export const createMarkdownHeavyFeatureLifecycle = (
     const identityKey = cacheKeyOf(input.identity)
     const previous = nodes.get(nodeKey)
     if (previous) {
+      removeRecordTracking(previous)
       teardownRecord(previous)
       nodes.delete(nodeKey)
     }
@@ -281,10 +300,12 @@ export const createMarkdownHeavyFeatureLifecycle = (
       teardown: input.teardown,
     }
     nodes.set(nodeKey, record)
+    activeRecords.add(record)
     record.removeResourceChange = resources.subscribe?.(notifyMetricsChange)
     notifyMetricsChange()
     const discardIfCurrent = () => {
       if (nodes.get(nodeKey) !== record) return
+      removeRecordTracking(record)
       teardownRecord(record)
       nodes.delete(nodeKey)
       unmountedNodes += 1
@@ -320,7 +341,7 @@ export const createMarkdownHeavyFeatureLifecycle = (
         if (committed) record.element = committed
         releaseActiveResource(record)
         record.controller = null
-        record.state = 'static-mounted'
+        transitionToStatic(record)
         reuses += 1
         notifyMetricsChange()
         return false
@@ -352,7 +373,7 @@ export const createMarkdownHeavyFeatureLifecycle = (
       if (committed) current.element = committed
       releaseActiveResource(current)
       current.controller = null
-      current.state = 'static-mounted'
+      transitionToStatic(current)
       const estimate = input.estimateBytes(value)
       const bytes =
         Number.isFinite(estimate) && estimate >= 0
@@ -388,10 +409,12 @@ export const createMarkdownHeavyFeatureLifecycle = (
   }
 
   const unmountRoot = (root: ParentNode) => {
+    if (nodes.size === 0) return
     const rootNode = root as Node
     let changed = false
     for (const [key, record] of nodes) {
       if (rootNode === record.element || rootNode.contains(record.element)) {
+        removeRecordTracking(record)
         teardownRecord(record)
         nodes.delete(key)
         unmountedNodes += 1
@@ -405,7 +428,10 @@ export const createMarkdownHeavyFeatureLifecycle = (
     if (disposed || !validIdentity(input.identity)) return false
     const nodeKey = nodeKeyOf(input.identity)
     const previous = nodes.get(nodeKey)
-    if (previous) teardownRecord(previous)
+    if (previous) {
+      removeRecordTracking(previous)
+      teardownRecord(previous)
+    }
     nodes.set(nodeKey, {
       controller: null,
       documentEpoch: input.identity.documentEpoch,
@@ -415,6 +441,7 @@ export const createMarkdownHeavyFeatureLifecycle = (
       resources: EMPTY_RESOURCES,
       state: 'static-mounted',
     })
+    staticNodesCount += 1
     notifyMetricsChange()
     return true
   }
@@ -423,12 +450,14 @@ export const createMarkdownHeavyFeatureLifecycle = (
     documentKey: string,
     documentEpoch: number | string,
   ) => {
+    if (nodes.size === 0) return
     let changed = false
     for (const [key, record] of nodes) {
       if (
         record.documentKey !== documentKey ||
         record.documentEpoch !== documentEpoch
       ) {
+        removeRecordTracking(record)
         teardownRecord(record)
         nodes.delete(key)
         unmountedNodes += 1
@@ -439,27 +468,22 @@ export const createMarkdownHeavyFeatureLifecycle = (
   }
 
   function metrics(): MarkdownHeavyFeatureLifecycleMetrics {
-    let activeNodes = 0
-    let staticNodes = 0
     let retainedListeners = 0
     let retainedObservers = 0
     let retainedRuntimes = 0
     let retainedTasks = 0
-    for (const record of nodes.values()) {
-      if (record.state === 'active-work') {
-        activeNodes += 1
-        const resources = normalizeResources(record.resources)
-        retainedListeners +=
-          resources.listeners + (record.removeExternalAbort ? 1 : 0)
-        retainedObservers += resources.observers
-        retainedRuntimes += resources.runtimes
-        retainedTasks += resources.tasks
-      } else staticNodes += 1
+    for (const record of activeRecords) {
+      const resources = normalizeResources(record.resources)
+      retainedListeners +=
+        resources.listeners + (record.removeExternalAbort ? 1 : 0)
+      retainedObservers += resources.observers
+      retainedRuntimes += resources.runtimes
+      retainedTasks += resources.tasks
     }
     return Object.freeze({
       aborts,
       activations,
-      activeNodes,
+      activeNodes: activeRecords.size,
       cacheBytes,
       cacheEntries: cache.size,
       evictions,
@@ -474,7 +498,7 @@ export const createMarkdownHeavyFeatureLifecycle = (
       retainedRuntimes,
       retainedTasks,
       staleCommits,
-      staticNodes,
+      staticNodes: staticNodesCount,
       teardowns,
       unmountedNodes,
     })
@@ -484,6 +508,8 @@ export const createMarkdownHeavyFeatureLifecycle = (
     disposed = true
     for (const record of nodes.values()) teardownRecord(record)
     nodes.clear()
+    activeRecords.clear()
+    staticNodesCount = 0
     cache.clear()
     cacheBytes = 0
     notifyMetricsChange()

@@ -109,7 +109,7 @@ public sealed class FsusThemeManager
   ];
 
   private static readonly ThemePalette LightPalette =
-    new(
+    ThemePalette.Parse(
       "#FFFFFF",
       "#FFFFFF",
       "#F8FAFC",
@@ -128,7 +128,7 @@ public sealed class FsusThemeManager
       2d);
 
   private static readonly ThemePalette DarkPalette =
-    new(
+    ThemePalette.Parse(
       "#121214",
       "#171F2C",
       "#1F2937",
@@ -147,7 +147,7 @@ public sealed class FsusThemeManager
       2d);
 
   private static readonly ThemePalette HighContrastPalette =
-    new(
+    ThemePalette.Parse(
       "#000000",
       "#000000",
       "#111827",
@@ -164,6 +164,26 @@ public sealed class FsusThemeManager
       "#1F2937",
       0.72d,
       3d);
+
+  private static string? cachedBodyStack;
+  private static FontFamily? cachedBodyFont;
+  private static string? cachedMonospaceStack;
+  private static FontFamily? cachedMonospaceFont;
+
+  private static FontFamily ResolveFontFamily(
+    string stack,
+    ref string? lastStack,
+    ref FontFamily? lastFont)
+  {
+    if (lastFont is not null && string.Equals(lastStack, stack, StringComparison.Ordinal))
+    {
+      return lastFont;
+    }
+    var parsed = FontFamily.Parse(stack);
+    lastStack = stack;
+    lastFont = parsed;
+    return parsed;
+  }
 
   public FsusThemeOptions CurrentOptions { get; private set; } =
     FsusThemeOptions.Default;
@@ -316,9 +336,9 @@ public sealed class FsusThemeManager
     resources[FsusThemeResourceKeys.BodyFontStack] = bodyStack;
     resources[FsusThemeResourceKeys.MonospaceFontStack] = monospaceStack;
     resources[FsusTokens.TypographyFamilyBodyResourceKey] =
-      FontFamily.Parse(bodyStack);
+      ResolveFontFamily(bodyStack, ref cachedBodyStack, ref cachedBodyFont);
     resources[FsusTokens.TypographyFamilyMonospaceResourceKey] =
-      FontFamily.Parse(monospaceStack);
+      ResolveFontFamily(monospaceStack, ref cachedMonospaceStack, ref cachedMonospaceFont);
   }
 
   private static string BuildFontStack(
@@ -327,16 +347,29 @@ public sealed class FsusThemeManager
     bool useSystemFallback
   )
   {
-    var families = applicationFonts
-      .Where((family) => !string.IsNullOrWhiteSpace(family))
-      .Select((family) => family.Trim())
-      .ToList();
+    if (applicationFonts.Count == 0)
+    {
+      return stableStack;
+    }
+    var families = new List<string>(applicationFonts.Count + 1);
+    for (var i = 0; i < applicationFonts.Count; i += 1)
+    {
+      var family = applicationFonts[i];
+      if (!string.IsNullOrWhiteSpace(family))
+      {
+        families.Add(family.Trim());
+      }
+    }
+    if (families.Count == 0)
+    {
+      return stableStack;
+    }
     if (useSystemFallback)
     {
       families.Add(stableStack);
     }
 
-    return families.Count == 0 ? stableStack : string.Join(", ", families);
+    return string.Join(", ", families);
   }
 
   private static void ApplyMotion(IResourceDictionary resources, FsusMotionMode motionMode)
@@ -356,35 +389,85 @@ public sealed class FsusThemeManager
       FsusTokens.MotionEasingStandardEasing;
   }
 
-  private static void SetBrush(IResourceDictionary resources, string key, string color)
+  private static void SetBrush(IResourceDictionary resources, string key, Color color)
   {
-    resources[key] = new SolidColorBrush(Color.Parse(color));
+    if (resources.TryGetValue(key, out var existing) &&
+      existing is SolidColorBrush sb &&
+      sb.Color == color)
+    {
+      return;
+    }
+    resources[key] = new SolidColorBrush(color);
   }
 
   private static void SetBrush(
     IResourceDictionary resources,
     string key,
     IBrush? brush,
-    string fallback)
+    Color fallback)
   {
-    resources[key] = brush ?? new SolidColorBrush(Color.Parse(fallback));
+    if (brush is not null)
+    {
+      if (!resources.TryGetValue(key, out var existing) || !ReferenceEquals(existing, brush))
+      {
+        resources[key] = brush;
+      }
+      return;
+    }
+    SetBrush(resources, key, fallback);
   }
 
   private sealed record ThemePalette(
-    string Background,
-    string Surface,
-    string SurfaceRaised,
-    string TreeSurface,
-    string TextEditorSurface,
-    string ValuePickerTrack,
-    string Text,
-    string MutedText,
-    string Border,
-    string Focus,
-    string PrimaryHover,
-    string Danger,
-    string DisabledSurface,
-    string Loading,
+    Color Background,
+    Color Surface,
+    Color SurfaceRaised,
+    Color TreeSurface,
+    Color TextEditorSurface,
+    Color ValuePickerTrack,
+    Color Text,
+    Color MutedText,
+    Color Border,
+    Color Focus,
+    Color PrimaryHover,
+    Color Danger,
+    Color DisabledSurface,
+    Color Loading,
     double DisabledOpacity,
-    double FocusThickness);
+    double FocusThickness)
+  {
+    public static ThemePalette Parse(
+      string background,
+      string surface,
+      string surfaceRaised,
+      string treeSurface,
+      string textEditorSurface,
+      string valuePickerTrack,
+      string text,
+      string mutedText,
+      string border,
+      string focus,
+      string primaryHover,
+      string danger,
+      string disabledSurface,
+      string loading,
+      double disabledOpacity,
+      double focusThickness) =>
+      new(
+        Color.Parse(background),
+        Color.Parse(surface),
+        Color.Parse(surfaceRaised),
+        Color.Parse(treeSurface),
+        Color.Parse(textEditorSurface),
+        Color.Parse(valuePickerTrack),
+        Color.Parse(text),
+        Color.Parse(mutedText),
+        Color.Parse(border),
+        Color.Parse(focus),
+        Color.Parse(primaryHover),
+        Color.Parse(danger),
+        Color.Parse(disabledSurface),
+        Color.Parse(loading),
+        disabledOpacity,
+        focusThickness);
+  }
 }

@@ -984,24 +984,44 @@ const sanitizeMermaidRoot = (
   ) {
     root.removeAttribute('height')
   }
-  const allElements = [root, ...Array.from(root.querySelectorAll('*'))]
+  const descendants = root.querySelectorAll('*')
   const declaredIds = new Set<string>()
-  for (const element of allElements) {
+  const refElements: Element[] = []
+  const styleElements: Element[] = []
+  const dashPrefix = `${rootId}-`
+  const underPrefix = `${rootId}_`
+
+  const inspectElement = (element: Element) => {
     const id = element.getAttribute('id')
-    if (!id) continue
-    if (
-      id !== rootId &&
-      !id.startsWith(`${rootId}-`) &&
-      !id.startsWith(`${rootId}_`)
-    ) {
-      element.removeAttribute('id')
-      continue
+    if (id) {
+      if (id !== rootId && !id.startsWith(dashPrefix) && !id.startsWith(underPrefix)) {
+        element.removeAttribute('id')
+      } else {
+        declaredIds.add(id)
+      }
     }
-    declaredIds.add(id)
+    if (
+      element.hasAttribute('href') ||
+      element.hasAttribute('marker-end') ||
+      element.hasAttribute('marker-start')
+    ) {
+      refElements.push(element)
+    }
+    if (element.localName === 'style') {
+      styleElements.push(element)
+    }
   }
 
-  for (const element of allElements) {
-    for (const attributeName of ['href', 'marker-end', 'marker-start']) {
+  inspectElement(root)
+  for (let i = 0; i < descendants.length; i += 1) {
+    inspectElement(descendants[i]!)
+  }
+
+  for (let i = 0; i < refElements.length; i += 1) {
+    const element = refElements[i]!
+    for (let a = 0; a < 3; a += 1) {
+      const attributeName =
+        a === 0 ? 'href' : a === 1 ? 'marker-end' : 'marker-start'
       const value = element.getAttribute(attributeName)
       if (!value) continue
       const referencedId = extractLocalFragmentId(value)
@@ -1011,7 +1031,8 @@ const sanitizeMermaidRoot = (
     }
   }
 
-  for (const style of Array.from(root.querySelectorAll('style'))) {
+  for (let i = 0; i < styleElements.length; i += 1) {
+    const style = styleElements[i]!
     const safeCss = sanitizeMermaidStyleSheet(
       style.textContent ?? '',
       rootId,

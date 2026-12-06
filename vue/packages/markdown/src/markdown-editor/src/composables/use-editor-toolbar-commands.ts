@@ -122,6 +122,16 @@ export function useEditorToolbarCommands(
     textareaRef,
   } = options
 
+  const identityPositionMap = computed(() =>
+    editorProjection.value
+      ? createMarkdownEditorPositionMap([], {
+          documentIdentity,
+          projection: editorProjection.value,
+          source: editorValue.value,
+        })
+      : undefined,
+  )
+
   const commandContext = computed(() => ({
     dispatch: {
       dispatch: (transaction: MarkdownEditorTransaction) =>
@@ -131,11 +141,7 @@ export function useEditorToolbarCommands(
     mode: currentMode.value,
     ...(editorProjection.value
       ? {
-          positionMap: createMarkdownEditorPositionMap([], {
-            documentIdentity,
-            projection: editorProjection.value,
-            source: editorValue.value,
-          }),
+          positionMap: identityPositionMap.value,
           projection: editorProjection.value,
         }
       : {}),
@@ -160,6 +166,15 @@ export function useEditorToolbarCommands(
       kernel.commandRuntimeStates,
     )
   })
+  const commandSnapshotByKey = computed(() => {
+    const map = new Map<string, (typeof commandSnapshot.value)[number]>()
+    const list = commandSnapshot.value
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i]!
+      map.set(item.key, item)
+    }
+    return map
+  })
   const toolbarCommands = computed(() =>
     selectMarkdownEditorCommandSnapshot(commandSnapshot.value, 'toolbar').map(
       (item) => item.command,
@@ -170,18 +185,19 @@ export function useEditorToolbarCommands(
       (item) => item.command,
     ),
   )
-  const selectionToolbarPlacement = computed(() =>
-    resolveMarkdownSelectionToolbarPlacement(
-      editorSelection.value,
+  const selectionToolbarPlacement = computed(() => {
+    const sel = editorSelection.value
+    return resolveMarkdownSelectionToolbarPlacement(
+      sel,
       editorRevision.value,
       editorRevision.value,
       {
-        anchorMap: editorAnchorMap.value,
+        anchorMap: sel.start === sel.end ? undefined : editorAnchorMap.value,
         documentEpoch: documentIdentity.epoch,
         expectedEpoch: documentIdentity.epoch,
       },
-    ),
-  )
+    )
+  })
   const dismissedSelectionRevision = ref<number | null>(null)
   const selectionToolbarVisible = computed(
     () =>
@@ -219,7 +235,7 @@ export function useEditorToolbarCommands(
   const isPasteAsMarkdownCommand = (command: MarkdownEditorCommand) =>
     command.key === 'paste-as-markdown'
   const commandSnapshotItem = (command: MarkdownEditorCommand) =>
-    commandSnapshot.value.find((item) => item.key === command.key)
+    commandSnapshotByKey.value.get(command.key)
   const isCommandDisabled = (command: MarkdownEditorCommand) => {
     const item = commandSnapshotItem(command)
     return (

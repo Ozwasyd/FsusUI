@@ -30,21 +30,31 @@ export const currentMarkdownAnchors = (
   source: string,
   projection?: MarkdownStableProjection,
 ): readonly MarkdownProjectedAnchor[] => {
+  const collected = collectMarkdownAnchorNodes(source)
+  if (collected.length === 0) return Object.freeze([])
   const stable = projectionForAnchors(source, projection)
-  return collectMarkdownAnchorNodes(source)
-    .filter((node): node is MarkdownAnchorValidNode => node.ok)
-    .flatMap((node) => {
-      const projected = stable.nodes.find(
-        (candidate) =>
-          candidate.kind === 'anchor' &&
-          candidate.status === 'valid' &&
-          candidate.rawRange.start === node.ranges.full.start &&
-          candidate.rawRange.end === node.ranges.full.end,
-      )
-      return projected
-        ? [Object.freeze({ ...node, projectionId: projected.id })]
-        : []
-    })
+  const projectedByRange = new Map<string, string>()
+  for (let i = 0; i < stable.nodes.length; i += 1) {
+    const candidate = stable.nodes[i]!
+    if (candidate.kind === 'anchor' && candidate.status === 'valid') {
+      const key = `${candidate.rawRange.start}:${candidate.rawRange.end}`
+      if (!projectedByRange.has(key)) {
+        projectedByRange.set(key, candidate.id)
+      }
+    }
+  }
+  const result: MarkdownProjectedAnchor[] = []
+  for (let i = 0; i < collected.length; i += 1) {
+    const node = collected[i]!
+    if (!node.ok) continue
+    const projectionId = projectedByRange.get(
+      `${node.ranges.full.start}:${node.ranges.full.end}`,
+    )
+    if (projectionId !== undefined) {
+      result.push(Object.freeze({ ...node, projectionId }))
+    }
+  }
+  return result
 }
 
 export const planMarkdownAnchorInsert = (

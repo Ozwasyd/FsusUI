@@ -152,28 +152,67 @@ const mergeDirectionFor = (
   return 'none'
 }
 
-const hashText = (value: string) => {
-  let hash = 2166136261
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index)
-    hash = Math.imul(hash, 16777619)
+const hashAppendStr = (hash: number, value: string): number => {
+  for (let i = 0, len = value.length; i < len; i += 1) {
+    hash = Math.imul(hash ^ value.charCodeAt(i), 16777619)
   }
-  return (hash >>> 0).toString(36)
+  return hash
 }
+
+const hashAppendColon = (hash: number): number =>
+  Math.imul(hash ^ 58 /* ':' */, 16777619)
+
+// 4-slot O(1) cache for repeated (prefixHash, value) hashing (zero alloc, bit-exact FNV-1a)
+const identityCachePrefix = new Int32Array(4)
+const identityCacheValue: (string | undefined)[] = [
+  undefined,
+  undefined,
+  undefined,
+  undefined,
+]
+const identityCacheResult: string[] = ['', '', '', '']
+let identityCacheSlot = 0
 
 export const markdownNativeEventIdentity = (event: MarkdownNativeEventInput) => {
   const selection = event.selection
-  const body = [
-    event.kind,
-    event.inputType ?? '',
-    event.data ?? '',
-    event.clipboardIdentity ?? '',
-    String(event.revision ?? 0),
-    String(selection?.start ?? ''),
-    String(selection?.end ?? ''),
-    event.value ?? '',
-  ].join(':')
-  return `native:${hashText(body)}`
+  let hash = 2166136261 | 0
+  hash = hashAppendStr(hash, event.kind)
+  hash = hashAppendColon(hash)
+  if (event.inputType) hash = hashAppendStr(hash, event.inputType)
+  hash = hashAppendColon(hash)
+  if (event.data) hash = hashAppendStr(hash, event.data)
+  hash = hashAppendColon(hash)
+  if (event.clipboardIdentity) hash = hashAppendStr(hash, event.clipboardIdentity)
+  hash = hashAppendColon(hash)
+  hash = hashAppendStr(hash, String(event.revision ?? 0))
+  hash = hashAppendColon(hash)
+  if (selection?.start !== undefined) {
+    hash = hashAppendStr(hash, String(selection.start))
+  }
+  hash = hashAppendColon(hash)
+  if (selection?.end !== undefined) {
+    hash = hashAppendStr(hash, String(selection.end))
+  }
+  hash = hashAppendColon(hash)
+
+  const val = event.value ?? ''
+  if (val.length >= 64) {
+    for (let s = 0; s < 4; s += 1) {
+      if (identityCachePrefix[s] === hash && identityCacheValue[s] === val) {
+        return identityCacheResult[s]!
+      }
+    }
+    const finalHash = hashAppendStr(hash, val)
+    const result = `native:${(finalHash >>> 0).toString(36)}`
+    identityCachePrefix[identityCacheSlot] = hash
+    identityCacheValue[identityCacheSlot] = val
+    identityCacheResult[identityCacheSlot] = result
+    identityCacheSlot = (identityCacheSlot + 1) & 3
+    return result
+  }
+
+  if (val.length > 0) hash = hashAppendStr(hash, val)
+  return `native:${(hash >>> 0).toString(36)}`
 }
 
 const planOf = (

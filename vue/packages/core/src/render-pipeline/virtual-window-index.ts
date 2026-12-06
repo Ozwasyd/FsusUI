@@ -46,6 +46,46 @@ export class FsusVirtualSizeIndex {
     this.writeLeaf(index, value)
   }
 
+  appendBatch(values: readonly number[]) {
+    const addLen = values.length
+    if (addLen === 0) return
+    const oldCount = this.countValue
+    const newCount = oldCount + addLen
+    if (newCount > this.capacity) {
+      const oldCap = this.capacity
+      const newCap = nextPowerOfTwo(newCount)
+      const nextTree = new Float64Array(newCap << 1)
+      nextTree.set(this.tree.subarray(oldCap, oldCap + oldCount), newCap)
+      for (let i = 0; i < addLen; i += 1) {
+        nextTree[newCap + oldCount + i] = values[i]!
+      }
+      for (let i = newCap - 1; i > 0; i -= 1) {
+        const left = i << 1
+        nextTree[i] = nextTree[left]! + nextTree[left | 1]!
+      }
+      this.capacity = newCap
+      this.countValue = newCount
+      this.tree = nextTree
+      return
+    }
+    const tree = this.tree
+    const cap = this.capacity
+    for (let i = 0; i < addLen; i += 1) {
+      tree[cap + oldCount + i] = values[i]!
+    }
+    this.countValue = newCount
+    let left = (cap + oldCount) >>> 1
+    let right = (cap + newCount - 1) >>> 1
+    while (left > 0) {
+      for (let node = left; node <= right; node += 1) {
+        const l = node << 1
+        tree[node] = tree[l]! + tree[l | 1]!
+      }
+      left >>>= 1
+      right >>>= 1
+    }
+  }
+
   findFirstEndAtLeast(target: number) {
     return this.findByEnd(target, false)
   }
@@ -103,10 +143,22 @@ export class FsusVirtualSizeIndex {
       this.countValue,
       Math.max(0, Math.floor(nextCount)),
     )
-    for (let index = this.countValue - 1; index >= normalized; index -= 1) {
-      this.writeLeaf(index, 0)
-    }
+    if (normalized === this.countValue) return
+    const cap = this.capacity
+    const tree = this.tree
+    const oldCount = this.countValue
+    tree.fill(0, cap + normalized, cap + oldCount)
     this.countValue = normalized
+    let left = (cap + normalized) >>> 1
+    let right = (cap + oldCount - 1) >>> 1
+    while (left > 0) {
+      for (let node = left; node <= right; node += 1) {
+        const l = node << 1
+        tree[node] = tree[l]! + tree[l | 1]!
+      }
+      left >>>= 1
+      right >>>= 1
+    }
   }
 
   update(index: number, value: number) {

@@ -137,6 +137,27 @@ export const groupMarkdownEditorCommands = (
   commands: readonly MarkdownEditorCommand[],
 ): Map<string, MarkdownEditorCommand[]> => groupCommands(commands)
 
+const slashNodesPrefixMaxEndCache = new WeakMap<
+  readonly { readonly rawRange: { readonly start: number; readonly end: number } }[],
+  Int32Array
+>()
+
+const getSlashPrefixMaxEnd = (
+  nodes: readonly { readonly rawRange: { readonly start: number; readonly end: number } }[],
+): Int32Array => {
+  let cached = slashNodesPrefixMaxEndCache.get(nodes)
+  if (cached) return cached
+  cached = new Int32Array(nodes.length)
+  let maxEnd = -1
+  for (let i = 0; i < nodes.length; i += 1) {
+    const end = nodes[i]!.rawRange.end
+    if (end > maxEnd) maxEnd = end
+    cached[i] = maxEnd
+  }
+  slashNodesPrefixMaxEndCache.set(nodes, cached)
+  return cached
+}
+
 export const resolveMarkdownSlashTrigger = (
   value: string,
   caret: number,
@@ -151,6 +172,42 @@ export const resolveMarkdownSlashTrigger = (
   )
     return null
 
+  // O(1) fast-reject on the current line before touching block context or syntax projection.
+  const lineStart = value.lastIndexOf('\n', Math.max(0, caret - 1)) + 1
+  let slashIndex = lineStart
+  while (
+    slashIndex < caret &&
+    (value.charCodeAt(slashIndex) === 32 || value.charCodeAt(slashIndex) === 9)
+  ) {
+    slashIndex += 1
+  }
+  if (value.charCodeAt(slashIndex) !== 47 /* '/' */) {
+    return null
+  }
+  if (slashIndex > lineStart && value.charCodeAt(slashIndex - 1) === 92 /* '\\' */) {
+    return null
+  }
+
+  for (let i = slashIndex + 1; i < caret; i += 1) {
+    const code = value.charCodeAt(i)
+    if (
+      code === 47 || // '/'
+      code === 10 || // '\n'
+      code === 13 || // '\r'
+      code === 9 || // '\t'
+      code === 32 // ' '
+    ) {
+      return null
+    }
+    if (
+      (code >= 0x0590 && code <= 0x08ff) ||
+      (code >= 0xfb1d && code <= 0xfdff) ||
+      (code >= 0xfe70 && code <= 0xfefc)
+    ) {
+      return null
+    }
+  }
+
   const context = resolveMarkdownBlockInputContext({
     source: value,
     offset: caret,
@@ -158,18 +215,35 @@ export const resolveMarkdownSlashTrigger = (
   })
   if (context.kind !== 'ordinary' && context.kind !== 'paragraph') return null
 
-  const covering = options.projection.nodes
-    .filter(
-      (node) => node.rawRange.start <= caret && node.rawRange.end >= caret,
-    )
-    .sort((left, right) => {
-      const span =
-        left.rawRange.end -
-        left.rawRange.start -
-        (right.rawRange.end - right.rawRange.start)
-      return span || left.id.localeCompare(right.id)
-    })
-  const syntax = covering[0]
+  // O(log N + K) innermost covering node lookup via cached prefixMaxEnd.
+  const nodes = options.projection.nodes
+  let syntax: (typeof nodes)[number] | undefined
+  let bestSpan = Number.POSITIVE_INFINITY
+  if (nodes.length > 0) {
+    let lo = 0
+    let hi = nodes.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (nodes[mid]!.rawRange.start <= caret) lo = mid + 1
+      else hi = mid
+    }
+    const prefixMaxEnd = getSlashPrefixMaxEnd(nodes)
+    for (let i = lo - 1; i >= 0; i -= 1) {
+      if (prefixMaxEnd[i]! < caret) break
+      const node = nodes[i]!
+      if (node.rawRange.end >= caret) {
+        const span = node.rawRange.end - node.rawRange.start
+        if (
+          !syntax ||
+          span < bestSpan ||
+          (span === bestSpan && node.id.localeCompare(syntax.id) < 0)
+        ) {
+          syntax = node
+          bestSpan = span
+        }
+      }
+    }
+  }
   if (
     syntax &&
     syntax.kind !== 'paragraph' &&
@@ -177,36 +251,7 @@ export const resolveMarkdownSlashTrigger = (
   )
     return null
 
-  const lineStart = value.lastIndexOf('\n', Math.max(0, caret - 1)) + 1
-  let slashIndex = lineStart
-  while (
-    slashIndex < caret &&
-    (value[slashIndex] === ' ' || value[slashIndex] === '\t')
-  ) {
-    slashIndex += 1
-  }
-  if (value[slashIndex] !== '/') return null
-  if (slashIndex > lineStart && value[slashIndex - 1] === '\\') return null
-
   const query = value.slice(slashIndex + 1, caret)
-  for (const character of query) {
-    if (
-      character === '/' ||
-      character === '\n' ||
-      character === '\r' ||
-      character === '\t' ||
-      character === ' '
-    )
-      return null
-    const point = character.codePointAt(0) ?? 0
-    if (
-      (point >= 0x0590 && point <= 0x08ff) ||
-      (point >= 0xfb1d && point <= 0xfdff) ||
-      (point >= 0xfe70 && point <= 0xfefc)
-    )
-      return null
-  }
-
   return {
     documentEpoch:
       options.documentEpoch ?? options.projection.documentIdentity.epoch,

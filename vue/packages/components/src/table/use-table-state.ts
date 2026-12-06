@@ -34,8 +34,9 @@ export const useTableState = (
   const sortKey = ref<string>('')
   const sortOrder = ref<FsusSortOrder>(null)
   const scrollTop = ref(0)
-  const scrollLeft = ref(0)
+  const canScrollLeft = ref(false)
   const canScrollRight = ref(false)
+  let lastScrollLeft = 0
 
   const columnWidths = reactive<Record<string, number>>({})
   const activeFilters = reactive<Record<string, unknown[]>>({})
@@ -64,8 +65,12 @@ export const useTableState = (
 
   const updateScrollEdges = (el: HTMLElement | null) => {
     if (!el) return
-    scrollLeft.value = el.scrollLeft
-    canScrollRight.value = el.scrollWidth - el.clientWidth - el.scrollLeft > 1
+    const nextLeft = el.scrollLeft
+    lastScrollLeft = nextLeft
+    const nextCanLeft = nextLeft > 0
+    if (canScrollLeft.value !== nextCanLeft) canScrollLeft.value = nextCanLeft
+    const nextCanRight = el.scrollWidth - el.clientWidth - nextLeft > 1
+    if (canScrollRight.value !== nextCanRight) canScrollRight.value = nextCanRight
   }
 
   onMounted(() => updateScrollEdges(wrapperRef.value))
@@ -85,7 +90,7 @@ export const useTableState = (
     const el = event.target as HTMLElement
     const nextTop = el.scrollTop
     if (scrollTop.value !== nextTop) scrollTop.value = nextTop
-    if (el.scrollLeft !== scrollLeft.value) {
+    if (el.scrollLeft !== lastScrollLeft) {
       updateScrollEdges(el)
     }
   }
@@ -114,9 +119,15 @@ export const useTableState = (
   }
 
   const createSelectionHelpers = (flatRows: ComputedRef<TableFlatRow[]>) => {
-    const allSelected = computed(
-      () => flatRows.value.length > 0 && flatRows.value.every((r) => selectedSet.value.has(r.key)),
-    )
+    const allSelected = computed(() => {
+      const rows = flatRows.value
+      const sel = selectedSet.value
+      if (rows.length === 0 || sel.size < rows.length) return false
+      for (let i = 0; i < rows.length; i += 1) {
+        if (!sel.has(rows[i]!.key)) return false
+      }
+      return true
+    })
     const toggleAll = () => {
       const next = allSelected.value ? [] : flatRows.value.map((r) => r.key)
       emit('update:selectedKeys', next)
@@ -154,6 +165,7 @@ export const useTableState = (
     const minW = col.minWidth ?? 60
     const onMove = (e: PointerEvent) => {
       const nextW = Math.max(minW, Math.round(startW + (e.clientX - startX)))
+      if (columnWidths[col.key] === nextW) return
       columnWidths[col.key] = nextW
       emit('columnResize', nextW, startW, col)
     }
@@ -203,7 +215,7 @@ export const useTableState = (
     sortKey,
     sortOrder,
     scrollTop,
-    scrollLeft,
+    canScrollLeft,
     canScrollRight,
     columnWidths,
     activeFilters,

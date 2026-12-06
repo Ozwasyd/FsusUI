@@ -401,12 +401,42 @@ public class FsusTimePicker : ContentControl
 
 public class FsusTimeSelect : ContentControl
 {
+  private static readonly string[] DefaultHourMinuteLabels = BuildDefaultHourMinuteLabels();
+
+  private static string[] BuildDefaultHourMinuteLabels()
+  {
+    var labels = new string[24 * 60];
+    for (var h = 0; h < 24; h += 1)
+    {
+      var h0 = (char)('0' + (h / 10));
+      var h1 = (char)('0' + (h % 10));
+      for (var m = 0; m < 60; m += 1)
+      {
+        labels[(h * 60) + m] = string.Create(5, (h0, h1, m), static (span, state) =>
+        {
+          span[0] = state.h0;
+          span[1] = state.h1;
+          span[2] = ':';
+          span[3] = (char)('0' + (state.m / 10));
+          span[4] = (char)('0' + (state.m % 10));
+        });
+      }
+    }
+    return labels;
+  }
+
   private readonly List<FsusTimeSelectOption> options = [];
+  private readonly ReadOnlyCollection<FsusTimeSelectOption> optionsReadOnly;
+  private readonly Dictionary<TimeOnly, FsusTimeSelectOption> optionByTime = [];
+  private string? cachedLocale;
+  private CultureInfo? cachedCulture;
 
   public FsusTimeSelect()
   {
+    optionsReadOnly = options.AsReadOnly();
     FsusComponentClasses.SetBaseClasses(this, "fsus-time-select");
     Focusable = true;
+    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.ComboBox);
     SyncState();
   }
 
@@ -422,7 +452,7 @@ public class FsusTimeSelect : ContentControl
   public bool IsClearable { get; set; }
   public FsusComponentSize Size { get; set; } = FsusComponentSize.Md;
   public Func<TimeOnly, bool>? DisabledTime { get; set; }
-  public IReadOnlyList<FsusTimeSelectOption> Options => options.AsReadOnly();
+  public IReadOnlyList<FsusTimeSelectOption> Options => optionsReadOnly;
 
   public string DisplayText =>
     Value is { } value
@@ -432,10 +462,37 @@ public class FsusTimeSelect : ContentControl
   public void RefreshOptions()
   {
     options.Clear();
+    optionByTime.Clear();
     var step = Step <= TimeSpan.Zero ? TimeSpan.FromMinutes(30) : Step;
-    for (var time = Start; time <= End; time = time.Add(step))
+    var culture = ResolveCulture();
+    var useFastHourMinute =
+      string.Equals(Format, "HH:mm", StringComparison.Ordinal) &&
+      string.Equals(culture.DateTimeFormat.TimeSeparator, ":", StringComparison.Ordinal);
+    var baseDate = useFastHourMinute ? default : DateTime.Today;
+    var disabledCallback = DisabledTime;
+    var estimatedCount = End >= Start
+      ? (int)((End - Start).Ticks / step.Ticks) + 1
+      : 0;
+    if (estimatedCount > options.Capacity)
     {
-      options.Add(new FsusTimeSelectOption(time, FormatTime(time), DisabledTime?.Invoke(time) == true));
+      options.Capacity = estimatedCount;
+    }
+
+    var time = Start;
+    while (time <= End)
+    {
+      var label = useFastHourMinute && time.Second == 0 && time.Millisecond == 0
+        ? DefaultHourMinuteLabels[(time.Hour * 60) + time.Minute]
+        : baseDate.Add(time.ToTimeSpan()).ToString(Format, culture);
+      var opt = new FsusTimeSelectOption(time, label, disabledCallback?.Invoke(time) == true);
+      options.Add(opt);
+      optionByTime.TryAdd(time, opt);
+      var next = time.Add(step);
+      if (next <= time)
+      {
+        break;
+      }
+      time = next;
     }
 
     HighlightedIndex = FindFirstEnabledIndex();
@@ -445,8 +502,7 @@ public class FsusTimeSelect : ContentControl
   public bool SelectTime(TimeOnly time)
   {
     RefreshOptionsIfNeeded();
-    var option = options.FirstOrDefault((candidate) => candidate.Value == time);
-    if (option is null || option.IsDisabled)
+    if (!optionByTime.TryGetValue(time, out var option) || option.IsDisabled)
     {
       return false;
     }
@@ -531,8 +587,29 @@ public class FsusTimeSelect : ContentControl
     return -1;
   }
 
-  private string FormatTime(TimeOnly time) =>
-    DateTime.Today.Add(time.ToTimeSpan()).ToString(Format, CultureInfo.GetCultureInfo(Locale));
+  private CultureInfo ResolveCulture()
+  {
+    if (cachedCulture is not null && string.Equals(cachedLocale, Locale, StringComparison.Ordinal))
+    {
+      return cachedCulture;
+    }
+    cachedLocale = Locale;
+    cachedCulture = CultureInfo.GetCultureInfo(Locale);
+    return cachedCulture;
+  }
+
+  private string FormatTime(TimeOnly time)
+  {
+    var culture = ResolveCulture();
+    if (string.Equals(Format, "HH:mm", StringComparison.Ordinal) &&
+      string.Equals(culture.DateTimeFormat.TimeSeparator, ":", StringComparison.Ordinal) &&
+      time.Second == 0 &&
+      time.Millisecond == 0)
+    {
+      return DefaultHourMinuteLabels[(time.Hour * 60) + time.Minute];
+    }
+    return DateTime.Today.Add(time.ToTimeSpan()).ToString(Format, culture);
+  }
 
   private void SyncState()
   {
@@ -540,12 +617,12 @@ public class FsusTimeSelect : ContentControl
     FsusComponentClasses.Ensure(this, "fsus-empty", Value is null);
     FsusComponentClasses.Ensure(this, "fsus-selected", Value is not null);
     FsusComponentClasses.Ensure(this, "fsus-clearable", IsClearable);
-    AutomationProperties.SetName(this, !string.IsNullOrEmpty(DisplayText)
-      ? DisplayText
-      : FsusComponentClasses.ResolveName(AccessibleName, DisplayText));
-    AutomationProperties.SetControlTypeOverride(this, AutomationControlType.ComboBox);
+    var display = DisplayText;
+    AutomationProperties.SetName(this, !string.IsNullOrEmpty(display)
+      ? display
+      : FsusComponentClasses.ResolveName(AccessibleName, display));
     AutomationProperties.SetItemStatus(
       this,
-      string.IsNullOrEmpty(DisplayText) ? "empty" : $"selected {DisplayText}");
+      string.IsNullOrEmpty(display) ? "empty" : $"selected {display}");
   }
 }

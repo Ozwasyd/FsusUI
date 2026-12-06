@@ -68,6 +68,7 @@ type MarkdownModule = {
   _markdown_get_last_meta_ints_ptr?: () => number
   _markdown_get_last_chunks_meta_ptr?: () => number
   _markdown_get_last_chunks_meta_len?: () => number
+  _markdown_get_last_chunks_utf16_ptr?: () => number
 }
 
 type MarkdownModuleFactoryResult = MarkdownModule & Record<string, unknown>
@@ -238,6 +239,7 @@ export async function initMarkdownRuntimeModule(): Promise<{
         'markdown_get_last_meta_ints_ptr',
         'markdown_get_last_chunks_meta_ptr',
         'markdown_get_last_chunks_meta_len',
+        'markdown_get_last_chunks_utf16_ptr',
       ]) {
         const fn = pickOptionalExport(raw, opt)
         if (fn) {
@@ -770,6 +772,13 @@ export async function renderMarkdownPayloadWithRuntime(
         const metaPtr = module._markdown_get_last_chunks_meta_ptr()
         const meta = new Uint32Array(heapBuffer, metaPtr, metaLen)
         const htmlIsAscii = html.length === htmlLen
+        const utf16Ptr =
+          !htmlIsAscii && module._markdown_get_last_chunks_utf16_ptr
+            ? module._markdown_get_last_chunks_utf16_ptr()
+            : 0
+        const utf16Offsets = utf16Ptr
+          ? new Uint32Array(heapBuffer, utf16Ptr, chunkCount << 1)
+          : null
         for (let i = 0; i < chunkCount; i += 1) {
           const base = i << 2
           const kindCode = meta[base]!
@@ -778,7 +787,9 @@ export async function renderMarkdownPayloadWithRuntime(
           const end = meta[base + 3]!
           const chunkHtml = htmlIsAscii
             ? html.slice(start, end)
-            : readCStringFromBuffer(heapBuffer, htmlPtr + start, end - start)
+            : utf16Offsets
+              ? html.slice(utf16Offsets[i << 1]!, utf16Offsets[(i << 1) + 1]!)
+              : readCStringFromBuffer(heapBuffer, htmlPtr + start, end - start)
           chunks[i] = {
             key: `md-${i}-${start}`,
             kind: CHUNK_KIND_ORDER[kindCode] ?? 'generated',

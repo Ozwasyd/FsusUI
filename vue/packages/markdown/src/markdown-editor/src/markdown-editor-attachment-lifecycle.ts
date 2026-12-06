@@ -131,20 +131,10 @@ export const rebaseMarkdownAttachmentJob = (
   source?: string,
 ): MarkdownAttachmentJob => {
   if (!job.range) return job
-  let syntheticSource = source ?? ''
-  if (!source) {
-    let minimumLength = Math.max(job.range.end, 1)
-    for (const change of [...changes].sort(
-      (left, right) => left.from - right.from || left.to - right.to,
-    )) {
-      minimumLength +=
-        change.insert.length - (change.to - change.from)
-      syntheticSource = ''.padStart(Math.max(minimumLength, change.to + 1), '\u0000')
-    }
-  }
-  const rebased = createMarkdownEditorPositionMap(changes, {
-    source: syntheticSource,
-  }).rebase(job.range)
+  const rebased = createMarkdownEditorPositionMap(
+    changes,
+    source !== undefined ? { source } : {},
+  ).rebase(job.range)
   if (rebased.status === 'deleted' || rebased.start >= rebased.end) {
     job.phase = 'deleted'
     job.range = Object.freeze({

@@ -1636,6 +1636,39 @@ export interface MarkdownEditorSyntaxContext {
   readonly type: string
 }
 
+const syntaxPrefixMaxEndCache = new WeakMap<
+  MarkdownStableProjection,
+  Int32Array | null
+>()
+
+const getSyntaxPrefixMaxEnd = (
+  projection: MarkdownStableProjection,
+): Int32Array | null => {
+  const cached = syntaxPrefixMaxEndCache.get(projection)
+  if (cached !== undefined) return cached
+  const nodes = projection.nodes
+  const n = nodes.length
+  if (n <= 16) {
+    syntaxPrefixMaxEndCache.set(projection, null)
+    return null
+  }
+  for (let i = 1; i < n; i += 1) {
+    if (nodes[i]!.rawRange.start < nodes[i - 1]!.rawRange.start) {
+      syntaxPrefixMaxEndCache.set(projection, null)
+      return null
+    }
+  }
+  const maxEnd = new Int32Array(n)
+  let running = -1
+  for (let i = 0; i < n; i += 1) {
+    const e = nodes[i]!.rawRange.end
+    if (e > running) running = e
+    maxEnd[i] = running
+  }
+  syntaxPrefixMaxEndCache.set(projection, maxEnd)
+  return maxEnd
+}
+
 export const resolveMarkdownEditorSyntaxContext = (
   projection: MarkdownStableProjection,
   selection: MarkdownEditorSelection,
@@ -1643,29 +1676,63 @@ export const resolveMarkdownEditorSyntaxContext = (
   const start = Math.min(selection.start, selection.end)
   const end = Math.max(selection.start, selection.end)
   const nodes = projection.nodes
-    .filter((node) =>
-      start === end
-        ? node.rawRange.start <= start && node.rawRange.end >= end
-        : node.rawRange.start <= start && node.rawRange.end >= end,
-    )
-    .sort((left, right) => {
-      const span =
-        left.rawRange.end -
-        left.rawRange.start -
-        (right.rawRange.end - right.rawRange.start)
-      return span || left.id.localeCompare(right.id)
-    })
-  const node = nodes[0]
-  if (!node) return undefined
+  const n = nodes.length
+  if (n === 0) return undefined
+
+  let best: (typeof nodes)[number] | undefined
+  let bestSpan = Number.POSITIVE_INFINITY
+
+  const prefixMaxEnd = getSyntaxPrefixMaxEnd(projection)
+  if (prefixMaxEnd !== null) {
+    // Upper bound: largest index with rawRange.start <= start
+    let lo = 0
+    let hi = n
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (nodes[mid]!.rawRange.start <= start) lo = mid + 1
+      else hi = mid
+    }
+    for (let i = lo - 1; i >= 0; i -= 1) {
+      if (prefixMaxEnd[i]! < end) break
+      const candidate = nodes[i]!
+      if (candidate.rawRange.end < end) continue
+      const span = candidate.rawRange.end - candidate.rawRange.start
+      if (
+        !best ||
+        span < bestSpan ||
+        (span === bestSpan && candidate.id.localeCompare(best.id) < 0)
+      ) {
+        best = candidate
+        bestSpan = span
+      }
+    }
+  } else {
+    for (let i = 0; i < n; i += 1) {
+      const candidate = nodes[i]!
+      if (candidate.rawRange.start <= start && candidate.rawRange.end >= end) {
+        const span = candidate.rawRange.end - candidate.rawRange.start
+        if (
+          !best ||
+          span < bestSpan ||
+          (span === bestSpan && candidate.id.localeCompare(best.id) < 0)
+        ) {
+          best = candidate
+          bestSpan = span
+        }
+      }
+    }
+  }
+
+  if (!best) return undefined
   return Object.freeze({
-    blockIdentity: node.blockIdentity,
-    contentRanges: node.rawContentRanges,
-    diagnosticCode: node.diagnosticCode,
-    markerRanges: node.rawMarkerRanges,
-    nodeId: node.id,
-    range: node.rawRange,
-    status: node.status,
-    type: node.kind,
+    blockIdentity: best.blockIdentity,
+    contentRanges: best.rawContentRanges,
+    diagnosticCode: best.diagnosticCode,
+    markerRanges: best.rawMarkerRanges,
+    nodeId: best.id,
+    range: best.rawRange,
+    status: best.status,
+    type: best.kind,
   })
 }
 

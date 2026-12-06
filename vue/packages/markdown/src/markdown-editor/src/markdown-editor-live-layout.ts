@@ -369,6 +369,123 @@ const distanceToCaret = (node: MarkdownStableSyntaxNode, caret: number) => {
   return caret - node.rawRange.end
 }
 
+const layoutPrefixMaxEndCache = new WeakMap<
+  readonly MarkdownStableSyntaxNode[],
+  Uint32Array
+>()
+
+const getLayoutPrefixMaxEnd = (
+  nodes: readonly MarkdownStableSyntaxNode[],
+): Uint32Array => {
+  let cached = layoutPrefixMaxEndCache.get(nodes)
+  if (!cached) {
+    cached = new Uint32Array(nodes.length)
+    let maxEnd = 0
+    for (let i = 0; i < nodes.length; i += 1) {
+      const e = nodes[i]!.rawRange.end
+      if (e > maxEnd) maxEnd = e
+      cached[i] = maxEnd
+    }
+    layoutPrefixMaxEndCache.set(nodes, cached)
+  }
+  return cached
+}
+
+// O(log N + K log K) exact top-K closest nodes to caret via binary search + outward two-pointer sweep
+const findTopKClosestNodes = (
+  nodes: readonly MarkdownStableSyntaxNode[],
+  caret: number,
+  k: number,
+): MarkdownStableSyntaxNode[] => {
+  const count = nodes.length
+  if (count === 0 || k <= 0) return []
+  const prefixMaxEnd = getLayoutPrefixMaxEnd(nodes)
+
+  // Binary search first node with rawRange.start >= caret
+  let lo = 0
+  let hi = count
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (nodes[mid]!.rawRange.start < caret) lo = mid + 1
+    else hi = mid
+  }
+
+  let left = lo - 1
+  let right = lo
+  // Maintain a max-heap of the K smallest distances seen so far to compute exact cutoffDist.
+  const heap: number[] = []
+  const pushDist = (d: number) => {
+    if (heap.length < k) {
+      heap.push(d)
+      let idx = heap.length - 1
+      while (idx > 0) {
+        const parent = (idx - 1) >>> 1
+        if (heap[parent]! >= heap[idx]!) break
+        const tmp = heap[parent]!
+        heap[parent] = heap[idx]!
+        heap[idx] = tmp
+        idx = parent
+      }
+    } else if (d < heap[0]!) {
+      heap[0] = d
+      let idx = 0
+      const len = heap.length
+      while (true) {
+        const l = (idx << 1) + 1
+        const r = l + 1
+        let largest = idx
+        if (l < len && heap[l]! > heap[largest]!) largest = l
+        if (r < len && heap[r]! > heap[largest]!) largest = r
+        if (largest === idx) break
+        const tmp = heap[idx]!
+        heap[idx] = heap[largest]!
+        heap[largest] = tmp
+        idx = largest
+      }
+    }
+  }
+
+  const collected: { node: MarkdownStableSyntaxNode; dist: number }[] = []
+  const cutoff = () => (heap.length < k ? Number.POSITIVE_INFINITY : heap[0]!)
+
+  while (left >= 0 || right < count) {
+    const rightLb =
+      right < count ? nodes[right]!.rawRange.start - caret : Number.POSITIVE_INFINITY
+    const leftLb =
+      left >= 0 ? Math.max(0, caret - prefixMaxEnd[left]!) : Number.POSITIVE_INFINITY
+    const limit = cutoff()
+    if (rightLb > limit && leftLb > limit) break
+
+    if (leftLb <= rightLb && left >= 0) {
+      const node = nodes[left]!
+      const dist = distanceToCaret(node, caret)
+      if (dist <= limit) {
+        collected.push({ node, dist })
+        pushDist(dist)
+      }
+      left -= 1
+    } else if (right < count) {
+      const node = nodes[right]!
+      const dist = distanceToCaret(node, caret)
+      if (dist <= limit) {
+        collected.push({ node, dist })
+        pushDist(dist)
+      }
+      right += 1
+    }
+  }
+
+  collected.sort(
+    (a, b) => a.dist - b.dist || a.node.id.localeCompare(b.node.id),
+  )
+  const limit = Math.min(k, collected.length)
+  const result = new Array<MarkdownStableSyntaxNode>(limit)
+  for (let i = 0; i < limit; i += 1) {
+    result[i] = collected[i]!.node
+  }
+  return result
+}
+
 export const resolveMarkdownLiveVirtualWindow = (input: {
   readonly change?: { readonly from: number; readonly insert: string; readonly to: number }
   readonly documentIdentity: MarkdownDocumentIdentity
@@ -406,34 +523,31 @@ export const resolveMarkdownLiveVirtualWindow = (input: {
   }
 
   const nodeCount = projection.nodes.length
-  const rankedPairs = new Array<{ node: MarkdownStableSyntaxNode; dist: number }>(
-    nodeCount,
-  )
-  const living = new Set<string>()
-  for (let i = 0; i < nodeCount; i += 1) {
-    const node = projection.nodes[i]!
-    living.add(node.id)
-    rankedPairs[i] = { node, dist: distanceToCaret(node, caret) }
-  }
-  rankedPairs.sort(
-    (left, right) =>
-      left.dist - right.dist || left.node.id.localeCompare(right.node.id),
-  )
   const previous = new Set(input.previousMountedNodeIds ?? [])
-  const neighborhoodLimit = Math.min(8, nodeCount)
-  const neighborhood: string[] = new Array(neighborhoodLimit)
-  for (let i = 0; i < neighborhoodLimit; i += 1) {
-    neighborhood[i] = rankedPairs[i]!.node.id
-  }
-
   const remounted: string[] = []
   let retained: string[] = []
   let mounted: string[] = []
 
+  const resolveLiveNode = (id: string) => {
+    const res = projection.resolve(id)
+    return res.status === 'current' && res.node ? res.node : null
+  }
+
   if (input.origin === 'input') {
+    const neighborhoodLimit = Math.min(8, nodeCount)
+    const neighborhoodNodes = findTopKClosestNodes(
+      projection.nodes,
+      caret,
+      neighborhoodLimit,
+    )
+    const neighborhood: string[] = new Array(neighborhoodNodes.length)
+    for (let i = 0; i < neighborhoodNodes.length; i += 1) {
+      neighborhood[i] = neighborhoodNodes[i]!.id
+    }
+
     const remountSet = new Set<string>()
     for (const id of invalidated) {
-      if (!living.has(id) || remountSet.has(id)) continue
+      if (remountSet.has(id) || !resolveLiveNode(id)) continue
       remountSet.add(id)
       remounted.push(id)
       if (remounted.length >= MARKDOWN_LIVE_LAYOUT_BUDGET.maxRemountOnInput) break
@@ -441,7 +555,7 @@ export const resolveMarkdownLiveVirtualWindow = (input: {
     if (remounted.length < MARKDOWN_LIVE_LAYOUT_BUDGET.maxRemountOnInput) {
       for (let i = 0; i < neighborhood.length; i += 1) {
         const id = neighborhood[i]!
-        if (!living.has(id) || remountSet.has(id)) continue
+        if (remountSet.has(id)) continue
         remountSet.add(id)
         remounted.push(id)
         if (remounted.length >= MARKDOWN_LIVE_LAYOUT_BUDGET.maxRemountOnInput)
@@ -449,20 +563,31 @@ export const resolveMarkdownLiveVirtualWindow = (input: {
       }
     }
     for (const id of previous) {
-      if (living.has(id) && !remountSet.has(id)) retained.push(id)
+      if (!remountSet.has(id) && resolveLiveNode(id)) retained.push(id)
     }
     mounted = retained.concat(remounted)
     if (mounted.length > MARKDOWN_LIVE_LAYOUT_BUDGET.maxMountedNodes) {
-      const keep = new Set(neighborhood)
-      for (const id of remounted) keep.add(id)
+      // Only rank the candidate subset (keep ∪ previous), never all projection.nodes!
+      const candidateSet = new Set<string>(neighborhood)
+      for (const id of remounted) candidateSet.add(id)
+      for (const id of previous) candidateSet.add(id)
+      const rankedCandidates: { id: string; dist: number }[] = []
+      for (const id of candidateSet) {
+        const node = resolveLiveNode(id)
+        if (!node) continue
+        rankedCandidates.push({ id, dist: distanceToCaret(node, caret) })
+      }
+      rankedCandidates.sort((a, b) => a.dist - b.dist || a.id.localeCompare(b.id))
       mounted = []
       retained = []
-      for (let i = 0; i < rankedPairs.length; i += 1) {
-        const id = rankedPairs[i]!.node.id
-        if (!keep.has(id) && !previous.has(id)) continue
+      const cap = Math.min(
+        MARKDOWN_LIVE_LAYOUT_BUDGET.maxMountedNodes,
+        rankedCandidates.length,
+      )
+      for (let i = 0; i < cap; i += 1) {
+        const id = rankedCandidates[i]!.id
         mounted.push(id)
         if (previous.has(id) && !remountSet.has(id)) retained.push(id)
-        if (mounted.length >= MARKDOWN_LIVE_LAYOUT_BUDGET.maxMountedNodes) break
       }
     }
   } else {
@@ -470,8 +595,9 @@ export const resolveMarkdownLiveVirtualWindow = (input: {
       MARKDOWN_LIVE_LAYOUT_BUDGET.maxMountedNodes,
       nodeCount,
     )
-    for (let i = 0; i < mountLimit; i += 1) {
-      const id = rankedPairs[i]!.node.id
+    const topNodes = findTopKClosestNodes(projection.nodes, caret, mountLimit)
+    for (let i = 0; i < topNodes.length; i += 1) {
+      const id = topNodes[i]!.id
       mounted.push(id)
       if (previous.has(id)) retained.push(id)
       else remounted.push(id)

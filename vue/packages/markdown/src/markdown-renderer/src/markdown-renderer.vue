@@ -741,6 +741,11 @@ const materializeMarkdownWorkerResult = (
   units: readonly MarkdownRenderChunk[],
 ): MarkdownRuntimeChunkResult | null => {
   const metadata = result.metadata
+  const sourceBytes = utf8ByteLength(request.source)
+  const normalizedBytes =
+    result.normalizedSource === request.source
+      ? sourceBytes
+      : utf8ByteLength(result.normalizedSource)
   if (
     !matchesMarkdownRenderRequest(request, result) ||
     result.chunks !== units ||
@@ -754,9 +759,8 @@ const materializeMarkdownWorkerResult = (
     unboundBaseUrl(metadata.baseUrl) !== unboundBaseUrl(request.baseUrl) ||
     metadata.allowLatex !== (request.allowLatex !== false) ||
     metadata.allowMermaid !== (request.allowMermaid !== false) ||
-    metadata.sourceLength !== utf8ByteLength(request.source) ||
-    metadata.normalizedSourceLength !==
-      utf8ByteLength(result.normalizedSource) ||
+    metadata.sourceLength !== sourceBytes ||
+    metadata.normalizedSourceLength !== normalizedBytes ||
     metadata.featureCount !== result.features.length ||
     (result.placeholders.length > 0 &&
       metadata.placeholderCount !== result.placeholders.length) ||
@@ -767,30 +771,33 @@ const materializeMarkdownWorkerResult = (
   }
 
   let expectedOffset = 0
-  let combinedHtml = ''
+  let htmlCursor = 0
+  const fullHtml = result.html
   const chunkKeys = new Set<string>()
-  for (const chunk of result.chunks) {
-    const chunkByteLength = utf8ByteLength(chunk.html)
+  for (let i = 0; i < result.chunks.length; i += 1) {
+    const chunk = result.chunks[i]!
+    const chunkHtml = chunk.html
     if (
       typeof chunk.key !== 'string' ||
       chunkKeys.has(chunk.key) ||
       !markdownChunkKindPattern.test(chunk.kind) ||
-      typeof chunk.html !== 'string' ||
+      typeof chunkHtml !== 'string' ||
       !Number.isFinite(chunk.estimatedSize) ||
       chunk.estimatedSize <= 0 ||
       chunk.htmlStartOffset !== expectedOffset ||
-      chunk.htmlEndOffset !== expectedOffset + chunkByteLength
+      !fullHtml.startsWith(chunkHtml, htmlCursor)
     ) {
+      return null
+    }
+    const chunkByteLength = utf8ByteLength(chunkHtml)
+    if (chunk.htmlEndOffset !== expectedOffset + chunkByteLength) {
       return null
     }
     chunkKeys.add(chunk.key)
     expectedOffset = chunk.htmlEndOffset
-    combinedHtml += chunk.html
+    htmlCursor += chunkHtml.length
   }
-  if (
-    combinedHtml !== result.html ||
-    expectedOffset !== utf8ByteLength(result.html)
-  ) {
+  if (htmlCursor !== fullHtml.length) {
     return null
   }
 
