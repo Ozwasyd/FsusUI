@@ -167,10 +167,10 @@ export const motionCssVars = {
 } as const
 
 export const viewTransitionTokens = {
-  duration: motionCssVars.patterns.decel.long.duration,
-  sharedDuration: motionCssVars.patterns.standard.long.duration,
-  easing: motionCssVars.patterns.decel.long.easing,
-  sharedEasing: motionCssVars.patterns.standard.long.easing,
+  duration: 'var(--fsus-motion-decel-long, 300ms)',
+  sharedDuration: 'var(--fsus-motion-standard-long, 360ms)',
+  easing: 'var(--fsus-motion-decel, cubic-bezier(0, 0, 0.2, 1))',
+  sharedEasing: 'var(--fsus-motion-standard, cubic-bezier(0.4, 0, 0.2, 1))',
   isolation: 'isolate',
   zIndex: 'var(--fsus-view-transition-z-index, 2147483000)',
 } as const
@@ -183,10 +183,10 @@ export const motionTokenAliases = {
   panel: 'var(--fsus-motion-panel, 360ms)',
   overlay: 'var(--fsus-motion-overlay, 260ms)',
   route: 'var(--fsus-motion-duration-route, 240ms)',
-  standardEase: motionCssVars.patterns.standard.short.easing,
-  emphasizedEase: motionCssVars.patterns.emphasized.short.easing,
-  decelEase: motionCssVars.patterns.decel.short.easing,
-  accelEase: motionCssVars.patterns.accel.short.easing,
+  standardEase: 'var(--fsus-motion-standard, cubic-bezier(0.4, 0, 0.2, 1))',
+  emphasizedEase: 'var(--fsus-motion-emphasized, cubic-bezier(0.2, 0, 0, 1))',
+  decelEase: 'var(--fsus-motion-decel, cubic-bezier(0, 0, 0.2, 1))',
+  accelEase: 'var(--fsus-motion-accel, cubic-bezier(0.4, 0, 1, 1))',
 } as const
 
 // Helper: resolve a preset's pattern-tier bundle.

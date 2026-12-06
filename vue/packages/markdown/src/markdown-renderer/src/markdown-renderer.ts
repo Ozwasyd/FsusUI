@@ -19,7 +19,7 @@ export const resolveMarkdownWorkerScriptUrl = (
   trustedScriptUrlFactory?: MarkdownTrustedScriptUrlFactory,
 ) => trustedScriptUrlFactory?.(moduleUrl) ?? moduleUrl
 
-export const markdownRendererProps = buildProps({
+export const markdownRendererProps = /*#__PURE__*/ buildProps({
   content: {
     type: String,
     default: '',

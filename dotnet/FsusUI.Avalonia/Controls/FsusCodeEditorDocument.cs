@@ -65,11 +65,19 @@ public sealed class FsusCodeEditorSelectionChangedEventArgs(
 internal sealed class FsusCodeEditorDocumentMap
 {
   private readonly int[] lineStarts;
+  private readonly int splitLine;
+  private readonly int suffixDelta;
 
-  private FsusCodeEditorDocumentMap(string text, int[] lineStarts)
+  private FsusCodeEditorDocumentMap(
+    string text,
+    int[] lineStarts,
+    int splitLine,
+    int suffixDelta)
   {
     Text = text;
     this.lineStarts = lineStarts;
+    this.splitLine = splitLine;
+    this.suffixDelta = suffixDelta;
   }
 
   public string Text { get; }
@@ -99,7 +107,155 @@ internal sealed class FsusCodeEditorDocumentMap
       pos = offset + 1;
       starts.Add(pos);
     }
-    return new(text, starts.ToArray());
+    var array = starts.ToArray();
+    return new(text, array, array.Length, 0);
+  }
+
+  public FsusCodeEditorDocumentMap ApplyEdit(
+    string newText,
+    int from,
+    int to,
+    string insert)
+  {
+    ArgumentNullException.ThrowIfNull(newText);
+    ArgumentNullException.ThrowIfNull(insert);
+    var oldText = Text;
+    if (from < 0 || to < from || to > oldText.Length ||
+      oldText.Length - (to - from) + insert.Length != newText.Length)
+    {
+      return Create(newText);
+    }
+
+    var delta = insert.Length - (to - from);
+    var removedHasBreak = to > from && oldText.AsSpan(from, to - from).IndexOfAny(LineBreakChars) >= 0;
+    var insertedHasBreak = insert.Length > 0 && insert.AsSpan().IndexOfAny(LineBreakChars) >= 0;
+    var precededByCr = from > 0 && oldText[from - 1] == '\r';
+
+    if (!removedHasBreak && !insertedHasBreak && !precededByCr)
+    {
+      if (delta == 0)
+      {
+        return new(newText, lineStarts, splitLine, suffixDelta);
+      }
+      var nextSplit = FindLineIndex(from) + 1;
+      if (nextSplit >= lineStarts.Length)
+      {
+        return new(newText, lineStarts, splitLine, suffixDelta);
+      }
+      if (suffixDelta == 0)
+      {
+        return new(newText, lineStarts, nextSplit, delta);
+      }
+      if (nextSplit == splitLine)
+      {
+        return new(newText, lineStarts, splitLine, suffixDelta + delta);
+      }
+      var flattened = new int[lineStarts.Length];
+      Array.Copy(lineStarts, 0, flattened, 0, splitLine);
+      for (var i = splitLine; i < lineStarts.Length; i += 1)
+      {
+        flattened[i] = lineStarts[i] + suffixDelta;
+      }
+      return new(newText, flattened, nextSplit, delta);
+    }
+
+    var scanFrom = precededByCr ? from - 1 : from;
+    var oldScanTo = to < oldText.Length && oldText[to] == '\n' ? to + 1 : to;
+    var newScanTo = from + insert.Length + (oldScanTo - to);
+
+    var prefixCount = FindLineIndex(scanFrom) + 1;
+    var suffixStart = FindLineIndex(oldScanTo) + 1;
+    var suffixCount = lineStarts.Length - suffixStart;
+
+    List<int>? middle = null;
+    var newSpan = newText.AsSpan();
+    var pos = scanFrom;
+    while (pos < newScanTo)
+    {
+      var rel = newSpan.Slice(pos, newScanTo - pos).IndexOfAny(LineBreakChars);
+      if (rel < 0)
+      {
+        break;
+      }
+      var offset = pos + rel;
+      if (newSpan[offset] == '\r' && offset + 1 < newScanTo && newSpan[offset + 1] == '\n')
+      {
+        offset += 1;
+      }
+      pos = offset + 1;
+      middle ??= new List<int>(4);
+      middle.Add(pos);
+    }
+
+    var middleCount = middle?.Count ?? 0;
+    var result = new int[prefixCount + middleCount + suffixCount];
+    if (suffixDelta == 0 || prefixCount <= splitLine)
+    {
+      Array.Copy(lineStarts, 0, result, 0, prefixCount);
+    }
+    else
+    {
+      Array.Copy(lineStarts, 0, result, 0, splitLine);
+      for (var i = splitLine; i < prefixCount; i += 1)
+      {
+        result[i] = lineStarts[i] + suffixDelta;
+      }
+    }
+
+    if (middle is not null)
+    {
+      for (var i = 0; i < middleCount; i += 1)
+      {
+        result[prefixCount + i] = middle[i];
+      }
+    }
+
+    var midEnd = prefixCount + middleCount;
+    if (suffixCount == 0)
+    {
+      return new(newText, result, result.Length, 0);
+    }
+
+    if (suffixDelta == 0)
+    {
+      Array.Copy(lineStarts, suffixStart, result, midEnd, suffixCount);
+      return new(newText, result, midEnd, delta);
+    }
+
+    if (suffixStart >= splitLine)
+    {
+      Array.Copy(lineStarts, suffixStart, result, midEnd, suffixCount);
+      return new(newText, result, midEnd, suffixDelta + delta);
+    }
+
+    var unshiftedCount = splitLine - suffixStart;
+    for (var i = 0; i < unshiftedCount; i += 1)
+    {
+      result[midEnd + i] = lineStarts[suffixStart + i] + delta;
+    }
+    var combinedDelta = suffixDelta + delta;
+    for (var i = splitLine; i < lineStarts.Length; i += 1)
+    {
+      result[midEnd + (i - suffixStart)] = lineStarts[i] + combinedDelta;
+    }
+    return new(newText, result, result.Length, 0);
+  }
+
+  private int EffectiveLineStart(int index) =>
+    index >= splitLine ? lineStarts[index] + suffixDelta : lineStarts[index];
+
+  private int FindLineIndex(int offset)
+  {
+    int index;
+    if (suffixDelta == 0 || splitLine >= lineStarts.Length || offset < lineStarts[splitLine] + suffixDelta)
+    {
+      index = Array.BinarySearch(lineStarts, 0, splitLine, offset);
+    }
+    else
+    {
+      index = Array.BinarySearch(lineStarts, splitLine, lineStarts.Length - splitLine, offset - suffixDelta);
+    }
+    return index < 0 ? ~index - 1 : index;
   }
 
   public FsusCodeEditorPosition GetPosition(int offset)
@@ -108,12 +264,8 @@ internal sealed class FsusCodeEditorDocumentMap
     {
       throw new ArgumentOutOfRangeException(nameof(offset));
     }
-    var index = Array.BinarySearch(lineStarts, offset);
-    if (index < 0)
-    {
-      index = ~index - 1;
-    }
-    return new(offset, index + 1, offset - lineStarts[index] + 1);
+    var index = FindLineIndex(offset);
+    return new(offset, index + 1, offset - EffectiveLineStart(index) + 1);
   }
 
   public int GetOffset(int line, int column)
@@ -126,7 +278,7 @@ internal sealed class FsusCodeEditorDocumentMap
     {
       throw new ArgumentOutOfRangeException(nameof(column));
     }
-    var lineStart = lineStarts[line - 1];
+    var lineStart = EffectiveLineStart(line - 1);
     var contentEnd = GetLineContentEnd(line);
     var offset = lineStart + column - 1;
     if (offset > contentEnd)
@@ -142,7 +294,7 @@ internal sealed class FsusCodeEditorDocumentMap
     {
       throw new ArgumentOutOfRangeException(nameof(line));
     }
-    return lineStarts[line - 1];
+    return EffectiveLineStart(line - 1);
   }
 
   public int GetLineEnd(int line)
@@ -151,13 +303,14 @@ internal sealed class FsusCodeEditorDocumentMap
     {
       throw new ArgumentOutOfRangeException(nameof(line));
     }
-    return line == LineCount ? Text.Length : lineStarts[line];
+    return line == LineCount ? Text.Length : EffectiveLineStart(line);
   }
 
   public int GetLineContentEnd(int line)
   {
     var end = GetLineEnd(line);
-    while (end > GetLineStart(line) && Text[end - 1] is '\r' or '\n')
+    var start = GetLineStart(line);
+    while (end > start && Text[end - 1] is '\r' or '\n')
     {
       end -= 1;
     }

@@ -1,5 +1,5 @@
 import { defineComponent, h, ref, type PropType } from 'vue'
-import FsusButton from '../button/FsusButton.vue'
+import FsusButton from '../button/button-base.vue'
 import FsusInput from '../input/FsusInput.vue'
 
 export type FsusPerceptionChallengeKind =

@@ -97,6 +97,9 @@ public class FsusVirtualList : ContentControl
   private FsusVirtualListState state = FsusVirtualListState.Ready;
   private string? lastAutomationName;
   private string? lastAutomationStatus;
+  private string? lastAutoStatusStateName;
+  private int lastAutoStatusItemCount = -1;
+  private int lastAutoStatusFocusedIndex = -1;
   private string? lastStateName;
   private bool lastVirtualized;
   private bool lastVariableSize;
@@ -188,6 +191,7 @@ public class FsusVirtualList : ContentControl
   public IReadOnlyList<FsusVirtualListItem> LoadedItems => loadedItems;
   public IReadOnlyCollection<FsusVirtualListItemContainer> RealizedContainers => realizedContainers.Values;
   internal Action<FsusVirtualListItemContainer, int>? ContainerPrepared { get; set; }
+  internal Action<FsusVirtualListItemContainer>? ContainerRecycled { get; set; }
   internal Func<int, object?, object?>? RecyclingItemProvider { get; set; }
   public string DisplayText =>
     State switch
@@ -498,9 +502,22 @@ public class FsusVirtualList : ContentControl
       return false;
     }
 
-    var anchor = realizedItems.FirstOrDefault(item => item.Offset <= ScrollOffset && item.Offset + item.Size > ScrollOffset);
-    var remaining = retainedItemKeys.Values.ToHashSet(StringComparer.Ordinal);
-    var indices = new Dictionary<string, int>(StringComparer.Ordinal);
+    FsusRealizedVirtualItem? anchor = null;
+    for (var i = 0; i < realizedItems.Count; i += 1)
+    {
+      var item = realizedItems[i];
+      if (item.Offset <= ScrollOffset && item.Offset + item.Size > ScrollOffset)
+      {
+        anchor = item;
+        break;
+      }
+    }
+    var remaining = new HashSet<string>(retainedItemKeys.Count, StringComparer.Ordinal);
+    foreach (var value in retainedItemKeys.Values)
+    {
+      remaining.Add(value);
+    }
+    var indices = new Dictionary<string, int>(remaining.Count, StringComparer.Ordinal);
     for (var index = 0; index < ItemCount && remaining.Count > 0; index++)
     {
       var key = ResolveKey(index);
@@ -516,34 +533,42 @@ public class FsusVirtualList : ContentControl
         : null;
 
     CancelPendingLoad();
-    var measurements = measurementOrder
-      .Where(measurementCache.ContainsKey)
-      .Select(index => (Index: FindSurvivor(index), Size: measurementCache[index]))
-      .ToArray();
+    var measurements = new List<(int Index, double Size)>(measurementCache.Count);
+    foreach (var index in measurementOrder)
+    {
+      if (measurementCache.TryGetValue(index, out var size) && FindSurvivor(index) is int nextIndex)
+      {
+        measurements.Add((nextIndex, size));
+      }
+    }
     measurementCache.Clear();
     measurementOrder.Clear();
-    foreach (var measurement in measurements)
+    for (var i = 0; i < measurements.Count; i += 1)
     {
-      if (measurement.Index is int index)
-      {
-        measurementCache[index] = measurement.Size;
-        measurementOrder.Enqueue(index);
-      }
+      var (index, size) = measurements[i];
+      measurementCache[index] = size;
+      measurementOrder.Enqueue(index);
     }
     variableSizeIndex.Ensure(0, FixedItemSize, measurementCache);
     EnsureVariableIndex();
 
-    var loaded = loadedItems.Select(item => (Item: item, Index: FindSurvivor(item.Index))).ToArray();
+    var loaded = new List<(FsusVirtualListItem Item, int Index)>(loadedItems.Count);
+    for (var i = 0; i < loadedItems.Count; i += 1)
+    {
+      var item = loadedItems[i];
+      if (FindSurvivor(item.Index) is int nextIndex)
+      {
+        loaded.Add((item, nextIndex));
+      }
+    }
     loadedItems.Clear();
     loadedItemsByIndex.Clear();
-    foreach (var item in loaded)
+    for (var i = 0; i < loaded.Count; i += 1)
     {
-      if (item.Index is int index)
-      {
-        var shifted = item.Item with { Index = index };
-        loadedItems.Add(shifted);
-        loadedItemsByIndex[index] = shifted;
-      }
+      var (item, index) = loaded[i];
+      var shifted = item with { Index = index };
+      loadedItems.Add(shifted);
+      loadedItemsByIndex[index] = shifted;
     }
 
     FocusedIndex = FindSurvivor(FocusedIndex) ?? FocusedIndex;
@@ -755,7 +780,7 @@ public class FsusVirtualList : ContentControl
     {
       var items = await SourceProvider(
         new FsusVirtualWindow(
-          realizedItems.FirstOrDefault()?.Index ?? 0,
+          realizedItems.Count > 0 ? realizedItems[0].Index : 0,
           Math.Max(1, realizedItems.Count == 0 ? ResolveVisibleCount() : realizedItems.Count)),
         cancellation.Token);
       if (cancellation.IsCancellationRequested || version != loadVersion)
@@ -763,7 +788,12 @@ public class FsusVirtualList : ContentControl
         return false;
       }
 
-      var boundedItems = items.Take(Math.Max(1, LoadedWindowLimit)).ToArray();
+      var bound = Math.Min(items.Count, Math.Max(1, LoadedWindowLimit));
+      var boundedItems = new FsusVirtualListItem[bound];
+      for (var i = 0; i < bound; i += 1)
+      {
+        boundedItems[i] = items[i];
+      }
       await CommitOnUiThreadAsync(() =>
       {
         if (cancellation.IsCancellationRequested || version != loadVersion)
@@ -896,6 +926,7 @@ public class FsusVirtualList : ContentControl
 
   private void RecycleContainer(FsusVirtualListItemContainer container)
   {
+    ContainerRecycled?.Invoke(container);
     container.Recycle();
     if (containerPool.Count < Math.Max(0, ContainerPoolLimit))
     {
@@ -1038,12 +1069,20 @@ public class FsusVirtualList : ContentControl
       AutomationProperties.SetControlTypeOverride(this, AutomationControlType.List);
       AutomationUpdateCount++;
     }
-    var automationStatus = $"{stateName}, {ItemCount.ToString(CultureInfo.InvariantCulture)} items, focus {(FocusedIndex + 1).ToString(CultureInfo.InvariantCulture)} of {Math.Max(1, ItemCount).ToString(CultureInfo.InvariantCulture)}";
-    if (!string.Equals(lastAutomationStatus, automationStatus, StringComparison.Ordinal))
+    if (lastAutoStatusItemCount != ItemCount ||
+      lastAutoStatusFocusedIndex != FocusedIndex ||
+      !string.Equals(lastAutoStatusStateName, stateName, StringComparison.Ordinal))
     {
-      AutomationProperties.SetItemStatus(this, automationStatus);
-      lastAutomationStatus = automationStatus;
-      AutomationUpdateCount++;
+      lastAutoStatusItemCount = ItemCount;
+      lastAutoStatusFocusedIndex = FocusedIndex;
+      lastAutoStatusStateName = stateName;
+      var automationStatus = $"{stateName}, {ItemCount.ToString(CultureInfo.InvariantCulture)} items, focus {(FocusedIndex + 1).ToString(CultureInfo.InvariantCulture)} of {Math.Max(1, ItemCount).ToString(CultureInfo.InvariantCulture)}";
+      if (!string.Equals(lastAutomationStatus, automationStatus, StringComparison.Ordinal))
+      {
+        AutomationProperties.SetItemStatus(this, automationStatus);
+        lastAutomationStatus = automationStatus;
+        AutomationUpdateCount++;
+      }
     }
   }
 

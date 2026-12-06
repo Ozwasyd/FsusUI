@@ -1408,7 +1408,7 @@ export const resolveMarkdownEditorLocaleFromLanguage = (
 }
 
 export const defaultMarkdownEditorLocaleText: MarkdownEditorLocaleText =
-  resolveMarkdownEditorLocaleFromLanguage(English)
+  /*#__PURE__*/ resolveMarkdownEditorLocaleFromLanguage(English)
 
 export type MarkdownEditorLocaleMutationKind =
   | 'hardcoded-copy'
@@ -1850,7 +1850,8 @@ const prefixSelectedLines = (
   )
 }
 
-export const defaultMarkdownEditorCommands: readonly MarkdownEditorCommand[] = [
+export const defaultMarkdownEditorCommands: readonly MarkdownEditorCommand[] =
+  /*#__PURE__*/ (() => [
   {
     key: 'bold',
     label: 'bold',
@@ -2016,7 +2017,7 @@ export const defaultMarkdownEditorCommands: readonly MarkdownEditorCommand[] = [
     run: () => ({ focus: 'surface', surface: 'anchor-properties' }),
   },
   ...createMarkdownTableCommands(),
-]
+])()
 
 export const isMarkdownEditorCommandVisible = (
   command: MarkdownEditorCommand,
@@ -2082,7 +2083,7 @@ export const runMarkdownEditorCommand = async (
   return await command.run(context)
 }
 
-export const markdownEditorProps = buildProps({
+export const markdownEditorProps = /*#__PURE__*/ buildProps({
   modelValue: {
     type: String,
     default: '',

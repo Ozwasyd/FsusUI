@@ -26,7 +26,7 @@ import {
   FsusIconDoubleRight,
 } from '@fsusui/icons'
 import FsusPopover from '../popover/FsusPopover.vue'
-import FsusButton from '../button/FsusButton.vue'
+import FsusButton from '../button/button-base.vue'
 import {
   DELTA_KEY_MAP,
   HOUR_LABELS,

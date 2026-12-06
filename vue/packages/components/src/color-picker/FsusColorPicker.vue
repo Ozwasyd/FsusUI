@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useFsusLocale, type FsusSize } from '@fsusui/core'
 import FsusPopover from '../popover/FsusPopover.vue'
-import FsusButton from '../button/FsusButton.vue'
+import FsusButton from '../button/button-base.vue'
 import {
   COLOR_PICKER_FORMATS as COLOR_FORMATS,
   DEFAULT_COLOR_PICKER_PREDEFINE as DEFAULT_PREDEFINE_COLORS,

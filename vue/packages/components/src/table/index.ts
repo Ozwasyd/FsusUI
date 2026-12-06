@@ -156,15 +156,20 @@ export const FsusTable = defineComponent({
     const sortedData = computed(() =>
       sortTableRows(filteredData.value, state.sortKey.value, state.sortOrder.value),
     )
-    const hasTreeData = computed(() => hasTreeChildren(sortedData.value, props.childrenKey))
+    const hasTreeData = computed(() => hasTreeChildren(props.data, props.childrenKey))
     const flatRows = computed(() =>
-      flattenTreeRows(
-        sortedData.value,
-        props.rowKey,
-        props.childrenKey,
-        state.treeExpandedKeys.value,
-        hasTreeData.value,
-      ),
+      hasTreeData.value
+        ? flattenTreeRows(
+            sortedData.value,
+            props.rowKey,
+            props.childrenKey,
+            state.treeExpandedKeys.value,
+            true,
+          )
+        : [],
+    )
+    const totalRowCount = computed(() =>
+      hasTreeData.value ? flatRows.value.length : sortedData.value.length,
     )
 
     const isVirtualized = computed(() =>
@@ -172,7 +177,7 @@ export const FsusTable = defineComponent({
         height: props.height,
         expandable: props.expandable,
         hasSpanMethod: Boolean(props.spanMethod),
-        rowCount: flatRows.value.length,
+        rowCount: totalRowCount.value,
         virtualThreshold: props.virtualThreshold,
       }),
     )
@@ -180,7 +185,7 @@ export const FsusTable = defineComponent({
     const visibleSlice = computed<ReturnType<typeof computeVisibleSlice>>((previous) => {
       const next = computeVisibleSlice({
         virtualized: isVirtualized.value,
-        rowCount: flatRows.value.length,
+        rowCount: totalRowCount.value,
         scrollTop: isVirtualized.value ? state.scrollTop.value : 0,
         rowHeight: props.rowHeight,
         viewportPx: viewportPx.value,
@@ -197,7 +202,11 @@ export const FsusTable = defineComponent({
       return next
     })
 
-    const { allSelected, toggleAll } = state.createSelectionHelpers(flatRows)
+    const { allSelected, toggleAll } = state.createSelectionHelpers(
+      flatRows,
+      sortedData,
+      hasTreeData,
+    )
 
     const summaryValues = computed(() => {
       if (!props.showSummary) return []
@@ -220,11 +229,30 @@ export const FsusTable = defineComponent({
     return () => {
       const cols = leafColumns.value
       const slice = visibleSlice.value
-      const allFlat = flatRows.value
-      const rows =
-        slice.start === 0 && slice.end === allFlat.length
-          ? allFlat
-          : allFlat.slice(slice.start, slice.end)
+      let rows: ReturnType<typeof flattenTreeRows>
+      if (hasTreeData.value) {
+        const allFlat = flatRows.value
+        rows =
+          slice.start === 0 && slice.end === allFlat.length
+            ? allFlat
+            : allFlat.slice(slice.start, slice.end)
+      } else {
+        const sorted = sortedData.value
+        const rk = props.rowKey
+        const count = Math.max(0, slice.end - slice.start)
+        rows = new Array(count)
+        for (let i = 0; i < count; i += 1) {
+          const idx = slice.start + i
+          const row = sorted[idx]!
+          rows[i] = {
+            row,
+            key: row[rk] ?? String(idx),
+            depth: 0,
+            hasChildren: false,
+            treeExpanded: false,
+          }
+        }
+      }
       const totalColCount = cols.length + (props.selectable ? 1 : 0) + (props.expandable ? 1 : 0)
       const isHorizontallyScrollable =
         state.canScrollLeft.value || state.canScrollRight.value

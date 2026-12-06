@@ -124,41 +124,68 @@ export function useEditorToolbarCommands(
     textareaRef,
   } = options
 
-  const identityPositionMap = computed(() =>
-    editorProjection.value
-      ? createMarkdownEditorPositionMap([], {
-          documentIdentity,
-          projection: editorProjection.value,
-          source: editorValue.value,
-        })
-      : undefined,
-  )
+  const commandContext = computed(() => {
+    const mode = currentMode.value
+    const readonly = editingBlocked.value
+    const revision = editorRevision.value
+    const selection = editorSelection.value
+    const value = kernel.value
+    let hasProjection = false
+    let cachedProjection: MarkdownStableProjection | undefined
+    let hasPositionMap = false
+    let cachedPositionMap: ReturnType<typeof createMarkdownEditorPositionMap> | undefined
+    let hasSyntax = false
+    let cachedSyntax: ReturnType<typeof resolveMarkdownEditorSyntaxContext> | undefined
 
-  const commandContext = computed(() => ({
-    dispatch: {
-      dispatch: (transaction: MarkdownEditorTransaction) =>
-        dispatchTransaction(transaction),
-    },
-    documentIdentity,
-    mode: currentMode.value,
-    ...(editorProjection.value
-      ? {
-          positionMap: identityPositionMap.value,
-          projection: editorProjection.value,
+    const readProjection = () => {
+      if (!hasProjection) {
+        cachedProjection = editorProjection.value
+        hasProjection = true
+      }
+      return cachedProjection
+    }
+
+    return {
+      dispatch: {
+        dispatch: (transaction: MarkdownEditorTransaction) =>
+          dispatchTransaction(transaction),
+      },
+      documentIdentity,
+      mode,
+      get positionMap() {
+        if (!hasPositionMap) {
+          const projection = readProjection()
+          cachedPositionMap = projection
+            ? createMarkdownEditorPositionMap([], {
+                documentIdentity,
+                projection,
+                source: editorValue.value,
+              })
+            : undefined
+          hasPositionMap = true
         }
-      : {}),
-    readonly: editingBlocked.value,
-    revision: editorRevision.value,
-    selection: editorSelection.value,
-    signal: kernel.commandContextSignal,
-    syntax: editorProjection.value
-      ? resolveMarkdownEditorSyntaxContext(
-          editorProjection.value,
-          editorSelection.value,
-        )
-      : undefined,
-    value: kernel.value,
-  }))
+        return cachedPositionMap
+      },
+      get projection() {
+        return readProjection()
+      },
+      readonly,
+      revision,
+      selection,
+      signal: kernel.commandContextSignal,
+      get syntax() {
+        if (!hasSyntax) {
+          const projection = readProjection()
+          cachedSyntax = projection
+            ? resolveMarkdownEditorSyntaxContext(projection, selection)
+            : undefined
+          hasSyntax = true
+        }
+        return cachedSyntax
+      },
+      value,
+    }
+  })
 
   const commandSnapshot = computed(() => {
     void commandRuntimeVersion.value

@@ -150,20 +150,24 @@ public static class FsusMarkdownProjectionProducerContract
       return Reject(spanReason);
     }
 
-    var retired = new HashSet<string>(StringComparer.Ordinal);
-    foreach (var nodeId in production.RetiredNodeIds)
+    var retired = new HashSet<string>(production.RetiredNodeIds.Count, StringComparer.Ordinal);
+    for (var i = 0; i < production.RetiredNodeIds.Count; i += 1)
     {
+      var nodeId = production.RetiredNodeIds[i];
       if (string.IsNullOrWhiteSpace(nodeId) || !retired.Add(nodeId))
       {
         return Reject("invalid-retired-node-id");
       }
     }
-    var currentIds = snapshot.Spans
-      .Select(span => span.NodeId)
-      .ToHashSet(StringComparer.Ordinal);
-    if (currentIds.Overlaps(retired))
+    var currentIds = new HashSet<string>(snapshot.Spans.Count, StringComparer.Ordinal);
+    for (var i = 0; i < snapshot.Spans.Count; i += 1)
     {
-      return Reject("retired-node-id-reuse");
+      var nodeId = snapshot.Spans[i].NodeId;
+      currentIds.Add(nodeId);
+      if (retired.Count > 0 && retired.Contains(nodeId))
+      {
+        return Reject("retired-node-id-reuse");
+      }
     }
 
     if (production.PreviousSnapshot is { } previous)
@@ -247,10 +251,10 @@ public static class FsusMarkdownProjectionProducerContract
       }
       if (span.Kind == FsusMarkdownProjectionSpanKind.SourceFallback &&
         (string.IsNullOrWhiteSpace(span.FallbackReason) ||
-          !string.Equals(
-            span.DisplayText,
-            snapshot.Source[span.SourceRange.Start..span.SourceRange.End],
-            StringComparison.Ordinal)))
+          !snapshot.Source.AsSpan(
+            span.SourceRange.Start,
+            span.SourceRange.End - span.SourceRange.Start)
+            .SequenceEqual(span.DisplayText.AsSpan())))
       {
         return "invalid-source-fallback";
       }
@@ -269,14 +273,17 @@ public static class FsusMarkdownProjectionProducerContract
     {
       return "invalid-previous-projection";
     }
-    var previousIds = previous.Spans
-      .Select(span => span.NodeId)
-      .ToHashSet(StringComparer.Ordinal);
+    var previousSpans = previous.Spans;
     if (previous.DocumentIdentity != current.DocumentIdentity)
     {
-      return previousIds.Overlaps(currentIds)
-        ? "cross-document-node-id-reuse"
-        : null;
+      for (var i = 0; i < previousSpans.Count; i += 1)
+      {
+        if (currentIds.Contains(previousSpans[i].NodeId))
+        {
+          return "cross-document-node-id-reuse";
+        }
+      }
+      return null;
     }
     if (previous.Revision > current.Revision ||
       (previous.Revision == current.Revision &&
@@ -284,10 +291,15 @@ public static class FsusMarkdownProjectionProducerContract
     {
       return "invalid-previous-revision";
     }
-    var removed = previousIds.Where(nodeId => !currentIds.Contains(nodeId));
-    return removed.All(retired.Contains)
-      ? null
-      : "missing-retired-node-id";
+    for (var i = 0; i < previousSpans.Count; i += 1)
+    {
+      var nodeId = previousSpans[i].NodeId;
+      if (!currentIds.Contains(nodeId) && !retired.Contains(nodeId))
+      {
+        return "missing-retired-node-id";
+      }
+    }
+    return null;
   }
 
   private static FsusMarkdownProjectionProducerValidationResult Reject(

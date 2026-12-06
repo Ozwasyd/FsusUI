@@ -39,28 +39,65 @@ public partial class FsusMarkdownEditor
 
     protected override IReadOnlyList<AutomationPeer>? GetChildrenCore()
     {
-      var atomicSpans = Editor.projection.Snapshot?.Spans
-        .Where(span => span.Kind == FsusMarkdownProjectionSpanKind.Atomic)
-        .ToArray() ?? [];
-      if (atomicSpans.Length == 0)
+      var spans = Editor.projection.Snapshot?.Spans;
+      if (spans is null || spans.Count == 0 || !Editor.projection.HasAtomicSpans)
       {
         return null;
       }
 
+      List<AutomationPeer>? peers = null;
       if (Editor.projectionView is { } view)
       {
         var visible = view.VisibleSourceRange;
-        atomicSpans = atomicSpans
-          .Where(span =>
-            span.SourceRange.End >= visible.Start &&
-            span.SourceRange.Start <= visible.End)
-          .ToArray();
+        var lo = 0;
+        var hi = spans.Count;
+        while (lo < hi)
+        {
+          var mid = lo + ((hi - lo) >> 1);
+          if (spans[mid].SourceRange.End < visible.Start)
+          {
+            lo = mid + 1;
+          }
+          else
+          {
+            hi = mid;
+          }
+        }
+        for (var i = lo; i < spans.Count; i += 1)
+        {
+          var span = spans[i];
+          if (span.SourceRange.Start > visible.End)
+          {
+            break;
+          }
+          if (span.Kind == FsusMarkdownProjectionSpanKind.Atomic)
+          {
+            peers ??= new List<AutomationPeer>(8);
+            peers.Add(new AtomicNodeAutomationPeer(new AtomicNodeControl(Editor, span)));
+            if (peers.Count >= AutomationAtomicNodeBudget)
+            {
+              break;
+            }
+          }
+        }
       }
-      return atomicSpans
-        .Take(AutomationAtomicNodeBudget)
-        .Select(span => (AutomationPeer)new AtomicNodeAutomationPeer(
-          new AtomicNodeControl(Editor, span)))
-        .ToArray();
+      else
+      {
+        for (var i = 0; i < spans.Count; i += 1)
+        {
+          var span = spans[i];
+          if (span.Kind == FsusMarkdownProjectionSpanKind.Atomic)
+          {
+            peers ??= new List<AutomationPeer>(8);
+            peers.Add(new AtomicNodeAutomationPeer(new AtomicNodeControl(Editor, span)));
+            if (peers.Count >= AutomationAtomicNodeBudget)
+            {
+              break;
+            }
+          }
+        }
+      }
+      return peers is null ? [] : peers.ToArray();
     }
   }
 

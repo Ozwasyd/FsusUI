@@ -549,9 +549,9 @@ export const FsusSelect = defineComponent({
         return defaultSlotVNodes
       }
       let lazySlotLabelMap: Map<FsusSelectPrimitive, string> | null = null
-      const labelMap = optionLabelMap.value
+      const labelMap = hasValue ? optionLabelMap.value : null
       const resolveLabel = (val: FsusSelectPrimitive) => {
-        const mapped = labelMap.get(val)
+        const mapped = labelMap?.get(val)
         if (mapped !== undefined) return mapped
         if (props.options.length === 0) {
           if (lazySlotLabelMap === null) {

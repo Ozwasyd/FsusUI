@@ -87,6 +87,7 @@ export interface MarkdownWebLanguageController {
     readonly anchorMap?: MarkdownAnchorMap
     readonly config?: MarkdownLanguageToolConfig
     readonly getAnchorMap?: () => MarkdownAnchorMap | undefined
+    readonly getProjection?: () => MarkdownStableProjection | undefined
     readonly projection?: MarkdownStableProjection
     readonly projectionRevision?: number
     readonly revision: number
@@ -176,6 +177,7 @@ export const bindMarkdownWebLanguageTools = (
     readonly config?: MarkdownLanguageToolConfig
     readonly documentIdentity?: MarkdownEditorDocumentIdentity
     readonly getAnchorMap?: () => MarkdownAnchorMap | undefined
+    readonly getProjection?: () => MarkdownStableProjection | undefined
     readonly mode?: MarkdownEditorMode
     readonly projection?: MarkdownStableProjection
     readonly projectionRevision?: number
@@ -192,14 +194,43 @@ export const bindMarkdownWebLanguageTools = (
   let currentAnchorMap = options.anchorMap
   let currentAnchorMapGetter = options.getAnchorMap
   let currentProjection = options.projection
-  let currentProjectionRevision = options.projection
-    ? options.projectionRevision
-    : undefined
+  let currentProjectionGetter = options.getProjection
+  let currentProjectionRevision =
+    options.projection || options.getProjection
+      ? options.projectionRevision
+      : undefined
   let currentCapability = resolveMarkdownLanguageToolCapability(currentConfig)
+  let pendingContextInput:
+    | {
+        readonly disabled?: boolean
+        readonly isComposing?: boolean
+        readonly mode?: MarkdownEditorMode
+        readonly offset?: number
+        readonly readonly?: boolean
+        readonly selection?: MarkdownEditorSelection
+      }
+    | undefined
   let currentSession: MarkdownLanguageToolSession | null = null
   let cachedBaseConfig = currentConfig
   let cachedBaseCapability = currentCapability
   let lastAppliedAttrKey = ''
+
+  const resolveProjection = () => {
+    if (!currentProjection && currentProjectionGetter) {
+      currentProjection = currentProjectionGetter()
+      if (!currentProjection) currentProjectionRevision = undefined
+    }
+    return currentProjection
+  }
+
+  const resolveCurrentCapability = () => {
+    if (pendingContextInput) {
+      const pending = pendingContextInput
+      pendingContextInput = undefined
+      currentCapability = localCapability(pending)
+    }
+    return currentCapability
+  }
 
   const baseCapability = () => {
     if (cachedBaseConfig !== currentConfig) {
@@ -245,7 +276,7 @@ export const bindMarkdownWebLanguageTools = (
       isComposing: input.isComposing,
       mode: input.mode ?? currentMode,
       offset: input.offset,
-      projection: currentProjection,
+      projection: resolveProjection(),
       readonly: input.readonly,
       revision: currentRevision,
       selection: input.selection,
@@ -268,25 +299,26 @@ export const bindMarkdownWebLanguageTools = (
   const unavailableReasonFor = (
     kind: MarkdownLanguageToolSessionKind,
   ): MarkdownLanguageToolCommitResult['reason'] | undefined => {
+    const cap = resolveCurrentCapability()
     if (
-      currentCapability.status !== 'supported' ||
-      currentCapability.reason !== undefined
+      cap.status !== 'supported' ||
+      cap.reason !== undefined
     ) {
-      return currentCapability.reason ?? 'unsupported-platform'
+      return cap.reason ?? 'unsupported-platform'
     }
     if (
       kind === 'writing-tools' &&
-      currentCapability.nativeWritingTools === 'disabled'
+      cap.nativeWritingTools === 'disabled'
     ) {
       return 'disabled'
     }
-    if (kind === 'dictation' && !currentCapability.dictation) return 'disabled'
-    if (kind === 'autocorrect' && !currentCapability.autocorrect) {
+    if (kind === 'dictation' && !cap.dictation) return 'disabled'
+    if (kind === 'autocorrect' && !cap.autocorrect) {
       return 'disabled'
     }
     if (
       (kind === 'spellcheck' || kind === 'context-menu') &&
-      !currentCapability.spellcheck
+      !cap.spellcheck
     ) {
       return 'disabled'
     }
@@ -303,7 +335,8 @@ export const bindMarkdownWebLanguageTools = (
     const unavailableReason = unavailableReasonFor(kind)
     if (unavailableReason) return rejected(unavailableReason)
     const resolvedAnchorMap = currentAnchorMap ?? currentAnchorMapGetter?.()
-    if (!currentProjection || !resolvedAnchorMap) {
+    const resolvedProjection = resolveProjection()
+    if (!resolvedProjection || !resolvedAnchorMap) {
       return rejected('projection-unavailable')
     }
     if (currentProjectionRevision === undefined) {
@@ -319,7 +352,7 @@ export const bindMarkdownWebLanguageTools = (
       from,
       insert,
       kind,
-      projection: currentProjection,
+      projection: resolvedProjection,
       projectionRevision: currentProjectionRevision,
       revision: currentRevision,
       session: currentSession,
@@ -332,34 +365,34 @@ export const bindMarkdownWebLanguageTools = (
 
   return Object.freeze({
     get autocorrect() {
-      return currentCapability.autocorrect
+      return resolveCurrentCapability().autocorrect
     },
     get capability() {
-      return currentCapability
+      return resolveCurrentCapability()
     },
     get dictation() {
-      return currentCapability.dictation
+      return resolveCurrentCapability().dictation
     },
     get lang() {
-      return currentCapability.lang
+      return resolveCurrentCapability().lang
     },
     get nativeWritingTools() {
-      return currentCapability.nativeWritingTools
+      return resolveCurrentCapability().nativeWritingTools
     },
     get reason() {
-      return currentCapability.reason
+      return resolveCurrentCapability().reason
     },
     get session() {
       return currentSession
     },
     get spellcheck() {
-      return currentCapability.spellcheck
+      return resolveCurrentCapability().spellcheck
     },
     get spellcheckMode() {
-      return currentCapability.spellcheckMode
+      return resolveCurrentCapability().spellcheckMode
     },
     get status() {
-      return currentCapability.status
+      return resolveCurrentCapability().status
     },
 
     createSession,
@@ -378,6 +411,7 @@ export const bindMarkdownWebLanguageTools = (
 
     switchMode(nextMode: MarkdownEditorMode) {
       currentMode = nextMode
+      pendingContextInput = undefined
       currentCapability = localCapability({
         mode: nextMode,
         selection: selectionFrom(textarea),
@@ -390,6 +424,7 @@ export const bindMarkdownWebLanguageTools = (
       readonly anchorMap?: MarkdownAnchorMap
       readonly config?: MarkdownLanguageToolConfig
       readonly getAnchorMap?: () => MarkdownAnchorMap | undefined
+      readonly getProjection?: () => MarkdownStableProjection | undefined
       readonly projection?: MarkdownStableProjection
       readonly projectionRevision?: number
       readonly revision: number
@@ -401,10 +436,13 @@ export const bindMarkdownWebLanguageTools = (
       currentAnchorMap = input.anchorMap
       currentAnchorMapGetter = input.getAnchorMap
       currentProjection = input.projection
-      currentProjectionRevision = input.projection
-        ? input.projectionRevision
-        : undefined
+      currentProjectionGetter = input.getProjection
+      currentProjectionRevision =
+        input.projection || input.getProjection
+          ? input.projectionRevision
+          : undefined
       currentSession = null
+      pendingContextInput = undefined
       currentCapability = baseCapability()
       applyAttributes()
       return currentCapability
@@ -419,12 +457,17 @@ export const bindMarkdownWebLanguageTools = (
       readonly selection?: MarkdownEditorSelection
     }) {
       if (input.mode !== undefined) currentMode = input.mode
-      currentCapability = localCapability(input)
       // Context suppression remains local; do not disable the textarea globally.
-      const baseSpellcheck = baseCapability().spellcheck
-      if (textarea.spellcheck !== baseSpellcheck) {
-        textarea.spellcheck = baseSpellcheck
+      const base = baseCapability()
+      if (textarea.spellcheck !== base.spellcheck) {
+        textarea.spellcheck = base.spellcheck
       }
+      if (!currentProjection && currentProjectionGetter) {
+        pendingContextInput = input
+        return base
+      }
+      pendingContextInput = undefined
+      currentCapability = localCapability(input)
       return currentCapability
     },
 

@@ -279,7 +279,25 @@ public sealed class FsusMarkdownProjectionMap
       return;
     }
 
-    var built = new List<Entry>(spanCount * 2 + 1);
+    var entryCount = 0;
+    var countCursor = 0;
+    for (var i = 0; i < spanCount; i += 1)
+    {
+      var range = spans[i].SourceRange;
+      if (range.Start > countCursor)
+      {
+        entryCount += 1;
+      }
+      entryCount += 1;
+      countCursor = range.End;
+    }
+    if (countCursor < sourceLength)
+    {
+      entryCount += 1;
+    }
+
+    var built = new Entry[entryCount];
+    var writeIdx = 0;
     var sourceCursor = 0;
     var visualCursor = 0;
     var anyHidden = false;
@@ -291,7 +309,7 @@ public sealed class FsusMarkdownProjectionMap
       if (spanStart > sourceCursor)
       {
         var gapLen = spanStart - sourceCursor;
-        built.Add(new(sourceCursor, spanStart, visualCursor, visualCursor + gapLen, false, false));
+        built[writeIdx++] = new(sourceCursor, spanStart, visualCursor, visualCursor + gapLen, false, false);
         visualCursor += gapLen;
       }
       var isHidden = span.Kind == FsusMarkdownProjectionSpanKind.HiddenMarker;
@@ -300,21 +318,21 @@ public sealed class FsusMarkdownProjectionMap
         anyHidden = true;
       }
       var visualLength = isHidden ? 0 : span.DisplayText.Length;
-      built.Add(new(
+      built[writeIdx++] = new(
         spanStart,
         spanEnd,
         visualCursor,
         visualCursor + visualLength,
         isHidden,
-        span.Kind == FsusMarkdownProjectionSpanKind.Atomic));
+        span.Kind == FsusMarkdownProjectionSpanKind.Atomic);
       sourceCursor = spanEnd;
       visualCursor += visualLength;
     }
     if (sourceCursor < sourceLength)
     {
-      built.Add(new(sourceCursor, sourceLength, visualCursor, visualCursor + (sourceLength - sourceCursor), false, false));
+      built[writeIdx++] = new(sourceCursor, sourceLength, visualCursor, visualCursor + (sourceLength - sourceCursor), false, false);
     }
-    entries = built.ToArray();
+    entries = built;
     hasHiddenEntries = anyHidden;
     VisualLength = entries.Length == 0 ? 0 : entries[^1].VisualEnd;
   }

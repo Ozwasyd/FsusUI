@@ -9,11 +9,9 @@ elif [[ -f "${HOME}/.cache/emsdk/emsdk_env.sh" ]]; then
   # shellcheck source=/dev/null
   source "${HOME}/.cache/emsdk/emsdk_env.sh"
 fi
-em++ -std=c++23 -O3 -flto \
+em++ -std=c++23 -Os -flto \
   -I "${SCRIPT_DIR}/include" \
   "${SCRIPT_DIR}/src/markdown_contract.cpp" \
-  "${SCRIPT_DIR}/src/markdown_latex.cpp" \
-  "${SCRIPT_DIR}/src/markdown_mermaid.cpp" \
   "${SCRIPT_DIR}/src/markdown_syntax_export.cpp" \
   -fno-exceptions -fno-rtti \
   -sSTANDALONE_WASM=1 \

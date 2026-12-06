@@ -118,10 +118,24 @@ export const useTableState = (
     emit('selectionChange', next)
   }
 
-  const createSelectionHelpers = (flatRows: ComputedRef<TableFlatRow[]>) => {
+  const createSelectionHelpers = (
+    flatRows: ComputedRef<TableFlatRow[]>,
+    sortedData?: ComputedRef<Record<string, any>[]>,
+    hasTreeData?: ComputedRef<boolean>,
+  ) => {
     const allSelected = computed(() => {
-      const rows = flatRows.value
       const sel = selectedSet.value
+      if (sortedData && hasTreeData && !hasTreeData.value) {
+        const rows = sortedData.value
+        if (rows.length === 0 || sel.size < rows.length) return false
+        const rk = props.rowKey
+        for (let i = 0; i < rows.length; i += 1) {
+          const row = rows[i]!
+          if (!sel.has(row[rk] ?? String(i))) return false
+        }
+        return true
+      }
+      const rows = flatRows.value
       if (rows.length === 0 || sel.size < rows.length) return false
       for (let i = 0; i < rows.length; i += 1) {
         if (!sel.has(rows[i]!.key)) return false
@@ -129,7 +143,20 @@ export const useTableState = (
       return true
     })
     const toggleAll = () => {
-      const next = allSelected.value ? [] : flatRows.value.map((r) => r.key)
+      let next: (string | number)[]
+      if (allSelected.value) {
+        next = []
+      } else if (sortedData && hasTreeData && !hasTreeData.value) {
+        const rows = sortedData.value
+        const rk = props.rowKey
+        next = new Array(rows.length)
+        for (let i = 0; i < rows.length; i += 1) {
+          const row = rows[i]!
+          next[i] = row[rk] ?? String(i)
+        }
+      } else {
+        next = flatRows.value.map((r) => r.key)
+      }
       emit('update:selectedKeys', next)
       emit('selectionChange', next)
     }

@@ -676,7 +676,11 @@ export const createMarkdownEditorProjection = (
   }
 
   const parserNodes = collectMarkdownSyntaxNodesFromParser(normalizedSource)
-  const directed = mergeMarkdownDirectiveSyntax(normalizedSource, parserNodes)
+  const directed = mergeMarkdownDirectiveSyntax(normalizedSource, parserNodes, {
+    embeds,
+    captions,
+    anchors,
+  })
 
   let alreadySorted = true
   const directedNodes = directed.nodes

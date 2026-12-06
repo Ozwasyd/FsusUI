@@ -99,17 +99,24 @@ public partial class FsusTree
         staleRowKeysScratch.Add(key);
       }
     }
+    var addedEstimate = flattenedNodes.Count - (renderedRows.Count - staleRowKeysScratch.Count);
+    var useBatchSync = staleRowKeysScratch.Count > 4 || addedEstimate > 4;
+
     for (var i = 0; i < staleRowKeysScratch.Count; i += 1)
     {
       var key = staleRowKeysScratch[i];
       var oldRow = renderedRows[key];
-      RowChildren.Remove(oldRow);
+      if (!useBatchSync)
+      {
+        RowChildren.Remove(oldRow);
+      }
       renderedRows.Remove(key);
       rowNodeViews.Remove(oldRow);
     }
 
     var resolvedMinHeight = ResolveRowMinHeight();
     var resolvedPadding = ResolveRowPadding();
+    Control[]? orderedRows = useBatchSync ? new Control[flattenedNodes.Count] : null;
     for (var index = 0; index < flattenedNodes.Count; index++)
     {
       var view = flattenedNodes[index];
@@ -119,7 +126,14 @@ public partial class FsusTree
         row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
         renderedRows.Add(context.Key, row);
         rowNodeViews[row] = view;
-        RowChildren.Insert(index, row);
+        if (orderedRows is not null)
+        {
+          orderedRows[index] = row;
+        }
+        else
+        {
+          RowChildren.Insert(index, row);
+        }
       }
       else
       {
@@ -127,17 +141,31 @@ public partial class FsusTree
           !ReferenceEquals(previous.Node, context.Node) || previous.Level != context.Level ||
           previous.Position != context.Position || previous.SetSize != context.SetSize)
         {
-          RowChildren.Remove(row);
+          if (orderedRows is null)
+          {
+            RowChildren.Remove(row);
+          }
           rowNodeViews.Remove(row);
           row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
           renderedRows[context.Key] = row;
           rowNodeViews[row] = view;
-          RowChildren.Insert(index, row);
+          if (orderedRows is not null)
+          {
+            orderedRows[index] = row;
+          }
+          else
+          {
+            RowChildren.Insert(index, row);
+          }
         }
         else
         {
           rowNodeViews[row] = view;
-          if (!ReferenceEquals(RowChildren[index], row))
+          if (orderedRows is not null)
+          {
+            orderedRows[index] = row;
+          }
+          else if (!ReferenceEquals(RowChildren[index], row))
           {
             RowChildren.Remove(row);
             RowChildren.Insert(index, row);
@@ -148,6 +176,18 @@ public partial class FsusTree
             UpdateNodeContentInPlace(row, view, context);
           }
         }
+      }
+    }
+    if (orderedRows is not null)
+    {
+      RowChildren.Clear();
+      if (!usingViewport)
+      {
+        rowsPanel.Children.AddRange(orderedRows);
+      }
+      else
+      {
+        virtualRows.AddRange(orderedRows);
       }
     }
     return true;

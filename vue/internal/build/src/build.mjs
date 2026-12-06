@@ -67,9 +67,23 @@ const resolveWorkspacePlugin = () => ({
 })
 
 const PURE_FACTORY_RE =
-  /(^|[^\w$.])(defineComponent|createFsusIcon|createStaticFsusIcon|createFsusUI)\s*\(/g
+  /(^|[^\w$.])(defineComponent|createFsusIcon|createStaticFsusIcon|createFsusUI|buildProps|definePropType|resolveMarkdownEditorLocaleFromLanguage)\s*\(/g
+const PURE_STATIC_CALL_RE =
+  /(^|[^\w$.])(Object\.freeze)\s*\(/g
+const PURE_NEW_RE =
+  /(^|[^\w$.])(new\s+(?:Set|Map|WeakMap|WeakSet|Int8Array|Int32Array|Uint8Array|Uint32Array|Float64Array|TextEncoder|TextDecoder|Intl\.Segmenter))\s*\(/g
 const LITERAL_SPREAD_RE =
   /\.\.\.\{\s*((?:[A-Za-z_$][\w$]*\s*:\s*(?:"[^"\\]*"|'[^'\\]*'|true|false|null|undefined|-?\d+(?:\.\d+)?)\s*,?\s*)+)\}/g
+
+const canAnnotatePure = (full, offset, prefixLen) => {
+  const before = full.slice(Math.max(0, offset - 24), offset + prefixLen)
+  return !(
+    /\/\*#__PURE__\*\/\s*$/.test(before) ||
+    /\bfunction\s+$/.test(before) ||
+    /\bimport\b/.test(before) ||
+    /\b(?:class|const|let|var)\s+$/.test(before)
+  )
+}
 
 const pureAnnotationsPlugin = () => ({
   name: 'fsusui-pure-annotations',
@@ -84,19 +98,24 @@ const pureAnnotationsPlugin = () => ({
       next.includes('defineComponent(') ||
       next.includes('createFsusIcon(') ||
       next.includes('createStaticFsusIcon(') ||
-      next.includes('createFsusUI(')
+      next.includes('createFsusUI(') ||
+      next.includes('buildProps(') ||
+      next.includes('definePropType(') ||
+      next.includes('resolveMarkdownEditorLocaleFromLanguage(')
     ) {
-      next = next.replace(PURE_FACTORY_RE, (match, prefix, fn, offset, full) => {
-        const before = full.slice(Math.max(0, offset - 20), offset + prefix.length)
-        if (
-          /\/\*#__PURE__\*\/\s*$/.test(before) ||
-          /\bfunction\s+$/.test(before) ||
-          /\bimport\b/.test(before)
-        ) {
-          return match
-        }
-        return `${prefix}/*#__PURE__*/ ${fn}(`
-      })
+      next = next.replace(PURE_FACTORY_RE, (match, prefix, fn, offset, full) =>
+        canAnnotatePure(full, offset, prefix.length) ? `${prefix}/*#__PURE__*/ ${fn}(` : match,
+      )
+    }
+    if (next.includes('Object.freeze(')) {
+      next = next.replace(PURE_STATIC_CALL_RE, (match, prefix, fn, offset, full) =>
+        canAnnotatePure(full, offset, prefix.length) ? `${prefix}/*#__PURE__*/ ${fn}(` : match,
+      )
+    }
+    if (next.includes('new ')) {
+      next = next.replace(PURE_NEW_RE, (match, prefix, expr, offset, full) =>
+        canAnnotatePure(full, offset, prefix.length) ? `${prefix}/*#__PURE__*/ ${expr}(` : match,
+      )
     }
     return next === code ? null : { code: next, map: null }
   },
@@ -160,11 +179,75 @@ async function buildPureEsm() {
     ],
   })
 
+  const wasmPkgPrefix = `${path.join(packagesDir, 'wasm').replaceAll('\\', '/')}/`
+  const manualChunks = (id) => {
+    const norm = id.replaceAll('\\', '/')
+    if (!norm.startsWith(wasmPkgPrefix)) return undefined
+    const rel = norm.slice(wasmPkgPrefix.length)
+    if (rel === 'markdown-runtime-error.ts') return 'markdown-runtime-error'
+    if (
+      rel === 'markdown-feature-output-gateway.ts' ||
+      rel === 'markdown-feature-output-gateway-version.ts'
+    ) {
+      return 'markdown-feature-output-gateway'
+    }
+    if (
+      rel === 'markdown.ts' ||
+      rel === 'runtime/assets.ts' ||
+      rel === 'runtime/emscripten.ts' ||
+      rel === 'runtime/utf8.ts' ||
+      rel === 'runtime/markdown-wasm-engine.ts' ||
+      rel === 'runtime/markdown-result-authority.ts' ||
+      rel === 'runtime/markdown-feature-activation.ts'
+    ) {
+      return 'markdown-core-runtime'
+    }
+    if (
+      rel === 'markdown-syntax-collect.ts' ||
+      rel === 'markdown/syntax-collect.generated.ts'
+    ) {
+      return 'markdown-syntax-collect'
+    }
+    if (
+      rel === 'markdown-anchor-owners.ts' ||
+      rel === 'markdown/anchor-owner.portable.mjs'
+    ) {
+      return 'markdown-anchor-owners'
+    }
+    if (
+      rel === 'markdown-editor-projection.ts' ||
+      rel === 'markdown-syntax-identity.ts' ||
+      rel === 'markdown-anchor-map.ts' ||
+      rel === 'markdown-source-coordinate-map.ts' ||
+      rel === 'markdown-source-coordinate-threads.ts' ||
+      rel === 'markdown-directive-syntax.ts' ||
+      rel === 'markdown-anchor-grammar.ts' ||
+      rel === 'markdown-embed-directive.ts' ||
+      rel === 'markdown-caption-directive.ts' ||
+      rel === 'markdown-projection-invalidation.ts' ||
+      rel === 'markdown-projection-worker.ts' ||
+      rel === 'markdown-syntax-consumers.ts'
+    ) {
+      return 'markdown-projection'
+    }
+    if (
+      rel === 'markdown-html-import.ts' ||
+      rel === 'markdown-html-convert.ts' ||
+      rel === 'markdown-search-model.ts' ||
+      rel === 'markdown-search-worker.ts' ||
+      rel === 'markdown-replace.ts'
+    ) {
+      return 'markdown-editor-tools'
+    }
+    return undefined
+  }
+
   await bundle.write({
     dir: distDir,
     format: 'esm',
     entryFileNames: '[name].mjs',
     chunkFileNames: 'chunks/[name]-[hash].mjs',
+    manualChunks,
     compact: true,
     minifyInternalExports: true,
   })

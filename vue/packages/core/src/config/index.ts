@@ -1,5 +1,6 @@
 import {
   computed,
+  effectScope,
   inject,
   provide,
   ref,
@@ -146,7 +147,10 @@ export const useFsusLocale = (
   if (override === undefined) {
     const cached = sharedLocaleScopeCache.get(config)
     if (cached) return cached
-    const locale = computed<FsusLocale>(() => config.value.locale ?? zhCN)
+    const detached = effectScope(true)
+    const locale = detached.run(() =>
+      computed<FsusLocale>(() => config.value.locale ?? zhCN),
+    )!
     const t = (path: string, params?: Record<string, string | number>): string =>
       translateFromLocale(locale.value, path, params)
     const scope = { locale, t }

@@ -99,10 +99,17 @@ const FENCE_OPEN_WITH_LANG_RE =
 const TASK_CHECKBOX_RE = /\[[ xX]\]/
 const TASK_CHECKED_RE = /\[[xX]\]/
 
+interface CachedFocusResult {
+  readonly focusState: MarkdownEditorFocusState
+  readonly revealKey: string
+  readonly segments: readonly MarkdownLiveVisualSegment[]
+}
+
 interface CachedBaseVisual {
   readonly source: string
   readonly runs: readonly BaseVisualRun[]
-  readonly plainSegments: readonly MarkdownLiveVisualSegment[]
+  plainSegments?: readonly MarkdownLiveVisualSegment[]
+  lastFocusResult?: CachedFocusResult
 }
 
 interface BaseVisualRun {
@@ -110,10 +117,20 @@ interface BaseVisualRun {
   readonly end: number
   readonly kind: MarkdownLiveVisualSegmentKind
   readonly marker: boolean
-  readonly plainSegment: MarkdownLiveVisualSegment
+  plainSegment?: MarkdownLiveVisualSegment
 }
 
-const baseVisualCache = new WeakMap<MarkdownStableProjection, CachedBaseVisual>()
+interface CachedWindowedBaseVisual extends CachedBaseVisual {
+  readonly activeIdsRef: readonly string[] | ReadonlySet<string> | null
+  readonly activeSet: ReadonlySet<string> | null
+  readonly revealNodeId: string | null
+}
+
+const baseVisualCache = /*#__PURE__*/ new WeakMap<MarkdownStableProjection, CachedBaseVisual>()
+const windowedBaseVisualCache = /*#__PURE__*/ new WeakMap<
+  MarkdownStableProjection,
+  CachedWindowedBaseVisual
+>()
 
 const isSortedByStart = (
   ranges: readonly { readonly start: number }[],
@@ -477,10 +494,11 @@ const makeSegment = (
     text: source.slice(start, end),
   })
 
-const buildBaseVisualCache = (
+const buildBaseVisualRuns = (
   source: string,
   projection: MarkdownStableProjection,
-): CachedBaseVisual => {
+  activeSet: ReadonlySet<string> | null,
+): readonly BaseVisualRun[] => {
   const events: Array<{
     readonly offset: number
     readonly type: 'visual-enter' | 'visual-exit'
@@ -501,50 +519,39 @@ const buildBaseVisualCache = (
     events.push({ offset: end, span, type: 'visual-exit' })
   }
 
-  collectBlockSpans(source, projection, null, pushSpan)
-  collectInlineSpans(source, projection, null, pushSpan)
+  collectBlockSpans(source, projection, activeSet, pushSpan)
+  collectInlineSpans(source, projection, activeSet, pushSpan)
 
   if (events.length === 0) {
-    const seg = makeSegment(source, 0, source.length, 'plain', false, false, false, false)
-    return {
-      plainSegments: Object.freeze([seg]),
-      runs: [
-        {
-          end: source.length,
-          kind: 'plain',
-          marker: false,
-          plainSegment: seg,
-          start: 0,
-        },
-      ],
-      source,
-    }
+    return [
+      {
+        end: source.length,
+        kind: 'plain',
+        marker: false,
+        start: 0,
+      },
+    ]
   }
 
   events.sort((left, right) => left.offset - right.offset)
 
   const activeVisuals: VisualSpan[] = []
-  const merged: Array<{
-    start: number
-    end: number
-    kind: MarkdownLiveVisualSegmentKind
-    marker: boolean
-  }> = []
+  const runs: BaseVisualRun[] = []
 
   const emitInterval = (start: number, end: number) => {
     if (end <= start) return
     const { kind, marker } = resolveActiveVisual(activeVisuals)
-    const previous = merged[merged.length - 1]
+    const previous = runs[runs.length - 1]
     if (
       previous &&
       previous.end === start &&
       previous.kind === kind &&
       previous.marker === marker
     ) {
-      previous.end = end
+      ;(previous as { end: number }).end = end
       return
     }
-    merged.push({ end, kind, marker, start })
+    runs.push({ end, kind, marker, start })
   }
 
   let cursor = 0
@@ -570,26 +577,33 @@ const buildBaseVisualCache = (
     emitInterval(cursor, source.length)
   }
 
-  const runs = new Array<BaseVisualRun>(merged.length)
-  const plainSegments = new Array<MarkdownLiveVisualSegment>(merged.length)
-  for (let i = 0; i < merged.length; i += 1) {
-    const m = merged[i]!
-    const seg = makeSegment(source, m.start, m.end, m.kind, m.marker, false, false, false)
-    runs[i] = {
-      end: m.end,
-      kind: m.kind,
-      marker: m.marker,
-      plainSegment: seg,
-      start: m.start,
-    }
-    plainSegments[i] = seg
-  }
+  return runs
+}
 
-  return {
-    plainSegments: Object.freeze(plainSegments),
-    runs,
-    source,
+const getRunPlainSegment = (
+  source: string,
+  run: BaseVisualRun,
+): MarkdownLiveVisualSegment => {
+  let seg = run.plainSegment
+  if (!seg) {
+    seg = makeSegment(source, run.start, run.end, run.kind, run.marker, false, false, false)
+    run.plainSegment = seg
   }
+  return seg
+}
+
+const getPlainSegments = (
+  cached: CachedBaseVisual,
+): readonly MarkdownLiveVisualSegment[] => {
+  if (cached.plainSegments) return cached.plainSegments
+  const runs = cached.runs
+  const out = new Array<MarkdownLiveVisualSegment>(runs.length)
+  for (let i = 0; i < runs.length; i += 1) {
+    out[i] = getRunPlainSegment(cached.source, runs[i]!)
+  }
+  const frozen = Object.freeze(out)
+  cached.plainSegments = frozen
+  return frozen
 }
 
 const getBaseVisualCache = (
@@ -598,9 +612,67 @@ const getBaseVisualCache = (
 ): CachedBaseVisual => {
   const existing = baseVisualCache.get(projection)
   if (existing && existing.source === source) return existing
-  const built = buildBaseVisualCache(source, projection)
+  const built: CachedBaseVisual = {
+    runs: buildBaseVisualRuns(source, projection, null),
+    source,
+  }
   baseVisualCache.set(projection, built)
   return built
+}
+
+const getWindowedBaseVisualCache = (
+  source: string,
+  projection: MarkdownStableProjection,
+  activeNodeIds: readonly string[] | ReadonlySet<string>,
+  revealNodeId: string | null,
+): CachedWindowedBaseVisual => {
+  const existing = windowedBaseVisualCache.get(projection)
+  if (
+    existing &&
+    existing.source === source &&
+    existing.activeIdsRef === activeNodeIds &&
+    (existing.revealNodeId === revealNodeId ||
+      (revealNodeId !== null && existing.activeSet?.has(revealNodeId) === true))
+  ) {
+    return existing
+  }
+  let activeSet: ReadonlySet<string>
+  if (
+    activeNodeIds instanceof Set &&
+    (revealNodeId === null || activeNodeIds.has(revealNodeId))
+  ) {
+    activeSet = activeNodeIds
+  } else {
+    const nextSet = new Set(activeNodeIds)
+    if (revealNodeId !== null) nextSet.add(revealNodeId)
+    activeSet = nextSet
+  }
+  const built: CachedWindowedBaseVisual = {
+    activeIdsRef: activeNodeIds,
+    activeSet,
+    revealNodeId,
+    runs: buildBaseVisualRuns(source, projection, activeSet),
+    source,
+  }
+  windowedBaseVisualCache.set(projection, built)
+  return built
+}
+
+const buildRevealRangesKey = (
+  revealRanges: readonly { readonly start: number; readonly end: number }[] | null,
+): string => {
+  if (!revealRanges || revealRanges.length === 0) return ''
+  if (revealRanges.length === 1) {
+    const r = revealRanges[0]!
+    return `${r.start}:${r.end}`
+  }
+  let key = ''
+  for (let i = 0; i < revealRanges.length; i += 1) {
+    const r = revealRanges[i]!
+    if (i > 0) key += ','
+    key += `${r.start}:${r.end}`
+  }
+  return key
 }
 
 const normalizeDisjointRanges = (
@@ -643,7 +715,7 @@ const applyRevealToBaseRuns = (
       rIdx += 1
     }
     if (rIdx >= rLen || revealRanges[rIdx]!.start >= run.end) {
-      out.push(run.plainSegment)
+      out.push(getRunPlainSegment(source, run))
       continue
     }
     let pos = run.start
@@ -699,10 +771,17 @@ export const createMarkdownLiveVisualSegments = (
     source.length > MARKDOWN_LIVE_VISUAL_WINDOW_THRESHOLD &&
     activeNodeIds != null
 
-  // Cached base-visual fast path for unwindowed projections: cursor moves and reveal updates
-  // skip all block/inline parsing, regex matching, and O(S log S) visual span sorting.
-  if (projection && projection.nodes.length > 0 && !useWindow) {
-    const cached = getBaseVisualCache(source, projection)
+  // Cached base-visual fast path for both unwindowed and windowed projections:
+  // cursor moves, reveal updates, and intra-block Focus updates skip all block/inline
+  // parsing, regex matching, and O(S log S) visual span sorting.
+  if (projection && projection.nodes.length > 0) {
+    const revealNodeId =
+      reveal && reveal.state !== 'inactive' && reveal.target
+        ? reveal.target.nodeId
+        : null
+    const cached: CachedBaseVisual = useWindow
+      ? getWindowedBaseVisualCache(source, projection, activeNodeIds, revealNodeId)
+      : getBaseVisualCache(source, projection)
     const rawRevealRanges =
       reveal && reveal.state !== 'inactive' && reveal.target
         ? reveal.target.revealedRanges
@@ -714,9 +793,19 @@ export const createMarkdownLiveVisualSegments = (
 
     if (!focusEnabled) {
       if (!revealRanges || revealRanges.length === 0) {
-        return cached.plainSegments
+        return getPlainSegments(cached)
       }
       return applyRevealToBaseRuns(source, cached.runs, revealRanges)
+    }
+
+    const revealKey = buildRevealRangesKey(revealRanges)
+    if (
+      focusState &&
+      cached.lastFocusResult &&
+      cached.lastFocusResult.focusState === focusState &&
+      cached.lastFocusResult.revealKey === revealKey
+    ) {
+      return cached.lastFocusResult.segments
     }
 
     // Focus enabled: merge pre-swept non-overlapping base runs with focus + reveal events
@@ -746,7 +835,16 @@ export const createMarkdownLiveVisualSegments = (
         overlayEvents.push({ block, offset: end, type: 'focus-exit' })
       }
     }
-    overlayEvents.sort((left, right) => left.offset - right.offset)
+    let overlaySorted = true
+    for (let i = 1; i < overlayEvents.length; i += 1) {
+      if (overlayEvents[i]!.offset < overlayEvents[i - 1]!.offset) {
+        overlaySorted = false
+        break
+      }
+    }
+    if (!overlaySorted) {
+      overlayEvents.sort((left, right) => left.offset - right.offset)
+    }
 
     const activeFocusBlocks: MarkdownEditorFocusBlock[] = []
     let revealDepth = 0
@@ -854,7 +952,15 @@ export const createMarkdownLiveVisualSegments = (
         seg.nodeId,
       )
     }
-    return Object.freeze(result)
+    const frozenResult = Object.freeze(result)
+    if (focusState) {
+      cached.lastFocusResult = {
+        focusState,
+        revealKey,
+        segments: frozenResult,
+      }
+    }
+    return frozenResult
   }
 
   const events: SweepEvent[] = []

@@ -2,7 +2,6 @@ using System.Buffers;
 using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace FsusUI.Avalonia.Controls;
 
@@ -48,17 +47,14 @@ public sealed record FsusMarkdownClipboardPastePlan(
 /// (vue/packages/components/markdown-editor/src/markdown-editor-clipboard.ts,
 /// resolveMarkdownClipboardPaste). Payload in, plan out; no clipboard I/O.
 /// </summary>
-public static partial class FsusMarkdownEditorClipboardInput
+public static class FsusMarkdownEditorClipboardInput
 {
   public const int MarkdownClipboardMaxPasteUnits = 262_144;
 
   private static readonly string[] MarkdownMime = ["text/markdown", "text/x-markdown"];
 
-  [GeneratedRegex("syn:[A-Za-z0-9:_-]+")]
-  private static partial Regex InternalTokenRegex();
-
-  [GeneratedRegex("data:[^\\s\"'<>]+", RegexOptions.IgnoreCase)]
-  private static partial Regex DataUrlRegex();
+  private static readonly SearchValues<char> HtmlSpecialChars =
+    SearchValues.Create(['<', '&', '\u00a0']);
 
   private static readonly SearchValues<char> TagNameDelimiters =
     SearchValues.Create([' ', '\t', '\n', '\r', '\f', '\v', '/']);
@@ -94,14 +90,29 @@ public static partial class FsusMarkdownEditorClipboardInput
     var files = context.Files ?? [];
     if (files.Count > 0)
     {
-      var body = string.Join(
-        "|",
-        files.Select(file => $"{file.Name}:{file.Size.ToString(CultureInfo.InvariantCulture)}:{file.Type}"));
+      var bodyBuilder = new StringBuilder(files.Count * 24);
+      var fileArray = new FsusMarkdownClipboardFileRef[files.Count];
+      for (var i = 0; i < files.Count; i += 1)
+      {
+        var file = files[i];
+        fileArray[i] = file;
+        if (i > 0)
+        {
+          _ = bodyBuilder.Append('|');
+        }
+        _ = bodyBuilder
+          .Append(file.Name)
+          .Append(':')
+          .Append(file.Size.ToString(CultureInfo.InvariantCulture))
+          .Append(':')
+          .Append(file.Type);
+      }
+      var body = bodyBuilder.ToString();
       var identity = ClipboardIdentity(origin, "attachment-intent", "files", selection, context.Revision, body);
       return new FsusMarkdownClipboardPastePlan(
         "attachment-intent",
         new FsusMarkdownClipboardAttachmentIntent(
-          files.ToArray(),
+          fileArray,
           "attachment",
           origin,
           selection,
@@ -173,60 +184,103 @@ public static partial class FsusMarkdownEditorClipboardInput
 
   public static string HtmlToSafePlainText(string html)
   {
-    var output = new StringBuilder(html.Length);
     var span = html.AsSpan();
-    var index = 0;
-    var skipDepth = 0;
-    while (index < span.Length)
+    if (span.IndexOfAny(HtmlSpecialChars) < 0)
     {
-      var current = span[index];
-      if (current == '<')
+      return html;
+    }
+    var rented = ArrayPool<char>.Shared.Rent(span.Length);
+    try
+    {
+      var dest = rented.AsSpan();
+      var written = 0;
+      var index = 0;
+      var skipDepth = 0;
+      while (index < span.Length)
       {
-        var closeRel = span[(index + 1)..].IndexOf('>');
-        if (closeRel == -1)
+        if (skipDepth > 0)
         {
-          break;
-        }
-        var close = index + 1 + closeRel;
-        var raw = span.Slice(index + 1, closeRel).Trim();
-        var isClose = !raw.IsEmpty && raw[0] == '/';
-        var trimmedStart = raw.TrimStart('/');
-        var sep = trimmedStart.IndexOfAny(TagNameDelimiters);
-        var name = sep >= 0 ? trimmedStart[..sep] : trimmedStart;
-        if (SkipTagsLookup.Contains(name))
-        {
-          skipDepth = isClose ? Math.Max(0, skipDepth - 1) : skipDepth + 1;
-        }
-        else if (skipDepth == 0 && BlockBreakLookup.Contains(name))
-        {
-          if (output.Length == 0 || output[^1] != '\n')
+          var nextTagRel = span[index..].IndexOf('<');
+          if (nextTagRel < 0)
           {
-            _ = output.Append('\n');
+            break;
+          }
+          index += nextTagRel;
+        }
+        else
+        {
+          var specialRel = span[index..].IndexOfAny(HtmlSpecialChars);
+          if (specialRel < 0)
+          {
+            var tail = span[index..];
+            tail.CopyTo(dest.Slice(written));
+            written += tail.Length;
+            break;
+          }
+          if (specialRel > 0)
+          {
+            span.Slice(index, specialRel).CopyTo(dest.Slice(written));
+            written += specialRel;
+            index += specialRel;
           }
         }
-        index = close + 1;
-        continue;
-      }
-      if (skipDepth > 0)
-      {
-        index += 1;
-        continue;
-      }
-      if (current == '&')
-      {
-        var maxLen = Math.Min(12, span.Length - (index + 1));
-        var semiRel = span.Slice(index + 1, maxLen).IndexOf(';');
-        if (semiRel != -1 && semiRel + 1 < 12)
+
+        var current = span[index];
+        if (current == '<')
         {
-          _ = output.Append(DecodeEntity(span.Slice(index + 1, semiRel)));
-          index = index + 1 + semiRel + 1;
+          var closeRel = span[(index + 1)..].IndexOf('>');
+          if (closeRel == -1)
+          {
+            break;
+          }
+          var close = index + 1 + closeRel;
+          var raw = span.Slice(index + 1, closeRel).Trim();
+          var isClose = !raw.IsEmpty && raw[0] == '/';
+          var trimmedStart = raw.TrimStart('/');
+          var sep = trimmedStart.IndexOfAny(TagNameDelimiters);
+          var name = sep >= 0 ? trimmedStart[..sep] : trimmedStart;
+          if (SkipTagsLookup.Contains(name))
+          {
+            skipDepth = isClose ? Math.Max(0, skipDepth - 1) : skipDepth + 1;
+          }
+          else if (skipDepth == 0 && BlockBreakLookup.Contains(name))
+          {
+            if (written == 0 || dest[written - 1] != '\n')
+            {
+              dest[written++] = '\n';
+            }
+          }
+          index = close + 1;
           continue;
         }
+        if (current == '&')
+        {
+          var maxLen = Math.Min(12, span.Length - (index + 1));
+          var semiRel = span.Slice(index + 1, maxLen).IndexOf(';');
+          if (semiRel != -1 && semiRel + 1 < 12)
+          {
+            var decoded = DecodeEntity(span.Slice(index + 1, semiRel));
+            if (decoded.Length > 0)
+            {
+              decoded.AsSpan().CopyTo(dest.Slice(written));
+              written += decoded.Length;
+            }
+            index = index + 1 + semiRel + 1;
+            continue;
+          }
+          dest[written++] = '&';
+          index += 1;
+          continue;
+        }
+        dest[written++] = ' ';
+        index += 1;
       }
-      _ = output.Append(current == '\u00a0' ? ' ' : current);
-      index += 1;
+      return written == 0 ? string.Empty : new string(rented, 0, written);
     }
-    return output.ToString();
+    finally
+    {
+      ArrayPool<char>.Shared.Return(rented);
+    }
   }
 
   private static string? GateClipboard(FsusMarkdownClipboardPasteContext context)
@@ -308,8 +362,18 @@ public static partial class FsusMarkdownEditorClipboardInput
       });
   }
 
-  private static string? ItemText(IReadOnlyList<FsusMarkdownClipboardItem> items, string type) =>
-    items.FirstOrDefault(item => string.Equals(item.Type, type, StringComparison.Ordinal))?.Text;
+  private static string? ItemText(IReadOnlyList<FsusMarkdownClipboardItem> items, string type)
+  {
+    for (var i = 0; i < items.Count; i += 1)
+    {
+      var item = items[i];
+      if (string.Equals(item.Type, type, StringComparison.Ordinal))
+      {
+        return item.Text;
+      }
+    }
+    return null;
+  }
 
   private static (string Mime, string Text)? FirstMarkdownText(
     IReadOnlyList<FsusMarkdownClipboardItem> items)
@@ -327,17 +391,109 @@ public static partial class FsusMarkdownEditorClipboardInput
 
   private static string SanitizeInsert(string value)
   {
-    if (value.AsSpan().TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase) &&
-      DataUrlRegex().IsMatch(value))
+    var span = value.AsSpan();
+    if (span.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase) &&
+      HasDataUrl(span))
     {
       return string.Empty;
     }
-    if (!value.Contains("syn:", StringComparison.Ordinal))
+    var firstIdx = value.IndexOf("syn:", StringComparison.Ordinal);
+    if (firstIdx < 0)
     {
       return value;
     }
-    return InternalTokenRegex().Replace(value, string.Empty);
+    return StripInternalTokens(value, firstIdx);
   }
+
+  private static bool HasDataUrl(ReadOnlySpan<char> span)
+  {
+    var pos = 0;
+    while (pos < span.Length)
+    {
+      var rel = span[pos..].IndexOf("data:", StringComparison.OrdinalIgnoreCase);
+      if (rel < 0)
+      {
+        return false;
+      }
+      var after = pos + rel + 5;
+      if (after < span.Length && !IsDataUrlTerminator(span[after]))
+      {
+        return true;
+      }
+      pos = after;
+    }
+    return false;
+  }
+
+  private static bool IsDataUrlTerminator(char c) =>
+    char.IsWhiteSpace(c) || c is '"' or '\'' or '<' or '>';
+
+  private static string StripInternalTokens(string value, int firstIdx)
+  {
+    var span = value.AsSpan();
+    char[]? rented = null;
+    var written = 0;
+    var copyStart = 0;
+    var pos = firstIdx;
+    try
+    {
+      while (pos < span.Length)
+      {
+        var end = pos + 4;
+        while (end < span.Length && IsInternalTokenChar(span[end]))
+        {
+          end += 1;
+        }
+        if (end > pos + 4)
+        {
+          rented ??= ArrayPool<char>.Shared.Rent(span.Length);
+          var segLen = pos - copyStart;
+          if (segLen > 0)
+          {
+            span.Slice(copyStart, segLen).CopyTo(rented.AsSpan(written));
+            written += segLen;
+          }
+          copyStart = end;
+          pos = end;
+        }
+        else
+        {
+          pos += 4;
+        }
+        if (pos >= span.Length)
+        {
+          break;
+        }
+        var nextRel = span[pos..].IndexOf("syn:", StringComparison.Ordinal);
+        if (nextRel < 0)
+        {
+          break;
+        }
+        pos += nextRel;
+      }
+      if (rented is null)
+      {
+        return value;
+      }
+      if (copyStart < span.Length)
+      {
+        var tail = span[copyStart..];
+        tail.CopyTo(rented.AsSpan(written));
+        written += tail.Length;
+      }
+      return written == 0 ? string.Empty : new string(rented, 0, written);
+    }
+    finally
+    {
+      if (rented is not null)
+      {
+        ArrayPool<char>.Shared.Return(rented);
+      }
+    }
+  }
+
+  private static bool IsInternalTokenChar(char c) =>
+    char.IsAsciiLetterOrDigit(c) || c is ':' or '_' or '-';
 
   private static string ClipboardIdentity(
     string origin,

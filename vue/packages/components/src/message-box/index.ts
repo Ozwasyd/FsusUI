@@ -7,7 +7,7 @@ import {
   type FsusResult,
   type FsusVariant,
 } from '@fsusui/core'
-import FsusButton from '../button/FsusButton.vue'
+import FsusButton from '../button/button-base.vue'
 
 export interface FsusMessageBoxOptions {
   title?: string

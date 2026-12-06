@@ -1,5 +1,11 @@
-import { collectMarkdownAnchorNodes } from './markdown-anchor-grammar'
-import { collectMarkdownCaptionNodes } from './markdown-caption-directive'
+import {
+  collectMarkdownAnchorNodes,
+  type MarkdownAnchorNode,
+} from './markdown-anchor-grammar'
+import {
+  collectMarkdownCaptionNodes,
+  type MarkdownCaptionNode,
+} from './markdown-caption-directive'
 import {
   collectMarkdownEmbedNodes,
   type MarkdownEmbedNode,
@@ -57,6 +63,12 @@ const createUtf16ToUtf8Converter = (source: string) => {
   return (utf16: number) => table[utf16 < len ? utf16 : len]!
 }
 
+export interface PrecollectedMarkdownDirectives {
+  readonly embeds: readonly MarkdownEmbedNode[]
+  readonly captions: readonly MarkdownCaptionNode[]
+  readonly anchors: readonly MarkdownAnchorNode[]
+}
+
 /**
  * Fold unique directive grammar into the sole projection parser node list.
  * Offsets stay on the normalized UTF-8 coordinate space used by the C++ collector.
@@ -64,10 +76,11 @@ const createUtf16ToUtf8Converter = (source: string) => {
 export const mergeMarkdownDirectiveSyntax = (
   normalizedSource: string,
   parserNodes: readonly MarkdownParserSyntaxNode[],
+  precollected?: PrecollectedMarkdownDirectives,
 ): MarkdownDirectiveCollectResult => {
-  const embeds = collectMarkdownEmbedNodes(normalizedSource)
-  const captions = collectMarkdownCaptionNodes(normalizedSource)
-  const anchors = collectMarkdownAnchorNodes(normalizedSource)
+  const embeds = precollected ? precollected.embeds : collectMarkdownEmbedNodes(normalizedSource)
+  const captions = precollected ? precollected.captions : collectMarkdownCaptionNodes(normalizedSource)
+  const anchors = precollected ? precollected.anchors : collectMarkdownAnchorNodes(normalizedSource)
 
   // Fast path: 99%+ of documents have zero custom directives -> zero scanning/filtering
   if (embeds.length === 0 && captions.length === 0 && anchors.length === 0) {

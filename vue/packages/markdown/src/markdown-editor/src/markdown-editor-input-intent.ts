@@ -310,10 +310,10 @@ export const resolveMarkdownBlockInputContext = (input: {
   return { kind: mapContextKind(node.kind), node }
 }
 
-const intentGraphemeSegmenter =
+const intentGraphemeSegmenter = /*#__PURE__*/ (() =>
   typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
     ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-    : null
+    : null)()
 
 const isSimpleGraphemeUnit = (code: number) =>
   (code >= 0x20 && code <= 0x7e) || (code >= 0x4e00 && code <= 0x9fff)

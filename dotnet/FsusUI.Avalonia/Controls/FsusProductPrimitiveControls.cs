@@ -322,7 +322,16 @@ public class FsusSettingsSectionNav : FsusProductPrimitiveControl
 
   public void SelectKey(string key)
   {
-    if (!Items.Any((item) => item.Key == key))
+    var found = false;
+    for (var i = 0; i < Items.Count; i += 1)
+    {
+      if (Items[i].Key == key)
+      {
+        found = true;
+        break;
+      }
+    }
+    if (!found)
     {
       return;
     }
@@ -339,10 +348,12 @@ public class FsusSettingsSectionNav : FsusProductPrimitiveControl
       return ValueTask.FromResult(false);
     }
 
-    var next = FsusProductPrimitiveKeyboard.Move(
-      FocusedKey,
-      Items.Select((item) => item.Key).ToList(),
-      key);
+    var keys = new string[Items.Count];
+    for (var i = 0; i < Items.Count; i += 1)
+    {
+      keys[i] = Items[i].Key;
+    }
+    var next = FsusProductPrimitiveKeyboard.Move(FocusedKey, keys, key);
     if (next is null)
     {
       return ValueTask.FromResult(false);
@@ -536,10 +547,12 @@ public class FsusDiagnosticsList : FsusProductPrimitiveControl
       return ValueTask.FromResult(false);
     }
 
-    var next = FsusProductPrimitiveKeyboard.Move(
-      FocusedKey,
-      Items.Select((item) => item.Key).ToList(),
-      key);
+    var keys = new string[Items.Count];
+    for (var i = 0; i < Items.Count; i += 1)
+    {
+      keys[i] = Items[i].Key;
+    }
+    var next = FsusProductPrimitiveKeyboard.Move(FocusedKey, keys, key);
     if (next is null)
     {
       return ValueTask.FromResult(false);
@@ -638,7 +651,15 @@ public class FsusConversationList : FsusProductPrimitiveControl
 
   public void SelectKey(string key)
   {
-    var item = Items.FirstOrDefault((candidate) => candidate.Key == key);
+    FsusConversationListItem? item = null;
+    for (var i = 0; i < Items.Count; i += 1)
+    {
+      if (Items[i].Key == key)
+      {
+        item = Items[i];
+        break;
+      }
+    }
     if (item is null || item.IsDisabled)
     {
       return;
@@ -656,10 +677,15 @@ public class FsusConversationList : FsusProductPrimitiveControl
       return ValueTask.FromResult(false);
     }
 
-    var enabledKeys = Items
-      .Where((item) => !item.IsDisabled)
-      .Select((item) => item.Key)
-      .ToList();
+    var enabledKeys = new List<string>(Items.Count);
+    for (var i = 0; i < Items.Count; i += 1)
+    {
+      var item = Items[i];
+      if (!item.IsDisabled)
+      {
+        enabledKeys.Add(item.Key);
+      }
+    }
     var next = FsusProductPrimitiveKeyboard.Move(FocusedKey, enabledKeys, key);
     if (next is null)
     {

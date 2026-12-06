@@ -146,6 +146,13 @@ public partial class FsusMarkdownEditor : TemplatedControl
   private ProjectionRequestKey? lastProjectionRequestKey;
   private int? livePointerAnchor;
   private long scrollRestoreGeneration;
+  private long pendingScrollRestoreGeneration;
+  private int pendingScrollRestoreAnchor;
+  private double pendingScrollRestoreHorizontalOffset;
+  private FsusMarkdownEditorProjectionView? pendingScrollRestoreProjection;
+  private ScrollViewer? pendingScrollRestoreViewer;
+  private bool scrollRestorePosted;
+  private Action? runPostedScrollRestoreAction;
   private FsusMarkdownNativeEventMachine nativeMachine = new();
   private FsusMarkdownEditorTextInputMethodClient? imeClient;
   private bool pendingCompositionEnd;
@@ -956,25 +963,48 @@ public partial class FsusMarkdownEditor : TemplatedControl
       return;
     }
 
-    var expectedProjection = projectionView;
-    var expectedScroll = scrollViewer;
     var boundedAnchor = Math.Clamp(anchor, 0, store.Value.Length);
     var generation = ++scrollRestoreGeneration;
-    void Restore()
-    {
-      if (generation != scrollRestoreGeneration ||
-        !ReferenceEquals(projectionView, expectedProjection) ||
-        !ReferenceEquals(scrollViewer, expectedScroll))
-      {
-        return;
-      }
-      expectedScroll.Offset = new Vector(
-        horizontalOffset,
-        expectedProjection.GetVisualLineTopForSource(boundedAnchor));
-    }
+    pendingScrollRestoreGeneration = generation;
+    pendingScrollRestoreAnchor = boundedAnchor;
+    pendingScrollRestoreHorizontalOffset = horizontalOffset;
+    pendingScrollRestoreProjection = projectionView;
+    pendingScrollRestoreViewer = scrollViewer;
 
-    Restore();
-    Dispatcher.UIThread.Post(Restore);
+    if (projectionView.Bounds.Width > 1)
+    {
+      ApplyPendingViewportSourceAnchor();
+    }
+    if (!scrollRestorePosted)
+    {
+      scrollRestorePosted = true;
+      Dispatcher.UIThread.Post(runPostedScrollRestoreAction ??= RunPostedViewportSourceAnchor);
+    }
+  }
+
+  private void RunPostedViewportSourceAnchor()
+  {
+    scrollRestorePosted = false;
+    ApplyPendingViewportSourceAnchor();
+  }
+
+  private void ApplyPendingViewportSourceAnchor()
+  {
+    if (pendingScrollRestoreGeneration != scrollRestoreGeneration ||
+      !ReferenceEquals(projectionView, pendingScrollRestoreProjection) ||
+      !ReferenceEquals(scrollViewer, pendingScrollRestoreViewer) ||
+      pendingScrollRestoreProjection is null ||
+      pendingScrollRestoreViewer is null)
+    {
+      return;
+    }
+    var target = new Vector(
+      pendingScrollRestoreHorizontalOffset,
+      pendingScrollRestoreProjection.GetVisualLineTopForSource(pendingScrollRestoreAnchor));
+    if (pendingScrollRestoreViewer.Offset != target)
+    {
+      pendingScrollRestoreViewer.Offset = target;
+    }
   }
 
   public string Document

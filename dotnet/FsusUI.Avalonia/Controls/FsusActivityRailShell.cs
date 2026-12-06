@@ -388,15 +388,13 @@ public class FsusActivityRailShell : ContentControl
     set => SetValue(MainContentProperty, value);
   }
 
-  public FsusActivityRailSection? ActiveSection =>
-    sections.FirstOrDefault((section) => section.Key == activeKey);
+  public FsusActivityRailSection? ActiveSection => FindSection(activeKey);
 
   public void ActivateKey(
     string key,
     FsusActivityRailInteractionSource source = FsusActivityRailInteractionSource.Programmatic)
   {
-    var section = sections.FirstOrDefault(
-      (candidate) => candidate.Key == key && candidate.IsEnabled);
+    var section = FindEnabledSection(key);
     if (section is null)
     {
       return;
@@ -487,13 +485,26 @@ public class FsusActivityRailShell : ContentControl
 
   public bool HandleSectionKey(FsusActivityRailSection section, Key key)
   {
-    var enabled = sections.Where((candidate) => candidate.IsEnabled).ToList();
+    var enabled = new List<FsusActivityRailSection>(sections.Count);
+    var currentIndex = -1;
+    for (var i = 0; i < sections.Count; i += 1)
+    {
+      var candidate = sections[i];
+      if (!candidate.IsEnabled)
+      {
+        continue;
+      }
+      if (currentIndex < 0 && ReferenceEquals(candidate, section))
+      {
+        currentIndex = enabled.Count;
+      }
+      enabled.Add(candidate);
+    }
     if (enabled.Count == 0)
     {
       return false;
     }
 
-    var currentIndex = enabled.IndexOf(section);
     FsusActivityRailSection? target = key switch
     {
       Key.Up => enabled[Math.Max(0, currentIndex - 1)],
@@ -531,8 +542,7 @@ public class FsusActivityRailShell : ContentControl
 
     if (change.Property == SelectedKeyProperty)
     {
-      var section = sections.FirstOrDefault(
-        (candidate) => candidate.Key == SelectedKey && candidate.IsEnabled);
+      var section = FindEnabledSection(SelectedKey);
       if (section is not null && section.Key != activeKey)
       {
         var previousKey = activeKey;
@@ -634,9 +644,12 @@ public class FsusActivityRailShell : ContentControl
 
     if (e.Action == NotifyCollectionChangedAction.Reset)
     {
-      foreach (var section in sectionHost.Children.OfType<FsusActivityRailSection>())
+      for (var i = 0; i < sectionHost.Children.Count; i += 1)
       {
-        section.ParentShell = null;
+        if (sectionHost.Children[i] is FsusActivityRailSection section)
+        {
+          section.ParentShell = null;
+        }
       }
       sectionHost.Children.Clear();
     }
@@ -658,9 +671,7 @@ public class FsusActivityRailShell : ContentControl
 
   private void NormalizeSelection()
   {
-    var selected = sections.FirstOrDefault(
-      (section) => section.Key == activeKey && section.IsEnabled);
-    selected ??= sections.FirstOrDefault((section) => section.IsEnabled);
+    var selected = FindEnabledSection(activeKey) ?? FindFirstEnabledSection();
     activeKey = selected?.Key ?? string.Empty;
     SetSelectedKey(activeKey);
     if (selected is null)
@@ -668,6 +679,45 @@ public class FsusActivityRailShell : ContentControl
       SetPaneOpen(false);
     }
     SyncState();
+  }
+
+  private FsusActivityRailSection? FindSection(string key)
+  {
+    for (var i = 0; i < sections.Count; i += 1)
+    {
+      var section = sections[i];
+      if (section.Key == key)
+      {
+        return section;
+      }
+    }
+    return null;
+  }
+
+  private FsusActivityRailSection? FindEnabledSection(string key)
+  {
+    for (var i = 0; i < sections.Count; i += 1)
+    {
+      var section = sections[i];
+      if (section.IsEnabled && section.Key == key)
+      {
+        return section;
+      }
+    }
+    return null;
+  }
+
+  private FsusActivityRailSection? FindFirstEnabledSection()
+  {
+    for (var i = 0; i < sections.Count; i += 1)
+    {
+      var section = sections[i];
+      if (section.IsEnabled)
+      {
+        return section;
+      }
+    }
+    return null;
   }
 
   private void SetSelectedKey(string key)
@@ -840,7 +890,7 @@ public class FsusActivityRailShell : ContentControl
     : ControlAutomationPeer(owner), ISelectionProvider
   {
     public bool CanSelectMultiple => false;
-    public bool IsSelectionRequired => owner.sections.Any((section) => section.IsEnabled);
+    public bool IsSelectionRequired => owner.FindFirstEnabledSection() is not null;
 
     public IReadOnlyList<AutomationPeer> GetSelection()
     {

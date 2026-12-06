@@ -9,7 +9,7 @@ import {
   toDate,
   useFsusLocale,
 } from '@fsusui/core'
-import FsusButton from '../button/FsusButton.vue'
+import FsusButton from '../button/button-base.vue'
 
 defineOptions({ name: 'FsusCalendar' })
 
