@@ -767,7 +767,19 @@ const panelWidth = computed(() => {
           <div class="fsus-date-panel__weekdays">
             <span v-for="wd in weekdays" :key="wd" class="fsus-date-panel__weekday">{{ wd }}</span>
           </div>
-          <div class="fsus-date-panel__grid" role="grid">
+          <div
+            v-memo="[
+              dayCellsWithDisabled,
+              focusedDayKey,
+              selectedStartKey,
+              selectedEndKey,
+              isRangeDayMode,
+              selectedRangeBounds[0],
+              selectedRangeBounds[1],
+            ]"
+            class="fsus-date-panel__grid"
+            role="grid"
+          >
             <button
               v-for="cell in dayCellsWithDisabled"
               :key="cell.key"
@@ -829,7 +841,7 @@ const panelWidth = computed(() => {
           </button>
         </div>
         <div class="fsus-date-panel__time-cols">
-          <div class="fsus-date-panel__time-col" aria-label="Hours">
+          <div v-memo="[activeTimeObj.h]" class="fsus-date-panel__time-col" aria-label="Hours">
             <button
               v-for="hr in hoursList"
               :key="`h-${hr}`"
@@ -841,7 +853,7 @@ const panelWidth = computed(() => {
               {{ hourLabels[hr] }}
             </button>
           </div>
-          <div class="fsus-date-panel__time-col" aria-label="Minutes">
+          <div v-memo="[activeTimeObj.m]" class="fsus-date-panel__time-col" aria-label="Minutes">
             <button
               v-for="mn in sixtyList"
               :key="`m-${mn}`"
@@ -857,6 +869,7 @@ const panelWidth = computed(() => {
             <button
               v-for="sc in sixtyList"
               :key="`s-${sc}`"
+              v-memo="[activeTimeObj.s === sc]"
               type="button"
               class="fsus-date-panel__time-cell"
               :data-selected="activeTimeObj.s === sc ? '' : undefined"

@@ -71,13 +71,4 @@ public class FsusDrawer : FsusModalSurface
     AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Window);
     AutomationProperties.SetClassNameOverride(this, "Drawer");
   }
-
-  private static string PlacementName(FsusDrawerPlacement placement) =>
-    placement switch
-    {
-      FsusDrawerPlacement.Left => "left",
-      FsusDrawerPlacement.Top => "top",
-      FsusDrawerPlacement.Bottom => "bottom",
-      _ => "right",
-    };
 }

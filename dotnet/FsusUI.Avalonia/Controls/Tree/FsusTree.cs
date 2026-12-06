@@ -341,6 +341,7 @@ public partial class FsusTree : ContentControl
       FocusedKey = flattenedNodes[0].Node.Key;
     }
 
+    PrepareRowNodes();
     RefreshRows();
     SyncState();
   }
@@ -398,6 +399,12 @@ public partial class FsusTree : ContentControl
 
   internal virtual bool SupportsIncrementalExpansion => GetType() == typeof(FsusTree);
 
+  internal virtual IReadOnlyList<FsusTreeNodeView> RowNodes => flattenedNodes;
+
+  internal virtual void PrepareRowNodes()
+  {
+  }
+
   internal virtual void OnIncrementalExpansionApplied()
   {
   }
@@ -416,10 +423,11 @@ public partial class FsusTree : ContentControl
     expansionRowContexts = null;
     if (ActiveInlineEdit is null && Filter is null)
     {
-      var contexts = new Dictionary<string, FsusTreeRowContext>(flattenedNodes.Count, StringComparer.Ordinal);
-      for (var i = 0; i < flattenedNodes.Count; i += 1)
+      var rowNodes = RowNodes;
+      var contexts = new Dictionary<string, FsusTreeRowContext>(rowNodes.Count, StringComparer.Ordinal);
+      for (var i = 0; i < rowNodes.Count; i += 1)
       {
-        var view = flattenedNodes[i];
+        var view = rowNodes[i];
         if (!contexts.TryAdd(view.Node.Key, CreateRowContext(view)))
         {
           contexts = null;
@@ -823,6 +831,7 @@ public partial class FsusTree : ContentControl
       PreviousFocusedKey = FocusedKey,
     };
     FocusedKey = key;
+    PrepareRowNodes();
     RefreshRows();
     SyncState();
     AttachInlineEditPointerGuard();

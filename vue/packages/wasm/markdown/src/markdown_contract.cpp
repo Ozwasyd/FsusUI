@@ -110,6 +110,8 @@ struct document_tables {
   flat_sv_index footnote_def_index;
   std::vector<reference_def> reference_defs;
   flat_sv_index reference_def_index;
+  std::size_t block_depth = 0;
+  std::size_t inline_depth = 0;
 
   [[gnu::always_inline]] std::string_view view(arena_slice s) const noexcept {
     return std::string_view(arena.data() + s.offset, s.length);
@@ -535,6 +537,25 @@ std::size_t scan_emphasis_close_tracked(
     }
 
     if (text[index] == '`') {
+      const std::size_t tick_run = count_repeated(text, index, '`');
+      if (tick_run == 1) {
+        const std::size_t close = text.find('`', index + 1);
+        if (close == std::string_view::npos) {
+          if (first_backtick == text.size()) {
+            first_backtick = index;
+          }
+          break;
+        }
+        if (count_repeated(text, close, '`') == 1) {
+          index = close + 1;
+          continue;
+        }
+        if (first_backtick == text.size()) {
+          first_backtick = index;
+        }
+        index = close + 1;
+        continue;
+      }
       if (first_backtick == text.size()) {
         first_backtick = index;
       }
@@ -837,12 +858,26 @@ constexpr std::array<std::uint8_t, 256> kInlineSpecialLut = []() {
   return lut;
 }();
 
+constexpr std::size_t kMaxMarkdownBlockDepth = 64;
+constexpr std::size_t kMaxMarkdownInlineDepth = 64;
+
+struct recursion_depth_guard {
+  std::size_t& depth;
+  explicit recursion_depth_guard(std::size_t& value) noexcept : depth(value) { ++depth; }
+  ~recursion_depth_guard() noexcept { --depth; }
+};
+
 void render_inline_into(
   std::string_view text,
   const render_request& request,
   document_tables& tables,
   std::string& out
 ) {
+  if (tables.inline_depth >= kMaxMarkdownInlineDepth) {
+    append_escaped_html(out, text);
+    return;
+  }
+  const recursion_depth_guard inline_guard(tables.inline_depth);
   const char* data = text.data();
   const std::size_t len = text.size();
   std::size_t index = 0;
@@ -2299,6 +2334,15 @@ std::string render_document_v2(
   if (source.empty()) {
     return {};
   }
+  if (tables.block_depth >= kMaxMarkdownBlockDepth) {
+    std::string fallback;
+    fallback.reserve(source.size() + 16);
+    fallback.append("<p>");
+    append_escaped_html(fallback, source);
+    fallback.append("</p>");
+    return fallback;
+  }
+  const recursion_depth_guard block_guard(tables.block_depth);
 
   std::vector<std::string_view> raw_lines = split_lines(source);
   std::vector<std::string_view> lines;
@@ -4265,6 +4309,22 @@ bool contains_feature(std::string_view source, feature kind) {
       std::size_t under_fail_until[4] = {0, 0, 0, 0};
       for (std::size_t index = 0; index < source.size(); ++index) {
         const char ch = source[index];
+        if (ch == '\\' && index + 1 < source.size()) {
+          ++index;
+          continue;
+        }
+        if (ch == '`') {
+          const std::size_t tick_run = count_repeated(source, index, '`');
+          if (tick_run == 1) {
+            const std::size_t close = source.find('`', index + 1);
+            if (close != std::string_view::npos && count_repeated(source, close, '`') == 1) {
+              index = close;
+              continue;
+            }
+          }
+          index += tick_run - 1;
+          continue;
+        }
         if (ch != '*' && ch != '_') {
           continue;
         }

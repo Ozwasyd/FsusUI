@@ -94,14 +94,27 @@ export const useEditorTableController = (options: {
     tableMenuOpen.value = false
   }
 
+  const lineContainsPipe = (source: string, offset: number): boolean => {
+    if (offset < 0 || offset > source.length) return false
+    const lineStart =
+      offset > 0 ? source.lastIndexOf('\n', offset - 1) + 1 : 0
+    const nextNl = source.indexOf('\n', offset)
+    const lineEnd = nextNl < 0 ? source.length : nextNl
+    const pipe = source.indexOf('|', lineStart)
+    return pipe >= 0 && pipe < lineEnd
+  }
+
   const refreshCurrentTableCell = (offset = options.getSelection().start) => {
     const previousCellId = currentTableCell.value?.cellId
-    const nextCell = resolveMarkdownTableCellAtOffset(
-      options.getSource(),
-      options.documentIdentity,
-      offset,
-      options.editorProjection?.value,
-    )
+    const source = options.getSource()
+    const nextCell = lineContainsPipe(source, offset)
+      ? resolveMarkdownTableCellAtOffset(
+          source,
+          options.documentIdentity,
+          offset,
+          options.editorProjection?.value,
+        )
+      : null
     currentTableCell.value = nextCell
     if (!nextCell || (previousCellId && nextCell.cellId !== previousCellId)) {
       tableMenuOpen.value = false

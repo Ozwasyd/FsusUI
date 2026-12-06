@@ -766,13 +766,4 @@ public class FsusImageViewer : ContentControl, IFsusOverlayLifecycle, IDisposabl
       CultureInfo.InvariantCulture,
       $"{imageStatus}, zoom {Zoom * 100:0}%, pan {Translation.X:0.#} by {Translation.Y:0.#}");
   }
-
-  private static string StatusName(FsusImageStatus status) =>
-    status switch
-    {
-      FsusImageStatus.Loading => "loading",
-      FsusImageStatus.Loaded => "loaded",
-      FsusImageStatus.Error => "error",
-      _ => "idle",
-    };
 }

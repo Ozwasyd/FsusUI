@@ -748,7 +748,7 @@ export const MARKDOWN_CODE_LANGUAGES = Object.freeze([
 
 export type MarkdownCodeLanguage = (typeof MARKDOWN_CODE_LANGUAGES)[number]
 
-const markdownCodeLanguageAvailability = Object.fromEntries(
+const markdownCodeLanguageAvailability = /*#__PURE__*/ Object.fromEntries(
   MARKDOWN_CODE_LANGUAGES.map((language) => [language, true]),
 )
 

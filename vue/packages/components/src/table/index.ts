@@ -16,7 +16,18 @@ import {
   isTableVirtualized,
   sortTableRows,
 } from './row-model'
-import { renderTableBody, renderTableFooter, renderTableHeader } from './render'
+import {
+  FsusTableBodySection,
+  FsusTableFootSection,
+  FsusTableHeadSection,
+  renderTableBody,
+  renderTableFooter,
+  renderTableHeader,
+  type RenderTableBodyContext,
+  type RenderTableFooterContext,
+  type RenderTableHeaderContext,
+  type TableBodyMemoCache,
+} from './render'
 import { useTableState } from './use-table-state'
 import type {
   FsusSortOrder,
@@ -226,36 +237,132 @@ export const FsusTable = defineComponent({
       return 'auto'
     })
 
-    return () => {
-      const cols = leafColumns.value
+    const visibleRows = computed(() => {
       const slice = visibleSlice.value
-      let rows: ReturnType<typeof flattenTreeRows>
       if (hasTreeData.value) {
         const allFlat = flatRows.value
-        rows =
-          slice.start === 0 && slice.end === allFlat.length
-            ? allFlat
-            : allFlat.slice(slice.start, slice.end)
-      } else {
-        const sorted = sortedData.value
-        const rk = props.rowKey
-        const count = Math.max(0, slice.end - slice.start)
-        rows = new Array(count)
-        for (let i = 0; i < count; i += 1) {
-          const idx = slice.start + i
-          const row = sorted[idx]!
-          rows[i] = {
-            row,
-            key: row[rk] ?? String(idx),
-            depth: 0,
-            hasChildren: false,
-            treeExpanded: false,
-          }
+        return slice.start === 0 && slice.end === allFlat.length
+          ? allFlat
+          : allFlat.slice(slice.start, slice.end)
+      }
+      const sorted = sortedData.value
+      const rk = props.rowKey
+      const count = Math.max(0, slice.end - slice.start)
+      const rows = new Array<ReturnType<typeof flattenTreeRows>[number]>(count)
+      for (let i = 0; i < count; i += 1) {
+        const idx = slice.start + i
+        const row = sorted[idx]!
+        rows[i] = {
+          row,
+          key: row[rk] ?? String(idx),
+          depth: 0,
+          hasChildren: false,
+          treeExpanded: false,
         }
       }
+      return rows
+    })
+
+    const onRowClick = (row: Record<string, any>, realIdx: number) => emit('rowClick', row, realIdx)
+    const getCellSlot: RenderTableBodyContext['getCellSlot'] = (colKey) => slots[`cell-${colKey}`]
+    const renderExpandSlot: RenderTableBodyContext['renderExpandSlot'] = (scope) =>
+      slots.expand?.(scope)
+
+    const renderHead = () => {
+      const headCtx: RenderTableHeaderContext = {
+        headerRows: headerRows.value,
+        expandable: props.expandable,
+        selectable: props.selectable,
+        resizable: props.resizable,
+        allSelected: allSelected.value,
+        sortKey: state.sortKey.value,
+        sortOrder: state.sortOrder.value,
+        activeFilters: state.activeFilters,
+        draftFilters: state.draftFilters,
+        openFilterKey: state.openFilterKey.value,
+        columnWidths: state.columnWidths,
+        fixedOffsets: fixedOffsets.value,
+        t,
+        onToggleAll: toggleAll,
+        onToggleSort: state.toggleSort,
+        onToggleFilterPopover: state.toggleFilterPopover,
+        onToggleDraftFilterValue: state.toggleDraftFilterValue,
+        onResetFilter: state.resetFilter,
+        onApplyFilter: state.applyFilter,
+        onStartResize: state.startResize,
+      }
+      return renderTableHeader(headCtx)
+    }
+
+    const renderBody = (memoCache: TableBodyMemoCache) => {
+      const cols = leafColumns.value
+      const rows = visibleRows.value
+      const slice = visibleSlice.value
       const totalColCount = cols.length + (props.selectable ? 1 : 0) + (props.expandable ? 1 : 0)
+      const bodyCtx: RenderTableBodyContext = {
+        columns: cols,
+        rows,
+        slice,
+        totalColCount,
+        expandable: props.expandable,
+        selectable: props.selectable,
+        hasTreeData: hasTreeData.value,
+        treeIndent: props.treeIndent,
+        selectedSet: state.selectedSet.value,
+        expandedSet: state.expandedSet.value,
+        columnWidths: state.columnWidths,
+        fixedOffsets: fixedOffsets.value,
+        spanMethod: props.spanMethod,
+        emptyContent:
+          rows.length === 0
+            ? slots.empty
+              ? slots.empty()
+              : (props.emptyText ?? t('table.empty'))
+            : '',
+        getCellSlot,
+        renderExpandSlot,
+        onRowClick,
+        onToggleExpandRow: state.toggleExpandRow,
+        onToggleRow: state.toggleRow,
+        onToggleTreeRow: state.toggleTreeRow,
+      }
+      return renderTableBody(bodyCtx, memoCache)
+    }
+
+    const renderFoot = () => {
+      if (!props.showSummary || visibleRows.value.length === 0) return null
+      const footCtx: RenderTableFooterContext = {
+        columns: leafColumns.value,
+        expandable: props.expandable,
+        selectable: props.selectable,
+        summaryValues: summaryValues.value,
+        columnWidths: state.columnWidths,
+        fixedOffsets: fixedOffsets.value,
+      }
+      return renderTableFooter(footCtx)
+    }
+
+    let bodySlotGen = 0
+
+    return () => {
       const isHorizontallyScrollable =
         state.canScrollLeft.value || state.canScrollRight.value
+
+      // Propagate parent re-renders to TableBody only when dynamic/programmatic body slots exist.
+      if ((slots as { _?: number })._ !== 1) {
+        let hasBodySlot = Boolean(
+          slots.empty || slots.expand || (props.columns.length === 0 && slots.default),
+        )
+        if (!hasBodySlot) {
+          for (const key in slots) {
+            if (key.startsWith('cell-')) {
+              hasBodySlot = true
+              break
+            }
+          }
+        }
+        if (hasBodySlot) bodySlotGen += 1
+      }
 
       return h(
         'div',
@@ -275,65 +382,9 @@ export const FsusTable = defineComponent({
         },
         [
           h('table', { class: 'fsus-table__table' }, [
-            renderTableHeader({
-              headerRows: headerRows.value,
-              expandable: props.expandable,
-              selectable: props.selectable,
-              resizable: props.resizable,
-              allSelected: allSelected.value,
-              sortKey: state.sortKey.value,
-              sortOrder: state.sortOrder.value,
-              activeFilters: state.activeFilters,
-              draftFilters: state.draftFilters,
-              openFilterKey: state.openFilterKey.value,
-              columnWidths: state.columnWidths,
-              fixedOffsets: fixedOffsets.value,
-              t,
-              onToggleAll: toggleAll,
-              onToggleSort: state.toggleSort,
-              onToggleFilterPopover: state.toggleFilterPopover,
-              onToggleDraftFilterValue: state.toggleDraftFilterValue,
-              onResetFilter: state.resetFilter,
-              onApplyFilter: state.applyFilter,
-              onStartResize: state.startResize,
-            }),
-            renderTableBody({
-              columns: cols,
-              rows,
-              slice,
-              totalColCount,
-              expandable: props.expandable,
-              selectable: props.selectable,
-              hasTreeData: hasTreeData.value,
-              treeIndent: props.treeIndent,
-              selectedSet: state.selectedSet.value,
-              expandedSet: state.expandedSet.value,
-              columnWidths: state.columnWidths,
-              fixedOffsets: fixedOffsets.value,
-              spanMethod: props.spanMethod,
-              emptyContent:
-                rows.length === 0
-                  ? slots.empty
-                    ? slots.empty()
-                    : (props.emptyText ?? t('table.empty'))
-                  : '',
-              getCellSlot: (colKey) => slots[`cell-${colKey}`],
-              renderExpandSlot: (scope) => slots.expand?.(scope),
-              onRowClick: (row, realIdx) => emit('rowClick', row, realIdx),
-              onToggleExpandRow: state.toggleExpandRow,
-              onToggleRow: state.toggleRow,
-              onToggleTreeRow: state.toggleTreeRow,
-            }),
-            props.showSummary && rows.length > 0
-              ? renderTableFooter({
-                  columns: cols,
-                  expandable: props.expandable,
-                  selectable: props.selectable,
-                  summaryValues: summaryValues.value,
-                  columnWidths: state.columnWidths,
-                  fixedOffsets: fixedOffsets.value,
-                })
-              : null,
+            h(FsusTableHeadSection, { renderHead }),
+            h(FsusTableBodySection, { renderBody, slotGen: bodySlotGen }),
+            h(FsusTableFootSection, { renderFoot }),
           ]),
         ],
       )

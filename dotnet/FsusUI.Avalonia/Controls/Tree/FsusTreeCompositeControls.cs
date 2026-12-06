@@ -36,9 +36,20 @@ public class FsusTreeV2 : FsusTree
     FsusComponentClasses.Ensure(this, "fsus-tree-v2", true);
   }
 
-  internal override bool SupportsIncrementalExpansion => GetType() == typeof(FsusTreeV2);
+  internal override bool SupportsIncrementalExpansion => !IsVirtualized && GetType() == typeof(FsusTreeV2);
 
-  internal override void OnIncrementalExpansionApplied() => RebuildVisibleNodes();
+  internal override IReadOnlyList<FsusTreeNodeView> RowNodes => IsVirtualized ? visibleNodes : base.RowNodes;
+
+  internal override void PrepareRowNodes() => RebuildVisibleNodes();
+
+  internal override void OnIncrementalExpansionApplied()
+  {
+    RebuildVisibleNodes();
+    if (IsVirtualized)
+    {
+      RefreshRows();
+    }
+  }
 
   public int VirtualizationThreshold { get; set; } = 250;
   public int VisibleRowLimit { get; set; } = 40;
@@ -53,17 +64,16 @@ public class FsusTreeV2 : FsusTree
   public bool IsVirtualized => FlattenedNodes.Count > VirtualizationThreshold;
   public int VirtualizedStartIndex => virtualizedStartIndex;
 
-  public override void RefreshView()
-  {
-    base.RefreshView();
-    RebuildVisibleNodes();
-    SyncState();
-  }
+  public override void RefreshView() => base.RefreshView();
 
   public void ScrollToIndex(int startIndex)
   {
     virtualizedStartIndex = Math.Clamp(startIndex, 0, Math.Max(0, FlattenedNodes.Count - Math.Max(1, VisibleRowLimit)));
     RebuildVisibleNodes();
+    if (IsVirtualized)
+    {
+      RefreshRows();
+    }
     SyncState();
   }
 

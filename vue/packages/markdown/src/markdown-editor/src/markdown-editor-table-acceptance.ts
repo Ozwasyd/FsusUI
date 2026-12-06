@@ -54,9 +54,23 @@ const tableDimsByContext = new WeakMap<
   { readonly rowCount: number; readonly columnCount: number } | null
 >()
 
+const lineContainsPipe = (source: string, offset: number): boolean => {
+  if (offset < 0 || offset > source.length) return false
+  const lineStart =
+    offset > 0 ? source.lastIndexOf('\n', offset - 1) + 1 : 0
+  const nextNl = source.indexOf('\n', offset)
+  const lineEnd = nextNl < 0 ? source.length : nextNl
+  const pipe = source.indexOf('|', lineStart)
+  return pipe >= 0 && pipe < lineEnd
+}
+
 const findCurrentCell = (context: MarkdownEditorCommandContext) => {
   const cached = currentCellByContext.get(context)
   if (cached !== undefined) return cached
+  if (!lineContainsPipe(context.value, context.selection.start)) {
+    currentCellByContext.set(context, null)
+    return null
+  }
   const resolved = resolveMarkdownTableCellAtOffset(
     context.value,
     context.documentIdentity,

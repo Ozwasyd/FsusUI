@@ -161,6 +161,41 @@ async function buildPureEsm() {
     if (fs.existsSync(entry)) input[key] = entry
   }
 
+  const markdownBarrelSplitPlugin = () => ({
+    name: 'fsusui-markdown-barrel-split',
+    generateBundle(_options, bundle) {
+      const entry = bundle['markdown.mjs']
+      if (!entry || entry.type !== 'chunk') return
+      const exportClauseRe =
+        /export\{([^}]+)\}from'\.\/chunks\/([^']+)\.mjs';/g
+      const bareImportRe = /import'[^']+';/g
+      const facades = []
+      let matchedLen = 0
+      let m
+      while ((m = exportClauseRe.exec(entry.code)) !== null) {
+        matchedLen += m[0].length
+        facades.push({ specifiers: m[1], target: m[2] })
+      }
+      if (facades.length === 0) return
+      const remainder = entry.code
+        .replace(exportClauseRe, '')
+        .replace(bareImportRe, '')
+        .trim()
+      if (remainder.length !== 0) return
+      const starExports = []
+      for (const { specifiers, target } of facades) {
+        const facadeFile = `chunks/markdown-pub-${target}.mjs`
+        this.emitFile({
+          type: 'asset',
+          fileName: facadeFile,
+          source: `export{${specifiers}}from'./${target}.mjs';\n`,
+        })
+        starExports.push(`export*from'./${facadeFile}';`)
+      }
+      entry.code = `${starExports.join('')}\n`
+    },
+  })
+
   const bundle = await rollup({
     input,
     external: isExternal,
@@ -176,29 +211,43 @@ async function buildPureEsm() {
       vue({ isProduction: true }),
       esbuildTsPlugin(),
       pureAnnotationsPlugin(),
+      markdownBarrelSplitPlugin(),
     ],
   })
 
   const wasmPkgPrefix = `${path.join(packagesDir, 'wasm').replaceAll('\\', '/')}/`
+  const markdownPkgPrefix = `${path.join(packagesDir, 'markdown/src').replaceAll('\\', '/')}/`
+  const corePkgPrefix = `${path.join(packagesDir, 'core/src').replaceAll('\\', '/')}/`
   const manualChunks = (id) => {
     const norm = id.replaceAll('\\', '/')
+    if (norm.startsWith(corePkgPrefix)) {
+      const crel = norm.slice(corePkgPrefix.length)
+      if (crel.startsWith('render-pipeline/')) return 'render-pipeline-core'
+      return 'core-shared'
+    }
+    if (norm.startsWith(markdownPkgPrefix)) {
+      const mrel = norm.slice(markdownPkgPrefix.length)
+      if (mrel.startsWith('markdown-renderer/')) return 'markdown-renderer'
+      if (mrel.startsWith('markdown-editor/')) return 'markdown-editor'
+      return undefined
+    }
     if (!norm.startsWith(wasmPkgPrefix)) return undefined
     const rel = norm.slice(wasmPkgPrefix.length)
     if (rel === 'markdown-runtime-error.ts') return 'markdown-runtime-error'
-    if (
-      rel === 'markdown-feature-output-gateway.ts' ||
-      rel === 'markdown-feature-output-gateway-version.ts'
-    ) {
+    if (rel === 'markdown-feature-output-gateway.ts') {
       return 'markdown-feature-output-gateway'
     }
     if (
       rel === 'markdown.ts' ||
+      rel === 'markdown-feature-output-gateway-version.ts' ||
+      rel === 'markdown-heavy-feature-activation.ts' ||
       rel === 'runtime/assets.ts' ||
       rel === 'runtime/emscripten.ts' ||
       rel === 'runtime/utf8.ts' ||
       rel === 'runtime/markdown-wasm-engine.ts' ||
       rel === 'runtime/markdown-result-authority.ts' ||
-      rel === 'runtime/markdown-feature-activation.ts'
+      rel === 'runtime/markdown-feature-activation.ts' ||
+      rel === 'runtime/markdown-runtime-entry.ts'
     ) {
       return 'markdown-core-runtime'
     }
@@ -215,22 +264,6 @@ async function buildPureEsm() {
       return 'markdown-anchor-owners'
     }
     if (
-      rel === 'markdown-editor-projection.ts' ||
-      rel === 'markdown-syntax-identity.ts' ||
-      rel === 'markdown-anchor-map.ts' ||
-      rel === 'markdown-source-coordinate-map.ts' ||
-      rel === 'markdown-source-coordinate-threads.ts' ||
-      rel === 'markdown-directive-syntax.ts' ||
-      rel === 'markdown-anchor-grammar.ts' ||
-      rel === 'markdown-embed-directive.ts' ||
-      rel === 'markdown-caption-directive.ts' ||
-      rel === 'markdown-projection-invalidation.ts' ||
-      rel === 'markdown-projection-worker.ts' ||
-      rel === 'markdown-syntax-consumers.ts'
-    ) {
-      return 'markdown-projection'
-    }
-    if (
       rel === 'markdown-html-import.ts' ||
       rel === 'markdown-html-convert.ts' ||
       rel === 'markdown-search-model.ts' ||
@@ -238,6 +271,34 @@ async function buildPureEsm() {
       rel === 'markdown-replace.ts'
     ) {
       return 'markdown-editor-tools'
+    }
+    if (
+      rel === 'markdown-editor-projection.ts' ||
+      rel === 'markdown-syntax-identity.ts' ||
+      rel === 'markdown-syntax-identity-mutations.ts' ||
+      rel === 'markdown-anchor-map.ts' ||
+      rel === 'markdown-anchor-mutations.ts' ||
+      rel === 'markdown-source-coordinate-map.ts' ||
+      rel === 'markdown-source-coordinate-threads.ts' ||
+      rel === 'markdown-directive-syntax.ts' ||
+      rel === 'markdown-anchor-grammar.ts' ||
+      rel === 'markdown-embed-directive.ts' ||
+      rel === 'markdown-embed-provider.ts' ||
+      rel === 'markdown-embed-budget.ts' ||
+      rel === 'markdown-embed-presentation.ts' ||
+      rel === 'markdown-embed-acceptance.ts' ||
+      rel === 'markdown-caption-directive.ts' ||
+      rel === 'markdown-caption-renderer.ts' ||
+      rel === 'markdown-url.ts' ||
+      rel === 'markdown-interaction-trace.ts' ||
+      rel === 'markdown-projection-invalidation.ts' ||
+      rel === 'markdown-projection-worker.ts' ||
+      rel === 'markdown-projection-acceptance.ts' ||
+      rel === 'markdown-projection-mutations.ts' ||
+      rel === 'markdown-projection-keystroke-mutations.ts' ||
+      rel === 'markdown-syntax-consumers.ts'
+    ) {
+      return 'markdown-projection'
     }
     return undefined
   }

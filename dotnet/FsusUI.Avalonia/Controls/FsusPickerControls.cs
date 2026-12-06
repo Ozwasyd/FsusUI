@@ -1164,30 +1164,6 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     return property?.GetValue(current);
   }
 
-  private static object? ResolveMemberPath(object? item, string? path)
-  {
-    if (item is null || string.IsNullOrWhiteSpace(path))
-    {
-      return item;
-    }
-
-    if (path.IndexOf('.') < 0)
-    {
-      return ResolveMemberSegment(item, path);
-    }
-
-    object? current = item;
-    foreach (var segment in path.Split('.', StringSplitOptions.RemoveEmptyEntries))
-    {
-      if (current is null)
-      {
-        return null;
-      }
-      current = ResolveMemberSegment(current, segment);
-    }
-    return current;
-  }
-
   private static PlacementMode ToPopupPlacement(FsusAnchoredPlacement placement) =>
     placement switch
     {

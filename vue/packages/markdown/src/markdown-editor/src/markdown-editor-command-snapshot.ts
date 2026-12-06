@@ -90,7 +90,7 @@ const cachedFrozenCommandMeta = new WeakMap<
   }
 >()
 
-const validateMarkdownEditorCommands = (
+export const validateMarkdownEditorCommands = (
   commands: readonly MarkdownEditorCommand[],
 ) => {
   if (validatedFrozenCommandLists.has(commands)) return

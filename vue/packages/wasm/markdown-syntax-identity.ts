@@ -31,7 +31,18 @@ export const deriveMarkdownEditorChange = (
 
   let prefix = 0
   const prefixLimit = Math.min(previous.length, next.length)
-  while (prefix < prefixLimit && previous[prefix] === next[prefix]) {
+  // Fast block-stride scan lets the JS engine use vectorized memcmp on long common prefixes.
+  const BLOCK = 4096
+  while (
+    prefix + BLOCK <= prefixLimit &&
+    previous.slice(prefix, prefix + BLOCK) === next.slice(prefix, prefix + BLOCK)
+  ) {
+    prefix += BLOCK
+  }
+  while (
+    prefix < prefixLimit &&
+    previous.charCodeAt(prefix) === next.charCodeAt(prefix)
+  ) {
     prefix += 1
   }
   if (
@@ -44,9 +55,19 @@ export const deriveMarkdownEditorChange = (
   let previousSuffix = previous.length
   let nextSuffix = next.length
   while (
+    previousSuffix - BLOCK >= prefix &&
+    nextSuffix - BLOCK >= prefix &&
+    previous.slice(previousSuffix - BLOCK, previousSuffix) ===
+      next.slice(nextSuffix - BLOCK, nextSuffix)
+  ) {
+    previousSuffix -= BLOCK
+    nextSuffix -= BLOCK
+  }
+  while (
     previousSuffix > prefix &&
     nextSuffix > prefix &&
-    previous[previousSuffix - 1] === next[nextSuffix - 1]
+    previous.charCodeAt(previousSuffix - 1) ===
+      next.charCodeAt(nextSuffix - 1)
   ) {
     previousSuffix -= 1
     nextSuffix -= 1

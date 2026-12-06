@@ -115,8 +115,10 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
   const liveReveal = ref(
     resolveMarkdownLiveSyntaxReveal({
       documentIdentity,
+      intent: currentMode.value === 'live' ? undefined : 'escape',
       mode: currentMode.value,
-      projection: currentMode.value === 'live' ? editorProjection.value : undefined,
+      projection:
+        currentMode.value === 'live' ? editorProjection.value : undefined,
       selection: getSelection(),
       source: editorValue.value,
     }),
@@ -510,12 +512,35 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
       readonly pointerOffset?: number
     } = {},
   ) => {
+    const mode = currentMode.value
     const previousState = liveReveal.value.state
+    if (mode !== 'live') {
+      if (
+        previousState === 'inactive' &&
+        (mode === 'preview'
+          ? liveReveal.value.rejected === 'preview'
+          : !liveReveal.value.rejected)
+      ) {
+        return
+      }
+      liveReveal.value = resolveMarkdownLiveSyntaxReveal({
+        composing: isComposing.value,
+        documentIdentity,
+        intent: 'escape',
+        mode,
+        selection: getSelection(),
+        source: getSource(),
+      })
+      if (previousState !== 'inactive') {
+        applyLiveLayout('marker-hide')
+      }
+      return
+    }
     liveReveal.value = resolveMarkdownLiveSyntaxReveal({
       composing: isComposing.value,
       documentIdentity,
       intent: extras.intent,
-      mode: currentMode.value,
+      mode,
       pointerOffset: extras.pointerOffset,
       previous: liveReveal.value,
       projection: editorProjection.value,

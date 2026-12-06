@@ -6,6 +6,7 @@ import {
   shallowRef,
   toRaw,
   type PropType,
+  type VNode,
 } from 'vue'
 import { addUnit, FSUS_KEY, useFsusConfig, useFsusLocale } from '@fsusui/core'
 import {
@@ -672,23 +673,75 @@ export const FsusTree = defineComponent({
       readonly itemHeight: number
     }
 
-    const renderRow = (row: FlatTreeRow, index: number, snap: TreeRenderSnapshot) => {
+    type TreeMemoVNode = VNode & { memo?: unknown[]; cacheIndex?: number }
+
+    const rowMemoCache = new Map<string, TreeMemoVNode>()
+    let rowMemoGen = 0
+
+    const renderRow = (
+      row: FlatTreeRow,
+      index: number,
+      snap: TreeRenderSnapshot,
+      gen: number,
+    ): { vnode: VNode; newlyTouched: boolean } => {
       const id = row.node.id
+      const keyStr = String(id)
       const isSelected = snap.selectedKey === id
       const isChecked = snap.checkable && snap.checkedSet.has(id)
       const isIndeterminate = snap.checkable && snap.indeterminateSet.has(id)
       const isLoading = snap.loadingSet.size > 0 && snap.loadingSet.has(id)
       const isFocused = snap.focused === id || (snap.focused === null && index === 0)
+      const hasDataFocused = snap.focused === id
+      const isDragging = snap.dragging === id
       const rowDropPos = snap.dropTarget === id ? snap.dropPos : null
+      const label = row.node.label
+      const disabled = row.node.disabled
+      const virtIdx = snap.virtualized ? index : 0
+      const virtHeight = snap.virtualized ? snap.itemHeight : 0
 
-      return h(
+      if (gen > 0) {
+        const cached = rowMemoCache.get(keyStr)
+        if (
+          cached !== undefined &&
+          cached.el != null &&
+          (cached.el as Node).isConnected &&
+          cached.memo !== undefined &&
+          Object.is(cached.memo[0], row) &&
+          Object.is(cached.memo[1], row.node) &&
+          Object.is(cached.memo[2], id) &&
+          cached.memo[3] === label &&
+          cached.memo[4] === disabled &&
+          cached.memo[5] === row.depth &&
+          cached.memo[6] === row.hasChildren &&
+          cached.memo[7] === row.expanded &&
+          cached.memo[8] === isSelected &&
+          cached.memo[9] === isChecked &&
+          cached.memo[10] === isIndeterminate &&
+          cached.memo[11] === isLoading &&
+          cached.memo[12] === isFocused &&
+          cached.memo[13] === hasDataFocused &&
+          cached.memo[14] === isDragging &&
+          cached.memo[15] === rowDropPos &&
+          cached.memo[16] === snap.checkable &&
+          cached.memo[17] === snap.draggable &&
+          cached.memo[18] === snap.virtualized &&
+          cached.memo[19] === virtIdx &&
+          cached.memo[20] === virtHeight
+        ) {
+          const newlyTouched = cached.cacheIndex !== gen
+          cached.cacheIndex = gen
+          return { vnode: cached, newlyTouched }
+        }
+      }
+
+      const vnode = h(
         'div',
         {
-          key: String(id),
+          key: keyStr,
           role: 'treeitem',
           class: 'fsus-tree__node',
           tabindex: isFocused ? 0 : -1,
-          draggable: snap.draggable && !row.node.disabled ? 'true' : undefined,
+          draggable: snap.draggable && !disabled ? 'true' : undefined,
           'aria-level': row.depth + 1,
           'aria-expanded': row.hasChildren ? (row.expanded ? 'true' : 'false') : undefined,
           'aria-selected': isSelected ? 'true' : 'false',
@@ -700,9 +753,9 @@ export const FsusTree = defineComponent({
                 : 'false'
             : undefined,
           'data-selected': isSelected ? '' : undefined,
-          'data-focused': snap.focused === id ? '' : undefined,
-          'data-disabled': row.node.disabled ? '' : undefined,
-          'data-dragging': snap.dragging === id ? '' : undefined,
+          'data-focused': hasDataFocused ? '' : undefined,
+          'data-disabled': disabled ? '' : undefined,
+          'data-dragging': isDragging ? '' : undefined,
           'data-drop-position': rowDropPos ?? undefined,
           style: snap.virtualized
             ? {
@@ -755,7 +808,7 @@ export const FsusTree = defineComponent({
                 checked: isChecked,
                 indeterminate: isIndeterminate,
                 'data-indeterminate': isIndeterminate ? '' : undefined,
-                disabled: row.node.disabled,
+                disabled,
                 onClick: stopEventPropagation,
                 onChange: () => toggleCheck(row.node),
               })
@@ -763,15 +816,47 @@ export const FsusTree = defineComponent({
           h(
             'span',
             { class: 'fsus-tree__label' },
-            slots.default ? slots.default({ node: row.node, depth: row.depth }) : row.node.label,
+            slots.default ? slots.default({ node: row.node, depth: row.depth }) : label,
           ),
         ],
-      )
+      ) as TreeMemoVNode
+      let newlyTouched = false
+      if (gen > 0) {
+        const prev = rowMemoCache.get(keyStr)
+        newlyTouched = prev === undefined || prev.cacheIndex !== gen
+        vnode.memo = [
+          row,
+          row.node,
+          id,
+          label,
+          disabled,
+          row.depth,
+          row.hasChildren,
+          row.expanded,
+          isSelected,
+          isChecked,
+          isIndeterminate,
+          isLoading,
+          isFocused,
+          hasDataFocused,
+          isDragging,
+          rowDropPos,
+          snap.checkable,
+          snap.draggable,
+          snap.virtualized,
+          virtIdx,
+          virtHeight,
+        ]
+        vnode.cacheIndex = gen
+        rowMemoCache.set(keyStr, vnode)
+      }
+      return { vnode, newlyTouched }
     }
 
     return () => {
       const allRows = flatRows.value
       if (allRows.length === 0) {
+        if (rowMemoCache.size > 0) rowMemoCache.clear()
         return h('div', { class: 'fsus-tree fsus-tree__empty', role: 'tree' }, t('common.empty'))
       }
       const range = visibleRange.value
@@ -791,11 +876,22 @@ export const FsusTree = defineComponent({
         draggable: props.draggable,
         itemHeight: props.itemHeight,
       }
+      const canMemo = !slots.default
+      const gen = canMemo ? (rowMemoGen += 1) : 0
+      if (!canMemo && rowMemoCache.size > 0) rowMemoCache.clear()
+      let touchedUnique = 0
       const count = range.end - range.start
       const rendered = new Array(count)
       for (let i = 0; i < count; i += 1) {
         const realIdx = range.start + i
-        rendered[i] = renderRow(allRows[realIdx]!, realIdx, snap)
+        const res = renderRow(allRows[realIdx]!, realIdx, snap, gen)
+        rendered[i] = res.vnode
+        if (res.newlyTouched) touchedUnique += 1
+      }
+      if (gen > 0 && rowMemoCache.size > touchedUnique) {
+        for (const [k, v] of rowMemoCache) {
+          if (v.cacheIndex !== gen) rowMemoCache.delete(k)
+        }
       }
       return h(
         'div',

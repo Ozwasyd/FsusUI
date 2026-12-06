@@ -1075,13 +1075,4 @@ internal static class FsusServiceVisuals
       FsusServiceType.Danger => "danger",
       _ => "info",
     };
-
-  private static string PlacementName(FsusServicePlacement placement) =>
-    placement switch
-    {
-      FsusServicePlacement.TopLeft => "top-left",
-      FsusServicePlacement.BottomRight => "bottom-right",
-      FsusServicePlacement.BottomLeft => "bottom-left",
-      _ => "top-right",
-    };
 }

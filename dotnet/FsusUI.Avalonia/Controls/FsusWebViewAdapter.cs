@@ -1,7 +1,9 @@
 using Avalonia;
 using Avalonia.Controls;
 using FsusUI.Avalonia.Overlay;
-using System.Globalization;
+using System.Buffers;
+using System.Buffers.Text;
+using System.Text;
 
 namespace FsusUI.Avalonia.Controls;
 
@@ -602,24 +604,69 @@ public sealed class FsusWebViewAdapter : IDisposable
       return "The backend did not prove the requested clickable outline result.";
     }
 
-    var content = ReadWrittenPdf(destination, start.Value, bytesWritten);
-    if (
-      content is null ||
-      !HasStructurallyValidPdf(content))
+    if (bytesWritten > int.MaxValue)
+    {
+      return "The destination does not contain a complete PDF structure.";
+    }
+
+    var byteCount = (int)bytesWritten;
+    if (destination is MemoryStream memoryStream &&
+      memoryStream.TryGetBuffer(out var segment) &&
+      start.Value >= 0 &&
+      start.Value + byteCount <= segment.Count)
+    {
+      return VerifyPdfContent(
+        segment.AsSpan((int)start.Value, byteCount),
+        options,
+        result);
+    }
+
+    var savedPosition = destination.Position;
+    var rented = ArrayPool<byte>.Shared.Rent(byteCount);
+    try
+    {
+      destination.Position = start.Value;
+      var offset = 0;
+      while (offset < byteCount)
+      {
+        var read = destination.Read(rented, offset, byteCount - offset);
+        if (read == 0)
+        {
+          return "The destination does not contain a complete PDF structure.";
+        }
+        offset += read;
+      }
+
+      return VerifyPdfContent(rented.AsSpan(0, byteCount), options, result);
+    }
+    finally
+    {
+      destination.Position = savedPosition;
+      ArrayPool<byte>.Shared.Return(rented);
+    }
+  }
+
+  private static string? VerifyPdfContent(
+    ReadOnlySpan<byte> content,
+    FsusWebViewPdfExportOptions options,
+    FsusWebViewPdfExportResult result)
+  {
+    if (!HasStructurallyValidPdf(content, out var catalog))
     {
       return "The destination does not contain a complete PDF structure.";
     }
 
     if (
       options.GenerateTaggedPdf &&
-      !content.Contains("/StructTreeRoot", StringComparison.Ordinal))
+      catalog.IndexOf("/StructTreeRoot"u8) < 0 &&
+      content.IndexOf("/StructTreeRoot"u8) < 0)
     {
       return "The PDF structure does not contain the requested tag tree.";
     }
 
     if (options.GenerateDocumentOutline)
     {
-      if (!content.Contains("/Outlines", StringComparison.Ordinal))
+      if (catalog.IndexOf("/Outlines"u8) < 0 && content.IndexOf("/Outlines"u8) < 0)
       {
         return "The PDF structure does not contain the requested outline tree.";
       }
@@ -667,20 +714,19 @@ public sealed class FsusWebViewAdapter : IDisposable
   }
 
   private static string? FindMissingOutlineDestination(
-    string content,
+    ReadOnlySpan<byte> content,
     IReadOnlyList<FsusWebViewDocumentOutlineNode> roots)
   {
     var nodes = new List<FsusWebViewDocumentOutlineNode>(roots.Count);
     var hasParenInDest = false;
     CollectOutlineNodes(roots, nodes, ref hasParenInDest);
 
-    var span = content.AsSpan();
     if (nodes.Count <= 2 || hasParenInDest)
     {
       for (var i = 0; i < nodes.Count; i += 1)
       {
         var dest = nodes[i].Destination;
-        if (!ContainsPdfDestination(span, dest.AsSpan()))
+        if (!ContainsPdfDestination(content, dest))
         {
           return dest;
         }
@@ -690,20 +736,20 @@ public sealed class FsusWebViewAdapter : IDisposable
 
     var foundDestinations = new HashSet<string>(StringComparer.Ordinal);
     var pos = 0;
-    while (pos < span.Length)
+    while (pos < content.Length)
     {
-      var rel = span[pos..].IndexOf("/Dest (", StringComparison.Ordinal);
+      var rel = content[pos..].IndexOf("/Dest ("u8);
       if (rel < 0)
       {
         break;
       }
       var destStart = pos + rel + 7;
-      var closeRel = span[destStart..].IndexOf(')');
+      var closeRel = content[destStart..].IndexOf((byte)')');
       if (closeRel < 0)
       {
         break;
       }
-      foundDestinations.Add(content.Substring(destStart, closeRel));
+      foundDestinations.Add(Encoding.ASCII.GetString(content.Slice(destStart, closeRel)));
       pos = destStart + closeRel + 1;
     }
 
@@ -738,20 +784,22 @@ public sealed class FsusWebViewAdapter : IDisposable
     }
   }
 
-  private static bool ContainsPdfDestination(ReadOnlySpan<char> content, ReadOnlySpan<char> dest)
+  private static bool ContainsPdfDestination(ReadOnlySpan<byte> content, string dest)
   {
+    Span<byte> destBytes = dest.Length <= 256 ? stackalloc byte[dest.Length] : new byte[dest.Length];
+    Encoding.ASCII.GetBytes(dest, destBytes);
     var pos = 0;
     while (pos < content.Length)
     {
-      var rel = content[pos..].IndexOf("/Dest (", StringComparison.Ordinal);
+      var rel = content[pos..].IndexOf("/Dest ("u8);
       if (rel < 0)
       {
         return false;
       }
       var destStart = pos + rel + 7;
-      if (destStart + dest.Length < content.Length &&
-        content.Slice(destStart, dest.Length).SequenceEqual(dest) &&
-        content[destStart + dest.Length] == ')')
+      if (destStart + destBytes.Length < content.Length &&
+        content.Slice(destStart, destBytes.Length).SequenceEqual(destBytes) &&
+        content[destStart + destBytes.Length] == (byte)')')
       {
         return true;
       }
@@ -760,10 +808,12 @@ public sealed class FsusWebViewAdapter : IDisposable
     return false;
   }
 
-  private static bool HasStructurallyValidPdf(string content)
+  private static bool HasStructurallyValidPdf(
+    ReadOnlySpan<byte> span,
+    out ReadOnlySpan<byte> catalog)
   {
-    var span = content.AsSpan();
-    if (!span.StartsWith("%PDF-", StringComparison.Ordinal))
+    catalog = default;
+    if (!span.StartsWith("%PDF-"u8))
     {
       return false;
     }
@@ -776,11 +826,11 @@ public sealed class FsusWebViewAdapter : IDisposable
     }
 
     var xrefTarget = span[xrefOffset..];
-    ReadOnlySpan<char> rootObjectNumber;
-    if (xrefTarget.StartsWith("xref", StringComparison.Ordinal))
+    ReadOnlySpan<byte> rootObjectNumber;
+    if (xrefTarget.StartsWith("xref"u8))
     {
       if (!TryExtractTrailerDictionary(xrefTarget, out var trailerDictionary) ||
-        !TryReferencedObjectNumber(trailerDictionary, "Root", out rootObjectNumber))
+        !TryReferencedObjectNumber(trailerDictionary, "Root"u8, out rootObjectNumber))
       {
         return false;
       }
@@ -788,21 +838,21 @@ public sealed class FsusWebViewAdapter : IDisposable
     else
     {
       if (!TryExtractXrefStreamDictionary(xrefTarget, out var xrefDictionary) ||
-        !TryReferencedObjectNumber(xrefDictionary, "Root", out rootObjectNumber))
+        !TryReferencedObjectNumber(xrefDictionary, "Root"u8, out rootObjectNumber))
       {
         return false;
       }
     }
 
-    if (!TryReadObject(span, rootObjectNumber, out var catalog) ||
-      !HasPdfType(catalog, "Catalog"))
+    if (!TryReadObject(span, rootObjectNumber, 0, out catalog, out var catalogEnd) ||
+      !HasPdfType(catalog, "Catalog"u8))
     {
       return false;
     }
 
-    if (!TryReferencedObjectNumber(catalog, "Pages", out var pagesObjectNumber) ||
-      !TryReadObject(span, pagesObjectNumber, out var pages) ||
-      !HasPdfType(pages, "Pages"))
+    if (!TryReferencedObjectNumber(catalog, "Pages"u8, out var pagesObjectNumber) ||
+      !TryReadObject(span, pagesObjectNumber, catalogEnd, out var pages, out var pagesEnd) ||
+      !HasPdfType(pages, "Pages"u8))
     {
       return false;
     }
@@ -812,26 +862,26 @@ public sealed class FsusWebViewAdapter : IDisposable
       return false;
     }
 
-    return TryReadObject(span, pageObjectNumber, out var page) &&
-      HasPdfType(page, "Page");
+    return TryReadObject(span, pageObjectNumber, pagesEnd, out var page, out _) &&
+      HasPdfType(page, "Page"u8);
   }
 
-  private static bool TryParseStartXrefOffset(ReadOnlySpan<char> content, out int xrefOffset)
+  private static bool TryParseStartXrefOffset(ReadOnlySpan<byte> content, out int xrefOffset)
   {
     xrefOffset = 0;
     var i = content.Length;
-    while (i > 0 && char.IsWhiteSpace(content[i - 1]))
+    while (i > 0 && IsPdfWhiteSpace(content[i - 1]))
     {
       i -= 1;
     }
-    if (i < 5 || !content.Slice(i - 5, 5).SequenceEqual("%%EOF"))
+    if (i < 5 || !content.Slice(i - 5, 5).SequenceEqual("%%EOF"u8))
     {
       return false;
     }
     i -= 5;
 
     var wsBeforeEof = 0;
-    while (i > 0 && char.IsWhiteSpace(content[i - 1]))
+    while (i > 0 && IsPdfWhiteSpace(content[i - 1]))
     {
       i -= 1;
       wsBeforeEof += 1;
@@ -842,7 +892,7 @@ public sealed class FsusWebViewAdapter : IDisposable
     }
 
     var digitsEnd = i;
-    while (i > 0 && char.IsAsciiDigit(content[i - 1]))
+    while (i > 0 && IsAsciiDigit(content[i - 1]))
     {
       i -= 1;
     }
@@ -853,41 +903,42 @@ public sealed class FsusWebViewAdapter : IDisposable
     var digits = content.Slice(i, digitsEnd - i);
 
     var wsBeforeDigits = 0;
-    while (i > 0 && char.IsWhiteSpace(content[i - 1]))
+    while (i > 0 && IsPdfWhiteSpace(content[i - 1]))
     {
       i -= 1;
       wsBeforeDigits += 1;
     }
-    if (wsBeforeDigits == 0 || i < 9 || !content.Slice(i - 9, 9).SequenceEqual("startxref"))
+    if (wsBeforeDigits == 0 || i < 9 || !content.Slice(i - 9, 9).SequenceEqual("startxref"u8))
     {
       return false;
     }
 
-    return int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out xrefOffset);
+    return Utf8Parser.TryParse(digits, out xrefOffset, out var consumed) &&
+      consumed == digits.Length;
   }
 
   private static bool TryExtractTrailerDictionary(
-    ReadOnlySpan<char> xrefTarget,
-    out ReadOnlySpan<char> dictionary)
+    ReadOnlySpan<byte> xrefTarget,
+    out ReadOnlySpan<byte> dictionary)
   {
     dictionary = default;
     var pos = 0;
     while (pos < xrefTarget.Length)
     {
-      var rel = xrefTarget[pos..].IndexOf("trailer", StringComparison.Ordinal);
+      var rel = xrefTarget[pos..].IndexOf("trailer"u8);
       if (rel < 0)
       {
         return false;
       }
       var i = pos + rel + 7;
-      while (i < xrefTarget.Length && char.IsWhiteSpace(xrefTarget[i]))
+      while (i < xrefTarget.Length && IsPdfWhiteSpace(xrefTarget[i]))
       {
         i += 1;
       }
-      if (i + 1 < xrefTarget.Length && xrefTarget[i] == '<' && xrefTarget[i + 1] == '<')
+      if (i + 1 < xrefTarget.Length && xrefTarget[i] == (byte)'<' && xrefTarget[i + 1] == (byte)'<')
       {
         var dictStart = i + 2;
-        var closeRel = xrefTarget[dictStart..].IndexOf(">>", StringComparison.Ordinal);
+        var closeRel = xrefTarget[dictStart..].IndexOf(">>"u8);
         if (closeRel >= 0)
         {
           dictionary = xrefTarget.Slice(dictStart, closeRel);
@@ -901,17 +952,17 @@ public sealed class FsusWebViewAdapter : IDisposable
   }
 
   private static bool TryExtractXrefStreamDictionary(
-    ReadOnlySpan<char> xrefTarget,
-    out ReadOnlySpan<char> dictionary)
+    ReadOnlySpan<byte> xrefTarget,
+    out ReadOnlySpan<byte> dictionary)
   {
     dictionary = default;
     var i = 0;
-    while (i < xrefTarget.Length && char.IsWhiteSpace(xrefTarget[i]))
+    while (i < xrefTarget.Length && IsPdfWhiteSpace(xrefTarget[i]))
     {
       i += 1;
     }
     var digitStart = i;
-    while (i < xrefTarget.Length && char.IsAsciiDigit(xrefTarget[i]))
+    while (i < xrefTarget.Length && IsAsciiDigit(xrefTarget[i]))
     {
       i += 1;
     }
@@ -920,22 +971,22 @@ public sealed class FsusWebViewAdapter : IDisposable
       return false;
     }
     if (!ConsumeRequiredWhitespace(xrefTarget, ref i) ||
-      i >= xrefTarget.Length || xrefTarget[i] != '0')
+      i >= xrefTarget.Length || xrefTarget[i] != (byte)'0')
     {
       return false;
     }
     i += 1;
     if (!ConsumeRequiredWhitespace(xrefTarget, ref i) ||
-      i + 3 > xrefTarget.Length || !xrefTarget.Slice(i, 3).SequenceEqual("obj"))
+      i + 3 > xrefTarget.Length || !xrefTarget.Slice(i, 3).SequenceEqual("obj"u8))
     {
       return false;
     }
     i += 3;
-    while (i < xrefTarget.Length && char.IsWhiteSpace(xrefTarget[i]))
+    while (i < xrefTarget.Length && IsPdfWhiteSpace(xrefTarget[i]))
     {
       i += 1;
     }
-    if (i + 2 > xrefTarget.Length || xrefTarget[i] != '<' || xrefTarget[i + 1] != '<')
+    if (i + 2 > xrefTarget.Length || xrefTarget[i] != (byte)'<' || xrefTarget[i + 1] != (byte)'<')
     {
       return false;
     }
@@ -944,19 +995,19 @@ public sealed class FsusWebViewAdapter : IDisposable
     var typePos = 0;
     while (typePos < rest.Length)
     {
-      var rel = rest[typePos..].IndexOf("/Type", StringComparison.Ordinal);
+      var rel = rest[typePos..].IndexOf("/Type"u8);
       if (rel < 0)
       {
         return false;
       }
       var afterType = typePos + rel + 5;
-      while (afterType < rest.Length && char.IsWhiteSpace(rest[afterType]))
+      while (afterType < rest.Length && IsPdfWhiteSpace(rest[afterType]))
       {
         afterType += 1;
       }
-      if (afterType + 5 <= rest.Length && rest.Slice(afterType, 5).SequenceEqual("/XRef"))
+      if (afterType + 5 <= rest.Length && rest.Slice(afterType, 5).SequenceEqual("/XRef"u8))
       {
-        var closeRel = rest[(afterType + 5)..].IndexOf(">>", StringComparison.Ordinal);
+        var closeRel = rest[(afterType + 5)..].IndexOf(">>"u8);
         if (closeRel < 0)
         {
           return false;
@@ -970,15 +1021,15 @@ public sealed class FsusWebViewAdapter : IDisposable
   }
 
   private static bool TryReferencedObjectNumber(
-    ReadOnlySpan<char> dictionary,
-    ReadOnlySpan<char> key,
-    out ReadOnlySpan<char> number)
+    ReadOnlySpan<byte> dictionary,
+    ReadOnlySpan<byte> key,
+    out ReadOnlySpan<byte> number)
   {
     number = default;
     var pos = 0;
     while (pos < dictionary.Length)
     {
-      var rel = dictionary[pos..].IndexOf('/');
+      var rel = dictionary[pos..].IndexOf((byte)'/');
       if (rel < 0)
       {
         return false;
@@ -991,7 +1042,7 @@ public sealed class FsusWebViewAdapter : IDisposable
         if (ConsumeRequiredWhitespace(dictionary, ref i))
         {
           var numStart = i;
-          while (i < dictionary.Length && char.IsAsciiDigit(dictionary[i]))
+          while (i < dictionary.Length && IsAsciiDigit(dictionary[i]))
           {
             i += 1;
           }
@@ -999,11 +1050,11 @@ public sealed class FsusWebViewAdapter : IDisposable
           {
             var candidate = dictionary.Slice(numStart, i - numStart);
             if (ConsumeRequiredWhitespace(dictionary, ref i) &&
-              i < dictionary.Length && dictionary[i] == '0')
+              i < dictionary.Length && dictionary[i] == (byte)'0')
             {
               i += 1;
               if (ConsumeRequiredWhitespace(dictionary, ref i) &&
-                i < dictionary.Length && dictionary[i] == 'R')
+                i < dictionary.Length && dictionary[i] == (byte)'R')
               {
                 number = candidate;
                 return true;
@@ -1018,69 +1069,78 @@ public sealed class FsusWebViewAdapter : IDisposable
   }
 
   private static bool TryReadObject(
-    ReadOnlySpan<char> content,
-    ReadOnlySpan<char> objectNumber,
-    out ReadOnlySpan<char> body)
+    ReadOnlySpan<byte> content,
+    ReadOnlySpan<byte> objectNumber,
+    int searchHint,
+    out ReadOnlySpan<byte> body,
+    out int endPosition)
   {
     body = default;
-    var pos = 0;
-    while (pos < content.Length)
+    endPosition = 0;
+    var hasHint = searchHint > 0 && searchHint < content.Length;
+    for (var pass = 0; pass < (hasHint ? 2 : 1); pass += 1)
     {
-      var rel = content[pos..].IndexOf("obj", StringComparison.Ordinal);
-      if (rel < 0)
+      var pos = hasHint && pass == 0 ? searchHint : 0;
+      var limit = hasHint && pass == 1 ? searchHint : content.Length;
+      while (pos < limit)
       {
-        return false;
-      }
-      var idx = pos + rel;
-      var objEnd = idx + 3;
-      if ((objEnd == content.Length || !IsWordChar(content[objEnd])) &&
-        MatchesObjectHeaderBeforeObj(content, idx, objectNumber))
-      {
-        var endSearch = objEnd;
-        while (endSearch < content.Length)
+        var rel = content.Slice(pos, limit - pos).IndexOf("obj"u8);
+        if (rel < 0)
         {
-          var endRel = content[endSearch..].IndexOf("endobj", StringComparison.Ordinal);
-          if (endRel < 0)
-          {
-            return false;
-          }
-          var endIdx = endSearch + endRel;
-          var afterEnd = endIdx + 6;
-          if ((endIdx == 0 || !IsWordChar(content[endIdx - 1])) &&
-            (afterEnd == content.Length || !IsWordChar(content[afterEnd])))
-          {
-            body = content.Slice(objEnd, endIdx - objEnd);
-            return true;
-          }
-          endSearch = endIdx + 6;
+          break;
         }
-        return false;
+        var idx = pos + rel;
+        var objEnd = idx + 3;
+        if ((objEnd == content.Length || !IsWordByte(content[objEnd])) &&
+          MatchesObjectHeaderBeforeObj(content, idx, objectNumber))
+        {
+          var endSearch = objEnd;
+          while (endSearch < content.Length)
+          {
+            var endRel = content[endSearch..].IndexOf("endobj"u8);
+            if (endRel < 0)
+            {
+              return false;
+            }
+            var endIdx = endSearch + endRel;
+            var afterEnd = endIdx + 6;
+            if ((endIdx == 0 || !IsWordByte(content[endIdx - 1])) &&
+              (afterEnd == content.Length || !IsWordByte(content[afterEnd])))
+            {
+              body = content.Slice(objEnd, endIdx - objEnd);
+              endPosition = afterEnd;
+              return true;
+            }
+            endSearch = endIdx + 6;
+          }
+          return false;
+        }
+        pos = objEnd;
       }
-      pos = objEnd;
     }
     return false;
   }
 
   private static bool MatchesObjectHeaderBeforeObj(
-    ReadOnlySpan<char> content,
+    ReadOnlySpan<byte> content,
     int objIndex,
-    ReadOnlySpan<char> objectNumber)
+    ReadOnlySpan<byte> objectNumber)
   {
     var i = objIndex;
     var wsAfterZero = 0;
-    while (i > 0 && char.IsWhiteSpace(content[i - 1]))
+    while (i > 0 && IsPdfWhiteSpace(content[i - 1]))
     {
       i -= 1;
       wsAfterZero += 1;
     }
-    if (wsAfterZero == 0 || i == 0 || content[i - 1] != '0')
+    if (wsAfterZero == 0 || i == 0 || content[i - 1] != (byte)'0')
     {
       return false;
     }
     i -= 1;
 
     var wsBeforeZero = 0;
-    while (i > 0 && char.IsWhiteSpace(content[i - 1]))
+    while (i > 0 && IsPdfWhiteSpace(content[i - 1]))
     {
       i -= 1;
       wsBeforeZero += 1;
@@ -1094,36 +1154,36 @@ public sealed class FsusWebViewAdapter : IDisposable
     {
       return false;
     }
-    while (i > 0 && content[i - 1] != '\n' && char.IsWhiteSpace(content[i - 1]))
+    while (i > 0 && content[i - 1] != (byte)'\n' && IsPdfWhiteSpace(content[i - 1]))
     {
       i -= 1;
     }
-    return i == 0 || content[i - 1] == '\n';
+    return i == 0 || content[i - 1] == (byte)'\n';
   }
 
-  private static bool HasPdfType(ReadOnlySpan<char> body, ReadOnlySpan<char> typeName)
+  private static bool HasPdfType(ReadOnlySpan<byte> body, ReadOnlySpan<byte> typeName)
   {
     var pos = 0;
     while (pos < body.Length)
     {
-      var rel = body[pos..].IndexOf("/Type", StringComparison.Ordinal);
+      var rel = body[pos..].IndexOf("/Type"u8);
       if (rel < 0)
       {
         return false;
       }
       var i = pos + rel + 5;
-      while (i < body.Length && char.IsWhiteSpace(body[i]))
+      while (i < body.Length && IsPdfWhiteSpace(body[i]))
       {
         i += 1;
       }
-      if (i < body.Length && body[i] == '/')
+      if (i < body.Length && body[i] == (byte)'/')
       {
         i += 1;
         if (i + typeName.Length <= body.Length &&
           body.Slice(i, typeName.Length).SequenceEqual(typeName))
         {
           var after = i + typeName.Length;
-          if (after == body.Length || !IsWordChar(body[after]))
+          if (after == body.Length || !IsWordByte(body[after]))
           {
             return true;
           }
@@ -1135,27 +1195,27 @@ public sealed class FsusWebViewAdapter : IDisposable
   }
 
   private static bool TryExtractFirstKidsPageReference(
-    ReadOnlySpan<char> pages,
-    out ReadOnlySpan<char> pageNumber)
+    ReadOnlySpan<byte> pages,
+    out ReadOnlySpan<byte> pageNumber)
   {
     pageNumber = default;
     var pos = 0;
     while (pos < pages.Length)
     {
-      var rel = pages[pos..].IndexOf("/Kids", StringComparison.Ordinal);
+      var rel = pages[pos..].IndexOf("/Kids"u8);
       if (rel < 0)
       {
         return false;
       }
       var i = pos + rel + 5;
-      while (i < pages.Length && char.IsWhiteSpace(pages[i]))
+      while (i < pages.Length && IsPdfWhiteSpace(pages[i]))
       {
         i += 1;
       }
-      if (i < pages.Length && pages[i] == '[')
+      if (i < pages.Length && pages[i] == (byte)'[')
       {
         var kidsStart = i + 1;
-        var closeRel = pages[kidsStart..].IndexOf(']');
+        var closeRel = pages[kidsStart..].IndexOf((byte)']');
         if (closeRel <= 0)
         {
           return false;
@@ -1169,31 +1229,31 @@ public sealed class FsusWebViewAdapter : IDisposable
   }
 
   private static bool TryFindFirstIndirectReference(
-    ReadOnlySpan<char> span,
-    out ReadOnlySpan<char> number)
+    ReadOnlySpan<byte> span,
+    out ReadOnlySpan<byte> number)
   {
     number = default;
     var i = 0;
     while (i < span.Length)
     {
-      if (!char.IsAsciiDigit(span[i]))
+      if (!IsAsciiDigit(span[i]))
       {
         i += 1;
         continue;
       }
       var numStart = i;
-      while (i < span.Length && char.IsAsciiDigit(span[i]))
+      while (i < span.Length && IsAsciiDigit(span[i]))
       {
         i += 1;
       }
       var candidate = span.Slice(numStart, i - numStart);
       var j = i;
       if (ConsumeRequiredWhitespace(span, ref j) &&
-        j < span.Length && span[j] == '0')
+        j < span.Length && span[j] == (byte)'0')
       {
         j += 1;
         if (ConsumeRequiredWhitespace(span, ref j) &&
-          j < span.Length && span[j] == 'R')
+          j < span.Length && span[j] == (byte)'R')
         {
           number = candidate;
           return true;
@@ -1203,47 +1263,25 @@ public sealed class FsusWebViewAdapter : IDisposable
     return false;
   }
 
-  private static bool ConsumeRequiredWhitespace(ReadOnlySpan<char> span, ref int index)
+  private static bool ConsumeRequiredWhitespace(ReadOnlySpan<byte> span, ref int index)
   {
     var start = index;
-    while (index < span.Length && char.IsWhiteSpace(span[index]))
+    while (index < span.Length && IsPdfWhiteSpace(span[index]))
     {
       index += 1;
     }
     return index > start;
   }
 
-  private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+  private static bool IsPdfWhiteSpace(byte b) =>
+    b == (byte)' ' || (uint)(b - 0x09) <= 0x04u;
 
-  private static string? ReadWrittenPdf(Stream destination, long start, long count)
-  {
-    if (count > int.MaxValue)
-    {
-      return null;
-    }
+  private static bool IsAsciiDigit(byte b) => (uint)(b - (byte)'0') <= 9u;
 
-    var position = destination.Position;
-    try
-    {
-      destination.Position = start;
-      var buffer = new byte[(int)count];
-      var offset = 0;
-      while (offset < buffer.Length)
-      {
-        var read = destination.Read(buffer, offset, buffer.Length - offset);
-        if (read == 0)
-        {
-          return null;
-        }
-        offset += read;
-      }
-      return System.Text.Encoding.ASCII.GetString(buffer);
-    }
-    finally
-    {
-      destination.Position = position;
-    }
-  }
+  private static bool IsWordByte(byte b) =>
+    (uint)(b - (byte)'0') <= 9u ||
+    (uint)((b | 0x20) - (byte)'a') <= 25u ||
+    b == (byte)'_';
 
   private static bool IsStreamWritable(Stream destination)
   {
