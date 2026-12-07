@@ -1,16 +1,16 @@
 {
   "schema": "fsusui-independent-ux-review.v1",
   "issue": 285,
-  "candidateSha": "9f9ec70b22903f3f2dc835e8ee163952aa3b1db8",
+  "candidateSha": "e96c89f0ea1fe3898223bd3bb81d5a0be660bd75",
   "reviewMode": "read-only-rendered-evidence-inspection",
   "modifiedPaths": [],
   "productionFixture": true,
   "identity": {
-    "executionId": "conformance-v2-check-tag-9f9ec70b22903f3f2dc835e8ee163952aa3b1db8",
+    "executionId": "conformance-v2-check-tag-e96c89f0ea1fe3898223bd3bb81d5a0be660bd75",
     "checkpoint": "check-tag-after-pointer-keyboard",
-    "candidate": "9f9ec70b22903f3f2dc835e8ee163952aa3b1db8",
-    "contractHash": "9f6f44774ad4a8b205928e90e37b2465e1d51d19251c42b4f31e59d6c6b6b265",
-    "webBaselineHash": "132ee67dc443dfcc9f4cf2b9cc1d335e19934da59586bb4c6342bbbf7ea6098f",
+    "candidate": "e96c89f0ea1fe3898223bd3bb81d5a0be660bd75",
+    "contractHash": "b881bd233663d8a69f3911c7903389bbdc76759d254d39678d92b82ef495cbea",
+    "webBaselineHash": "87a78dad698bdbe18ff8e1a8f753b2859f46167d9ad544f859158ff6a3940328",
     "avaloniaBaselineHash": "a0c6977596550fbf8b0471a4f702a29034402097e08c7992fde4a74f513d035c",
     "scenario": "scenario.v2.fsus-check-tag.real-interaction-trace",
     "contract": "component-v2.fsus-check-tag",
@@ -86,7 +86,7 @@
     {
       "id": "blue-focus-ring-visible",
       "status": "accepted",
-      "observation": "Both current Linux production captures for FsusUI 2.0.1-preview.1 show the Scholarly Blue focus ring. The Avalonia perimeter probe matched all 192/192 samples."
+      "observation": "Both current Linux production captures for FsusUI 2.0.1-preview.2 show the Scholarly Blue focus ring. The Avalonia perimeter probe matched all 192/192 samples."
     },
     {
       "id": "no-black-default-adorner",
@@ -105,11 +105,11 @@
     }
   ],
   "observations": [
-    "Inspected both Linux production captures from GitHub Actions run 47808036058 (dotnet-package-conformance-failure, commit 9f9ec70b22903f3f2dc835e8ee163952aa3b1db8).",
-    "The candidate manifests bind contract 9f6f44774ad4a8b205928e90e37b2465e1d51d19251c42b4f31e59d6c6b6b265, Web baseline 132ee67dc443dfcc9f4cf2b9cc1d335e19934da59586bb4c6342bbbf7ea6098f, Avalonia baseline a0c6977596550fbf8b0471a4f702a29034402097e08c7992fde4a74f513d035c, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
+    "Inspected both Linux production captures from GitHub Actions run 47817292183 (dotnet-package-conformance-failure, commit e96c89f0ea1fe3898223bd3bb81d5a0be660bd75).",
+    "The candidate manifests bind contract b881bd233663d8a69f3911c7903389bbdc76759d254d39678d92b82ef495cbea, Web baseline 87a78dad698bdbe18ff8e1a8f753b2859f46167d9ad544f859158ff6a3940328, Avalonia baseline a0c6977596550fbf8b0471a4f702a29034402097e08c7992fde4a74f513d035c, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
     "Both current PNGs match the tracked comparator images byte for byte, including the verified crop and window sizes.",
-    "web-a11y/manifest.json SHA-256 6a85fca46cbf8bed4c0568647c742fa772ffc79a810e9e1d100dfd5792d367fb",
-    "avalonia.json SHA-256 1ccfda87fbe2902499d82f7a2f6a03bf5d2d10b45ff42538d793ddfbe74d9e43"
+    "web-a11y/manifest.json SHA-256 f8dc73619c1fa0ebb57b21b594ffaa4390334dc35939281b269319c9e82eb463",
+    "avalonia.json SHA-256 7104527ba2267e7ebb304fb3c726c32a9dd8868ff0453e2a576bf1639e78bc1b"
   ],
   "limitations": [
     "Only the light/default/zh-CN/ltr/reduced-motion CheckTag checkpoint was independently accepted, not full CI, AOT, package, cross-platform rendering equivalence or performance.",
@@ -118,7 +118,7 @@
   ],
   "blockers": [],
   "status": "accepted",
-  "classificationReceiptDigest": "c4b206a0966f88223a07ebbc31cb90d24ab9093a0f370ce3d831f93b6678d937",
-  "candidateDigest": "97f890a3dbcb4c0c9a8ecd3be56568be7db5f847d8d38609fef190e3060b3d8e",
-  "receiptDigest": "4f7d701c9f22b25462d6b004b7699a615c5f10744c884c42ef2d1b2251290631"
+  "classificationReceiptDigest": "61189a3fd8b405504c40b22870b2489a86deeb6030979b9b1009215529cc1988",
+  "candidateDigest": "e0619accf772d20b0dd4d0e8dae9483c85392ddaae5be759254ec1e671bb611e",
+  "receiptDigest": "015c68e29865716cae7988fd7c76225fbbb3e5ce84a189b41add03c16dc00d66"
 }
