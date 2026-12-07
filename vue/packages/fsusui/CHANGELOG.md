@@ -1,5 +1,20 @@
 # @ozwasyd/fsusui
 
+## 2.0.1-preview.1
+
+### Patch Changes
+
+- **Web WASM & Markdown Engine Performance (#1174–#1178)**:
+  - Optimized C++ WASM Markdown rendering and syntax collection (`-Os -flto`, SIMD128 ASCII nibble classifiers, iterative `render_blockquote` / `render_paragraph_group_known`, bounded recursion guards, O(N) emphasis delimiter tracking, zero-copy table row parsing, fused binary-tape syntax projection decoding, and poisoned WASM singleton reset on `WebAssembly.RuntimeError`).
+  - Reduced Markdown editor/renderer hot-path overhead with `O(log N + K)` prefix-max binary search, `WeakMap`-cached immutable projections/outlines/coordinates, windowed base-visual and focus-overlay caches, on-demand projection/language-tool/toolbar evaluation on source-mode keystrokes, and block-strided `deriveMarkdownEditorChange` diffing.
+- **ESM Tree-Shaking & Bundle Splitting (#1174–#1178)**:
+  - Added `/*#__PURE__*/` annotations across runtime/service initializers and heavy-feature gateway compilation, migrated internal component icon usages to static `FsusIcon*` imports, decoupled button base from icon/badge barrels, and split `markdown-core-runtime` / per-chunk `export *` public facades for `@ozwasyd/fsusui/markdown` so renderer-only bundles exclude editor projection and embedded WASM chunks.
+- **Vue Core, Motion & Component Runtime (#1174–#1178)**:
+  - Isolated `FsusTable` head/body/foot render subtrees and added keyed slot-free row caching across `FsusTable`, `FsusTree`, `FsusSelect`, and `FsusCascaderPanel`; added `v-memo` guards to `FsusDatePicker` and `FsusTimePicker`; accepted getter functions in `useFsusSize`/`useFsusLocale`/`useFsusZIndex`; deferred closed-overlay subscriptions; and coalesced motion runtime snapshots.
+- **Avalonia / .NET Runtime (#1174–#1178)**:
+  - Optimized Markdown editor transactions, immutable 2-piece gap-offset document mapping, `ReadOnlySpan` / `SearchValues` parsers and PDF verification, virtualized `FsusTreeV2` row recycling, `FsusTableV2` fixed-column locator preservation, and `O(1)` / recycled-container hot paths across controls and shells.
+- **Maintenance**: Replaced the retired `'element-plus'` package name in `.changeset/avalonia-aot-library-contract.md` with the canonical Avalonia package names (`FsusUI.Avalonia`, `FsusUI.Avalonia.Themes`, `FsusUI.Avalonia.Icons`).
+
 ## 2.0.0
 
 ### Major Changes
