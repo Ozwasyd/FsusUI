@@ -180,8 +180,9 @@ export const FsusTree = defineComponent({
       const keys = props.checkedKeys
       const keysLen = keys.length
       const data = props.data
-      void data.length
+      const dataLen = data.length
       if (
+        dataLen >= 0 &&
         lastToggleCheckCache !== null &&
         lastToggleCheckCache.keysRef === toRaw(keys) &&
         lastToggleCheckCache.keysLen === keysLen &&

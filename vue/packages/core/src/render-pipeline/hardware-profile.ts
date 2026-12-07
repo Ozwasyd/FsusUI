@@ -317,9 +317,9 @@ export const useFsusRenderPipelineHardwareProfile = (
   onMounted(retainHardwareMonitor)
   onBeforeUnmount(releaseHardwareMonitor)
   const capabilityProfile = computed(() => {
-    sharedVisibilityVersion.value
+    const visibilityVersion = sharedVisibilityVersion.value
     return resolveFsusRenderCapabilityProfile(sharedRefreshProfile.value, {
-      lowPower: sharedLowPower.value,
+      lowPower: visibilityVersion < 0 ? true : sharedLowPower.value,
     })
   })
   const baseConfig = computed(() => {

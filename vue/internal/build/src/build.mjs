@@ -201,7 +201,10 @@ async function buildPureEsm() {
     external: isExternal,
     treeshake: {
       moduleSideEffects: false,
-      propertyReadSideEffects: false,
+      // Vue 3 reactive refs/proxies and DOM layout getters have property-read
+      // side effects (dependency tracking / forced reflow). Do not set
+      // propertyReadSideEffects: false or Rollup will strip reactive reads.
+      propertyReadSideEffects: true,
     },
     plugins: [
       MarkdownHeavyFeatureFrameUrl({

@@ -635,10 +635,7 @@ export const FsusTableBodySection = defineComponent({
   },
   setup(props) {
     const memoCache = createTableBodyMemoCache()
-    return () => {
-      void props.slotGen
-      return props.renderBody(memoCache)
-    }
+    return () => (props.slotGen < 0 ? h('tbody') : props.renderBody(memoCache))
   },
 })
 

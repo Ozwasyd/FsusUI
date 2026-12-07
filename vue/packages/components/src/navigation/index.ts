@@ -374,10 +374,9 @@ export const FsusTabs = defineComponent({
     const config = useFsusConfig()
     const paneMap = new Map<string | number, TabPaneMeta>()
     const paneVersion = ref(0)
-    const panes = computed<TabPaneMeta[]>(() => {
-      void paneVersion.value
-      return Array.from(paneMap.values())
-    })
+    const panes = computed<TabPaneMeta[]>(() =>
+      paneVersion.value < 0 ? [] : Array.from(paneMap.values()),
+    )
     const tabListRef = ref<HTMLElement | null>(null)
     const navScrollRef = ref<HTMLElement | null>(null)
     const isScrollable = ref(false)
