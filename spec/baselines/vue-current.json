@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
   "source": {
-    "commitSha": "34b321e3cc5802875c69277976112842dc1b68de",
+    "commitSha": "0e44a9e20c8646f2d84b7cf279230d9d3a45150a",
     "packageName": "@ozwasyd/fsusui",
-    "packageVersion": "2.0.1-preview.1",
+    "packageVersion": "2.0.1-preview.2",
     "tokenHash": "cf8616635feef2f6e2f7c28bc97284daa49b6e501bdd1d42f2233da3561dd87c",
     "iconHash": "6cde5ce57949c62030b4657fe303294f1bc472411a625e1eb8e068e7e791c660",
     "toolVersion": "avalonia-vue-public-api-baseline@1.4.0+vue-semantic-baseline@1.4.0",
-    "inputTreeHash": "d8aabef4f6759057d898588fd3ee212140572d0b00588bb9b5f5f500d2e993fe",
+    "inputTreeHash": "03aa1d5b8a5402dde32ce819e158eec551027945b785b7f3562edd62e2c2dd36",
     "compilerOptionsHash": "393ec83d1c8008acc01219c012f8fc4ae5334bc747ce3d33ca85efbe25323328",
     "dependencyVersionHash": "79ca1004d5204ee4ddc2de6b1d63f0946d36a42283d113ce8ad01ac4adaa7d27",
     "structuredOutputSelectionHash": "e05c18ef90e2aef167e0ecfbd021f172f1ba6e9851bc11981badd77b21df41bc",
     "contractSchemaVersion": "2.0.0",
-    "outputHash": "cbf8d873d99c721ee82e903c5dd181614a60b8ca91c08129da181054f4084828"
+    "outputHash": "c12351e31c5ed8b0bc67df00c22ecd4a758baf93556a34946cb2293b8ce5bbce"
   },
   "summary": {
     "componentModules": 59,

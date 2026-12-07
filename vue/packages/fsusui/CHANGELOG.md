@@ -1,5 +1,14 @@
 # @ozwasyd/fsusui
 
+## 2.0.1-preview.2
+
+> Replaces `2.0.1-preview.1` on the `preview` channel.
+
+### Bug Fixes
+
+- **Build & Reactivity**: Switched Rollup `treeshake.propertyReadSideEffects` from `false` to `true` in `@fsusui/build` and hardened reactive dependency-tracking reads across `FsusSelect`, `FsusSelectSlotList`, `FsusTableBodySection`, `FsusTabs`, `FsusCascaderPanel`, `FsusTree`, `@ozwasyd/fsusui/icons`, `@ozwasyd/fsusui/render-pipeline`, `@ozwasyd/fsusui/markdown`, and theme reflow suppression so bundlers cannot strip Vue 3 getter/Proxy dependency reads. Fixes the slotted `FsusSelect` keyboard `ArrowDown + Enter` selection regression caught in `2.0.1-preview.1` post-publish consumer contracts.
+- **Verification**: Added compiled-bundle reactive tracking assertions in `scripts/verify-v2-consumer-candidate.mjs` so pre-publish `consumer-verify` rejects stripped reactive reads before publication.
+
 ## 2.0.1-preview.1
 
 ### Patch Changes

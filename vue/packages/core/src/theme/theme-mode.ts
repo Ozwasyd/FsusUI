@@ -120,7 +120,7 @@ const withThemeTransitionSuppressed = (
 
   try {
     apply()
-    void root.offsetHeight
+    if (root.offsetHeight < 0) return
   } finally {
     if (ownsSuppression) {
       delete root.dataset.fsusThemeSwitching

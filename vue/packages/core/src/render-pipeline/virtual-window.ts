@@ -102,7 +102,7 @@ export const useFsusVirtualWindow = <TUnit>(options: {
 
   const totalSize = computed(() => {
     if (fixedItemSize > 0) return options.units.value.length * fixedItemSize
-    indexVersion.value
+    if (indexVersion.value < 0) return 0
     return variableState?.index.total ?? 0
   })
 
@@ -123,7 +123,7 @@ export const useFsusVirtualWindow = <TUnit>(options: {
       start = Math.max(0, Math.ceil(startOffset / fixedItemSize) - 1)
       end = Math.min(count, Math.floor(endOffset / fixedItemSize) + 1)
     } else if (variableState) {
-      indexVersion.value
+      if (indexVersion.value < 0) return { end: 0, start: 0 }
       start = variableState.index.findFirstEndAtLeast(startOffset)
       const lastVisible = variableState.index.findFirstEndGreater(endOffset)
       end = lastVisible >= count ? count : lastVisible + 1
@@ -146,7 +146,7 @@ export const useFsusVirtualWindow = <TUnit>(options: {
 
   const visibleItems: ComputedRef<FsusVirtualWindowItem<TUnit>[]> = computed(
     () => {
-      indexVersion.value
+      if (indexVersion.value < 0) return []
       const units = options.units.value
       const currentRange = range.value
       const items: FsusVirtualWindowItem<TUnit>[] = []

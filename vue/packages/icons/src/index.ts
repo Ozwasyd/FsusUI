@@ -87,9 +87,8 @@ export const registerFsusIcons = (icons: Record<string, string>): void => {
 
 export const resolveFsusIconPath = (name?: string): string | undefined => {
   if (!name) return undefined
-  if (customIconRegistry.size > 0) {
+  if (customIconRegistry.size > 0 && customIconVersion.value >= 0) {
     // Subscribe reactively only when custom icons have been registered
-    customIconVersion.value
     const custom = customIconRegistry.get(name)
     if (custom !== undefined) return custom
   }
@@ -261,8 +260,7 @@ const createStaticFsusIcon = (
     setup(props) {
       return () => {
         let resolvedPath: string | undefined
-        if (customIconRegistry.size > 0) {
-          customIconVersion.value
+        if (customIconRegistry.size > 0 && customIconVersion.value >= 0) {
           resolvedPath = customIconRegistry.get(iconName)
         }
         if (resolvedPath === undefined) {

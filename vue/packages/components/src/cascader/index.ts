@@ -150,7 +150,7 @@ export const FsusCascaderPanel = defineComponent({
     const columns = computed<
       Array<{ options: FsusCascaderOption[]; parentPath: FsusCascaderPath; parentKey: string }>
     >(() => {
-      void lazyVersion.value
+      if (lazyVersion.value < 0) return []
       const cols: Array<{
         options: FsusCascaderOption[]
         parentPath: FsusCascaderPath
@@ -226,7 +226,7 @@ export const FsusCascaderPanel = defineComponent({
     let itemMemoGen = 0
 
     return () => {
-      void lazyVersion.value
+      if (lazyVersion.value < 0) return null
       const isMultiple = props.multiple
       const isCheckStrictly = props.checkStrictly
       const isLazy = props.lazy && Boolean(props.lazyLoad)

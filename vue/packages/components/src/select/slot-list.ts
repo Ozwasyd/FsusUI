@@ -13,9 +13,6 @@ export const FsusSelectSlotList = defineComponent({
     },
   },
   setup(props) {
-    return () => {
-      void props.slotGen
-      return props.renderSlot() ?? null
-    }
+    return () => (props.slotGen < 0 ? null : (props.renderSlot() ?? null))
   },
 })

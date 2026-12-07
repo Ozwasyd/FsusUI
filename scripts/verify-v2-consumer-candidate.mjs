@@ -393,7 +393,31 @@ assert.ok(!mdCss.includes('--el-'), 'markdown.css must contain zero --el-* varia
 const mdEntryPath = fileURLToPath(import.meta.resolve('@ozwasyd/fsusui/markdown'))
 const mdEntry = readFileSync(mdEntryPath, 'utf8')
 assert.ok(!mdEntry.includes('--el-'), 'markdown.mjs must contain zero --el-* variables')
-console.log('[v2-consumer] runtime ESM + WASM + SSR + policy + CSS + license/notice contract passed')
+
+// Guard against bundler propertyReadSideEffects stripping Vue reactive tracking reads
+const mainEntryPath = fileURLToPath(import.meta.resolve('@ozwasyd/fsusui'))
+const mainEntry = readFileSync(mainEntryPath, 'utf8')
+for (const pattern of [
+  /slotOptionsVersion\\.value\\s*<\\s*0/,
+  /paneVersion\\.value\\s*<\\s*0/,
+  /lazyVersion\\.value\\s*<\\s*0/,
+  /props\\.slotGen\\s*<\\s*0/,
+]) {
+  assert.match(
+    mainEntry,
+    pattern,
+    'Built @ozwasyd/fsusui entry stripped reactive tracking expression: ' + String(pattern),
+  )
+}
+const iconsEntryPath = fileURLToPath(import.meta.resolve('@ozwasyd/fsusui/icons'))
+const iconsEntry = readFileSync(iconsEntryPath, 'utf8')
+assert.match(
+  iconsEntry,
+  /customIconVersion\\.value\\s*>=\\s*0/,
+  'Built @ozwasyd/fsusui/icons entry stripped customIconVersion.value reactive read',
+)
+
+console.log('[v2-consumer] runtime ESM + WASM + SSR + policy + CSS + reactive-read + license/notice contract passed')
 `,
   )
 

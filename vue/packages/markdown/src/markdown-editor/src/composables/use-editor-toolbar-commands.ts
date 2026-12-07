@@ -206,7 +206,7 @@ export function useEditorToolbarCommands(
   })
 
   const toolbarCommandSnapshot = computed(() => {
-    void commandRuntimeVersion.value
+    if (commandRuntimeVersion.value < 0) return []
     const base = toolbarBaseCommands.value
     let commands: readonly MarkdownEditorCommand[] = base
     if (kernel.commandRuntimeStates.size > 0) {
@@ -241,7 +241,7 @@ export function useEditorToolbarCommands(
   })
 
   const commandSnapshot = computed(() => {
-    void commandRuntimeVersion.value
+    if (commandRuntimeVersion.value < 0) return []
     return createMarkdownEditorCommandSnapshot(
       props.commands,
       commandContext.value,

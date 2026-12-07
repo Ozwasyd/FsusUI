@@ -261,7 +261,9 @@ export const FsusSelect = defineComponent({
       const base =
         props.options.length > 0
           ? props.options
-          : (void slotOptionsVersion.value, Array.from(slotOptionMap.values()))
+          : slotOptionsVersion.value < 0
+            ? []
+            : Array.from(slotOptionMap.values())
       if (createdOptions.value.length === 0) return base
       const seen = new Set(base.map((o) => o.value))
       return [...base, ...createdOptions.value.filter((o) => !seen.has(o.value))]
