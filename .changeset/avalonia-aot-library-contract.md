@@ -1,5 +1,7 @@
 ---
-'element-plus': patch
+'FsusUI.Avalonia': patch
+'FsusUI.Avalonia.Themes': patch
+'FsusUI.Avalonia.Icons': patch
 ---
 
 Publish the three Avalonia packages with an explicit AOT-compatible library
