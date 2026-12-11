@@ -15,7 +15,7 @@
     },
     "avalonia": {
       "path": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-      "hash": "10aeea573550a9dce23f912b3d59ef3e471f28e9fd47ac6dca18946658cd8c25",
+      "hash": "8d4935d7aae61e534c24f354c6c66c185f1a4e6c322fc727b95727ec1313e4b0",
       "packageId": "FsusUI.Avalonia"
     },
     "avaloniaThemes": {
