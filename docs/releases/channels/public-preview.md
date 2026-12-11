@@ -10,7 +10,7 @@ prereleases and Avalonia/.NET NuGet packages remain in Preview.
 ## Release Status
 
 ```text
-Web/Vue package (@ozwasyd/fsusui): 2.0.0 Stable (dist-tag: latest)
+Web/Vue package (@ozwasyd/fsusui): 2.0.1 Stable (dist-tag: latest)
 Avalonia/.NET NuGet packages: Preview (docs/releases/policy/nuget.md)
 Experimental Web subpaths: @ozwasyd/fsusui/wasm, @ozwasyd/fsusui/render-pipeline
 ```

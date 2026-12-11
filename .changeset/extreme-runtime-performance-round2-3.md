@@ -1,5 +1,4 @@
 ---
-'@ozwasyd/fsusui': patch
 'FsusUI.Avalonia': patch
 'FsusUI.Avalonia.Themes': patch
 ---

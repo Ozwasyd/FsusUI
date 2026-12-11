@@ -1,9 +1,0 @@
----
-"@ozwasyd/fsusui": patch
----
-
-Optimize Web/WASM Markdown engine, ESM bundle tree-shaking, Vue runtime components, and Avalonia/.NET controls (Round 5) with zero visual, UX, or public API changes:
-
-- **WASM / Markdown & ESM Build**: Make `render_blockquote` and `render_paragraph_group_known` iterative in C++ (eliminating quadratic nested-quote copying and deep-quote WASM stack overflows), trim unused renderers and optimize `syntax-collect.wasm` with `-Os -flto` (-35% WASM payload), wrap `anchor-owner.portable.mjs` in a pure factory and split WASM runtime sub-chunks with extended pure annotations (16.3x smaller `renderMarkdownToHtml` bundle, 3.4x smaller sync `FsusMarkdownRenderer` entry), and reuse pre-collected directive syntax in `createMarkdownEditorProjection`.
-- **Vue Markdown Editor, Components & Motion**: Gate live-viewport layout, projection evaluation, language tools, and toolbar contexts to on-demand paths; add windowed base-visual and focus-overlay caches (up to 10,000x faster caret movement in focus mode); decouple internal button base from icon/badge barrels in compound controls; skip flat-table `flatRows` materialization and empty-select label map builds; coalesce motion runtime setup snapshots; fix `FsusTree` toggle-check raw-array caching; and scope cached locale computeds cleanly.
-- **Avalonia / .NET**: Upgrade `FsusCodeEditorDocumentMap` to an immutable 2-piece gap-offset index with O(1) same-line updates; replace `Regex` / `[GeneratedRegex]` in `FsusWebViewAdapter` and `FsusMarkdownEditorClipboardInput` with SIMD `ReadOnlySpan<char>` / `SearchValues` / `ArrayPool<char>` parsers; add zero-closure viewport anchor restores, `SpanGroup` + `string.Create` projection commits, binary-searched automation peers, batched tree expansion sync, recycled command-palette row pooling, zero-clone leaf menu adaptation, and LINQ/closure elimination across shells and primitives.
