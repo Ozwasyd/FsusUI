@@ -91,8 +91,6 @@ const resolveWorkspacePlugin = () => {
 
 const PURE_FACTORY_RE =
   /(^|[^\w$.])(defineComponent|createFsusIcon|createStaticFsusIcon|createFsusUI|buildProps|definePropType|resolveMarkdownEditorLocaleFromLanguage)\s*\(/g
-const PURE_STATIC_CALL_RE =
-  /(^|[^\w$.])(Object\.freeze)\s*\(/g
 const PURE_NEW_RE =
   /(^|[^\w$.])(new\s+(?:Set|Map|WeakMap|WeakSet|Int8Array|Int32Array|Uint8Array|Uint32Array|Float64Array|TextEncoder|TextDecoder|Intl\.Segmenter))\s*\(/g
 const LITERAL_SPREAD_RE =
@@ -130,11 +128,7 @@ const pureAnnotationsPlugin = () => ({
         canAnnotatePure(full, offset, prefix.length) ? `${prefix}/*#__PURE__*/ ${fn}(` : match,
       )
     }
-    if (next.includes('Object.freeze(')) {
-      next = next.replace(PURE_STATIC_CALL_RE, (match, prefix, fn, offset, full) =>
-        canAnnotatePure(full, offset, prefix.length) ? `${prefix}/*#__PURE__*/ ${fn}(` : match,
-      )
-    }
+    // Object.freeze can change shared state, so only explicit annotations apply.
     if (next.includes('new ')) {
       next = next.replace(PURE_NEW_RE, (match, prefix, expr, offset, full) =>
         canAnnotatePure(full, offset, prefix.length) ? `${prefix}/*#__PURE__*/ ${expr}(` : match,

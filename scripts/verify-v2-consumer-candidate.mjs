@@ -318,6 +318,16 @@ assert.ok(
   \`Unexpected Markdown HTML: \${mdRender.value.html}\`,
 )
 
+assert.ok(wasmMod.isMarkdownRuntimeAuthorizedResult(mdRender.value), 'Packaged Markdown render results must retain runtime authorization')
+const mdChunks = await wasmMod.renderMarkdownChunksWithRuntime('# Preview baseline')
+assert.equal(mdChunks.ok, true, \`renderMarkdownChunksWithRuntime failed: \${JSON.stringify(mdChunks)}\`)
+assert.ok(wasmMod.isMarkdownRuntimeAuthorizedResult(mdChunks.value), 'Packaged Markdown chunk results must retain runtime authorization')
+assert.ok(mdChunks.value.chunks.length > 0, 'Expected at least one Markdown chunk')
+assert.ok(
+  Object.isFrozen(mdChunks.value.chunks) && mdChunks.value.chunks.every(Object.isFrozen),
+  'Packaged Markdown chunks must be immutable',
+)
+
 // #1144: Verify closed FsusSelect / FsusCascader / FsusDropdown render cleanly in Vue SSR
 const ssrHtml = await renderToString(
   createSSRApp({
