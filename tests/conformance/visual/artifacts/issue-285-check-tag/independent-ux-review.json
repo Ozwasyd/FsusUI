@@ -1,14 +1,14 @@
 {
   "schema": "fsusui-independent-ux-review.v1",
   "issue": 285,
-  "candidateSha": "f92a0d87207e48612d5e20a865ba936f9bf5ad86",
+  "candidateSha": "459b67dd9df2587ac264dcde23616985464875b8",
   "reviewMode": "read-only-rendered-evidence-inspection",
   "modifiedPaths": [],
   "productionFixture": true,
   "identity": {
-    "executionId": "conformance-v2-check-tag-7a11fe18f5b7ff1ea561db925a03125ea792d78b",
+    "executionId": "conformance-v2-check-tag-ce9eaffcc421266c2a013af815254efe0ac0989a",
     "checkpoint": "check-tag-after-pointer-keyboard",
-    "candidate": "7a11fe18f5b7ff1ea561db925a03125ea792d78b",
+    "candidate": "ce9eaffcc421266c2a013af815254efe0ac0989a",
     "contractHash": "c09042741ce9e3571388049ea225e2160f4dea56dedcbdcd06979137d22f35ca",
     "webBaselineHash": "be75b4b218ff6f470daf8b9505e4ff8c520d331f81394bada02ee6a712ab15c1",
     "avaloniaBaselineHash": "8d4935d7aae61e534c24f354c6c66c185f1a4e6c322fc727b95727ec1313e4b0",
@@ -111,12 +111,12 @@
     }
   ],
   "observations": [
-    "Inspected both Linux production captures from pull request #1183, GitHub Actions Quality Gates run 48761179978, dotnet-package-conformance-failure artifact.",
-    "The CI manifests use synthetic pull-request merge 7a11fe18f5b7ff1ea561db925a03125ea792d78b for the candidate commit f92a0d87207e48612d5e20a865ba936f9bf5ad86. Git reports the identical checkout tree a477f1d76b0cf8a2f64a215c51785566b6e59708 for both commits.",
+    "Inspected both Linux production captures from pull request #1183, GitHub Actions Quality Gates run 48763157487, dotnet-package-conformance-failure artifact.",
+    "The CI manifests use synthetic pull-request merge ce9eaffcc421266c2a013af815254efe0ac0989a for the candidate commit 459b67dd9df2587ac264dcde23616985464875b8. Git reports the identical checkout tree b1b997dafe74f339adbb89c7f9906c1ff6f6352b for both commits.",
     "The candidate manifests bind contract c09042741ce9e3571388049ea225e2160f4dea56dedcbdcd06979137d22f35ca, Web baseline be75b4b218ff6f470daf8b9505e4ff8c520d331f81394bada02ee6a712ab15c1, Avalonia baseline 8d4935d7aae61e534c24f354c6c66c185f1a4e6c322fc727b95727ec1313e4b0, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
     "Both current PNGs match the tracked CheckTag comparator artifacts byte for byte. The Web PNG is a 75 by 24 element crop (1216 bytes). The Avalonia artifact shows the real 960 by 720 production window (9661 bytes).",
-    "web-a11y/manifest.json SHA-256 dfc9f80512d6c27fd7c2ba84152461b46ded3d49f8f204858e96f95b264bc41e",
-    "avalonia.json SHA-256 32ab57136e7315e7fbb399892f40e17f50ff8e45ad3050a87710f1e090a5a688"
+    "web-a11y/manifest.json SHA-256 9ed7d87a0dc5720704d374c1ddbe19bb366aee8b78c36854f87d9fb8ceffc04d",
+    "avalonia.json SHA-256 090053a6957617da8864ca79cfbd9308da39525770550f393d529b00dc12f20e"
   ],
   "limitations": [
     "The review covers the light, default density, zh-CN, left-to-right, reduced-motion CheckTag checkpoint. It provides checkpoint evidence for the separate CI gate.",
@@ -125,7 +125,7 @@
   ],
   "blockers": [],
   "status": "accepted",
-  "classificationReceiptDigest": "2d614ea01dfdf164c15913b89eea5187e92f9761532c6f73d32a793e1ddc628a",
-  "candidateDigest": "f382cfceda55a96569280fa2e49c760373ee4049e9845c80812ec62f77d9e48e",
-  "receiptDigest": "975bb0282051946e032c1e7a20f2a984062f28c9239ba0a5611e654942f93bac"
+  "classificationReceiptDigest": "ce1721c423d6c7b291db542dfa23c7cd7b6d59debf7d70d8767c80b7ef5c6337",
+  "candidateDigest": "5f49971dabc7d01a60d5eadf219af88d4dda686837a89aaccee0017fa6c4202a",
+  "receiptDigest": "d15626fffc2bdc63b9a9269615c077258df13a9e3d4eea86533d64f89b6eb53a"
 }
