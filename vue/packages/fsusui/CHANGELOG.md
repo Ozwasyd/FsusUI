@@ -7,6 +7,7 @@
 - Improve rendering and large-input handling for Select, Cascader, Tree, Transfer, Table, and virtual lists. [#1181](https://github.com/Ozwasyd/FsusUI/pull/1181) · [#1182](https://github.com/Ozwasyd/FsusUI/pull/1182)
 - Reduce Markdown editing, search, reference rendering, and WASM overhead. Improve ESM tree shaking and split WASM compute exports so consumers load less code. [#1174–#1178](https://github.com/Ozwasyd/FsusUI/compare/v2.0.0...v2.0.1-preview.1) · [#1181](https://github.com/Ozwasyd/FsusUI/pull/1181) · [#1182](https://github.com/Ozwasyd/FsusUI/pull/1182)
 - Preserve Vue reactivity in bundled components, including keyboard selection in slotted Select controls. [#1180](https://github.com/Ozwasyd/FsusUI/pull/1180)
+- Keep Markdown render results immutable in production bundles so code highlighting, math, and diagrams render correctly.
 
 ## 2.0.1-preview.2
 
