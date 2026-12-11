@@ -1,20 +1,19 @@
 {
   "schema": "fsusui-independent-ux-review.v1",
   "issue": 285,
-  "candidateSha": "77a66523a9d4aff1e22d57865defcafbf65d57da",
+  "candidateSha": "0646b9bb302ccafbfbea57d105d7447bacddd922",
   "reviewMode": "read-only-rendered-evidence-inspection",
   "modifiedPaths": [],
   "productionFixture": true,
   "identity": {
-    "candidate": "eaf9e31ce9b24c1f0df99425414925811eed6960",
-    "executionId": "conformance-v2-check-tag-eaf9e31ce9b24c1f0df99425414925811eed6960",
+    "executionId": "conformance-v2-check-tag-70e8d19ae141be308628e7f9d46ed20584d7f4cc",
+    "checkpoint": "check-tag-after-pointer-keyboard",
+    "candidate": "70e8d19ae141be308628e7f9d46ed20584d7f4cc",
     "contractHash": "6eb719894f8ccaaf237f25f61a1cc661486a44bd12ee188743a78139dbc6cb31",
     "webBaselineHash": "cfd8f8cb07db4588629172735568b1b5b1315642d3e1a4a620d0895e277eaddf",
     "avaloniaBaselineHash": "10aeea573550a9dce23f912b3d59ef3e471f28e9fd47ac6dca18946658cd8c25",
-    "runnerHash": "144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3",
-    "checkpoint": "check-tag-after-pointer-keyboard",
-    "contract": "component-v2.fsus-check-tag",
     "scenario": "scenario.v2.fsus-check-tag.real-interaction-trace",
+    "contract": "component-v2.fsus-check-tag",
     "documentId": "check-tag-state",
     "documentEpoch": 1,
     "sourceRevision": 2,
@@ -22,7 +21,8 @@
     "density": "default",
     "locale": "zh-CN",
     "direction": "ltr",
-    "motion": "reduced"
+    "motion": "reduced",
+    "runnerHash": "144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3"
   },
   "viewportStateMatrix": [
     {
@@ -111,12 +111,12 @@
     }
   ],
   "observations": [
-    "Inspected both Linux production captures from pull request #1182, GitHub Actions Quality Gates run 48730257496, dotnet-package-conformance-failure artifact.",
-    "The CI manifests use synthetic pull-request merge eaf9e31ce9b24c1f0df99425414925811eed6960 for the implementation commit 77a66523a9d4aff1e22d57865defcafbf65d57da. Git reports the identical checkout tree 949083b73cee5c6cabf0aa54db583030d5e217a7 for both commits.",
+    "Inspected both Linux production captures from pull request #1182, GitHub Actions Quality Gates run 48743378328, dotnet-package-conformance-failure artifact.",
+    "The CI manifests use synthetic pull-request merge 70e8d19ae141be308628e7f9d46ed20584d7f4cc for the candidate commit 0646b9bb302ccafbfbea57d105d7447bacddd922. Git reports the identical checkout tree d1e4a5e3e99cbdc4b32dabc5a041beab902fd94a for both commits.",
     "The candidate manifests bind contract 6eb719894f8ccaaf237f25f61a1cc661486a44bd12ee188743a78139dbc6cb31, Web baseline cfd8f8cb07db4588629172735568b1b5b1315642d3e1a4a620d0895e277eaddf, Avalonia baseline 10aeea573550a9dce23f912b3d59ef3e471f28e9fd47ac6dca18946658cd8c25, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
     "Both current PNGs match the tracked CheckTag comparator artifacts byte for byte. The Web PNG is a 75 by 24 element crop (1216 bytes). The Avalonia artifact shows the real 960 by 720 production window (9661 bytes).",
-    "web-a11y/manifest.json SHA-256 4b2c1d7e32f19cf6a1bbc3a2ceddcb6483775000815cd797682a4aec497e0480",
-    "avalonia.json SHA-256 0fbc1bcab9b6a6226465bd22e6052cb65eab5862615612dc660473706980c2c2"
+    "web-a11y/manifest.json SHA-256 88ed08d0bd79e55709e55eed67ae19a83e94ed6354a6786eb81f438278229c04",
+    "avalonia.json SHA-256 dddbd8f14e3d00b96d2303a0d9373a3f326e5dabca23fed990e487482555222e"
   ],
   "limitations": [
     "The review covers the light, default density, zh-CN, left-to-right, reduced-motion CheckTag checkpoint. It provides checkpoint evidence for the separate CI gate.",
@@ -125,7 +125,7 @@
   ],
   "blockers": [],
   "status": "accepted",
-  "classificationReceiptDigest": "1bfc8952fea247d2b531b17c2d46d46fa9ffb189e3918c1e9da5d94fe6275d07",
-  "candidateDigest": "b0350f7520407833c1519b06ebb2056b0bc368d63e1c6680b74b31759c768506",
-  "receiptDigest": "4ac1abd95614af2dbaa8de8d9136a91739f10bf31b90adc8f0f03ce46acbb268"
+  "classificationReceiptDigest": "653ede8a90c619b889f0beb4e6f4f934d4b683ed22e4ad232b4effb0bf31d80a",
+  "candidateDigest": "8af0ba3d9b00afc47c86d5a0a58ae1dd0e0cf2de9e12e5b6ba684ea9692a8581",
+  "receiptDigest": "b9ff1711c151a5553e4422148afe722cb96925047dd3e601e46eb98dfce624ba"
 }

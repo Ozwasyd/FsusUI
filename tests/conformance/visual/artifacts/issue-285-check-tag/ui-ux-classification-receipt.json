@@ -34,7 +34,7 @@
   ],
   "activeBaselineIdentity": {
     "repository": "Ozwasyd/FsusUI",
-    "revision": "77a66523a9d4aff1e22d57865defcafbf65d57da",
+    "revision": "0646b9bb302ccafbfbea57d105d7447bacddd922",
     "skillDigest": "c88357a6ba0340000bae5839daeb67a3cd2722e8242cf7e0148006c3610a44fe",
     "authorityDigest": "ff2e25cf5b8a3e890956cd640cf0b0c843d58801a406d4af2241fda984da4526",
     "dirtyFingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -51,8 +51,8 @@
   ],
   "domainPolicyDigest": "620c4f746c1f259e3b640044975ad2878b7913806038706f7991bee9d72104d3",
   "status": "frozen",
-  "candidateSha": "77a66523a9d4aff1e22d57865defcafbf65d57da",
-  "candidateDigest": "b0350f7520407833c1519b06ebb2056b0bc368d63e1c6680b74b31759c768506",
+  "candidateSha": "0646b9bb302ccafbfbea57d105d7447bacddd922",
+  "candidateDigest": "8af0ba3d9b00afc47c86d5a0a58ae1dd0e0cf2de9e12e5b6ba684ea9692a8581",
   "stateEvidenceMatrix": [
     {
       "viewport": "1280x1100",
@@ -68,5 +68,5 @@
     }
   ],
   "classificationEvidenceDigest": "316c5152d68185c395edaf5a3929fa76cb66aa6c30de57cab9758f7b899a9dcc",
-  "receiptDigest": "1bfc8952fea247d2b531b17c2d46d46fa9ffb189e3918c1e9da5d94fe6275d07"
+  "receiptDigest": "653ede8a90c619b889f0beb4e6f4f934d4b683ed22e4ad232b4effb0bf31d80a"
 }
