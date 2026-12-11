@@ -36,9 +36,10 @@ const renderedSearchRanges = (
   const nextOffsets = new Int32Array(textNodes.length)
   const ranges: Array<Range | null> = new Array(needles.length)
   let nodeCursor = 0
+  let missingNeedles: Set<string> | undefined
   for (let needleIndex = 0; needleIndex < needles.length; needleIndex += 1) {
     const needle = needles[needleIndex]!
-    if (!needle || needle.includes('\n')) {
+    if (!needle || needle.includes('\n') || missingNeedles?.has(needle)) {
       ranges[needleIndex] = null
       continue
     }
@@ -75,6 +76,8 @@ const renderedSearchRanges = (
       }
     }
     ranges[needleIndex] = matched
+    // Text offsets only advance, so a needle missing from all remaining text cannot reappear.
+    if (!matched) (missingNeedles ??= new Set()).add(needle)
   }
   return ranges
 }
@@ -129,8 +132,15 @@ export const useEditorSearchHighlights = (options: {
       : [],
   )
 
+  const hasSourceHighlights = computed(
+    () =>
+      options.searchUiState.value.open &&
+      options.inputVisible.value &&
+      options.searchMatches.value.length > 0,
+  )
+
   const sourceLineStarts = computed(() => {
-    if (!visibleSearchHighlights.value.length) return [0]
+    if (!hasSourceHighlights.value) return [0]
     const source = options.editorValue.value
     const starts = [0]
     let index = source.indexOf('\n')

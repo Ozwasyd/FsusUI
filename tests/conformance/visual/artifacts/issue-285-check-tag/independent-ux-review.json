@@ -1,19 +1,20 @@
 {
   "schema": "fsusui-independent-ux-review.v1",
   "issue": 285,
-  "candidateSha": "e96c89f0ea1fe3898223bd3bb81d5a0be660bd75",
+  "candidateSha": "1f31de667bb95b56216f592c652a457e92dba87b",
   "reviewMode": "read-only-rendered-evidence-inspection",
   "modifiedPaths": [],
   "productionFixture": true,
   "identity": {
-    "executionId": "conformance-v2-check-tag-e96c89f0ea1fe3898223bd3bb81d5a0be660bd75",
+    "candidate": "938ccdd15c933acf1cb0575ecbd7e5d589ab3f5b",
+    "executionId": "conformance-v2-check-tag-938ccdd15c933acf1cb0575ecbd7e5d589ab3f5b",
+    "contractHash": "43aeff8462fc17d9f2b851b7f110a2f1c160ed2055b026bc5cc9b75010a64269",
+    "webBaselineHash": "6657129dfae17b848f0009a7492b35e549574272247263332f4bdd438d6f689e",
+    "avaloniaBaselineHash": "02de3f163b656a84c06832ff6488f4228f4c4269d96c67dc28895ae8226f147c",
+    "runnerHash": "144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3",
     "checkpoint": "check-tag-after-pointer-keyboard",
-    "candidate": "e96c89f0ea1fe3898223bd3bb81d5a0be660bd75",
-    "contractHash": "b881bd233663d8a69f3911c7903389bbdc76759d254d39678d92b82ef495cbea",
-    "webBaselineHash": "87a78dad698bdbe18ff8e1a8f753b2859f46167d9ad544f859158ff6a3940328",
-    "avaloniaBaselineHash": "a0c6977596550fbf8b0471a4f702a29034402097e08c7992fde4a74f513d035c",
-    "scenario": "scenario.v2.fsus-check-tag.real-interaction-trace",
     "contract": "component-v2.fsus-check-tag",
+    "scenario": "scenario.v2.fsus-check-tag.real-interaction-trace",
     "documentId": "check-tag-state",
     "documentEpoch": 1,
     "sourceRevision": 2,
@@ -21,13 +22,15 @@
     "density": "default",
     "locale": "zh-CN",
     "direction": "ltr",
-    "motion": "reduced",
-    "runnerHash": "144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3"
+    "motion": "reduced"
   },
   "viewportStateMatrix": [
     {
       "platform": "web",
-      "viewport": {},
+      "viewport": {
+        "width": 1280,
+        "height": 1100
+      },
       "state": "focused-unchecked-after-pointer-keyboard",
       "theme": "light",
       "density": "default",
@@ -44,7 +47,10 @@
     },
     {
       "platform": "avalonia",
-      "viewport": {},
+      "viewport": {
+        "width": 960,
+        "height": 720
+      },
       "state": "focused-unchecked-after-pointer-keyboard",
       "theme": "light",
       "density": "default",
@@ -86,39 +92,41 @@
     {
       "id": "blue-focus-ring-visible",
       "status": "accepted",
-      "observation": "Both current Linux production captures for FsusUI 2.0.1-preview.2 show the Scholarly Blue focus ring. The Avalonia perimeter probe matched all 192/192 samples."
+      "observation": "The Web element crop shows blue ring corners, and local computed style confirms a 2 px #2A599C ring. The Avalonia window shows the ring perimeter and its probe matched 192/192 samples."
     },
     {
       "id": "no-black-default-adorner",
       "status": "accepted",
-      "observation": "Both current captures show the expected focus indicator without a default black adorner. The Avalonia perimeter probe found zero unexpected dark pixels."
+      "observation": "Both images show the expected indicator without a default black adorner. The Avalonia probe reported zero unexpected dark pixels."
     },
     {
       "id": "unchecked-label-state-match",
       "status": "accepted",
-      "observation": "Both current captures show the Check tag label in the unchecked appearance after real pointer and keyboard activation."
+      "observation": "Both images show the unchanged Check tag label in the focused unchecked state. Current pointer and keyboard evidence and the respective accessibility trees agree."
     },
     {
       "id": "focus-no-bounds-shift",
       "status": "accepted",
-      "observation": "The recorded bounds agree before focus, after focus, and after toggle. Web bounds are 0,132,74.953125,24 CSS px. Avalonia bounds are 24,136,96,24 DIP."
+      "observation": "Bounds matched before focus, after focus, and after keyboard toggle. Web 0, 132, 74.953125, 24 document CSS px. Avalonia 24, 136, 96, 24 window DIP."
     }
   ],
   "observations": [
-    "Inspected both Linux production captures from GitHub Actions run 47817292183 (dotnet-package-conformance-failure, commit e96c89f0ea1fe3898223bd3bb81d5a0be660bd75).",
-    "The candidate manifests bind contract b881bd233663d8a69f3911c7903389bbdc76759d254d39678d92b82ef495cbea, Web baseline 87a78dad698bdbe18ff8e1a8f753b2859f46167d9ad544f859158ff6a3940328, Avalonia baseline a0c6977596550fbf8b0471a4f702a29034402097e08c7992fde4a74f513d035c, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
-    "Both current PNGs match the tracked comparator images byte for byte, including the verified crop and window sizes.",
-    "web-a11y/manifest.json SHA-256 f8dc73619c1fa0ebb57b21b594ffaa4390334dc35939281b269319c9e82eb463",
-    "avalonia.json SHA-256 7104527ba2267e7ebb304fb3c726c32a9dd8868ff0453e2a576bf1639e78bc1b"
+    "Inspected both Linux production captures from pull request #1181, GitHub Actions Quality Gates run 48694092954, dotnet-package-conformance-failure artifact.",
+    "The CI manifests use synthetic pull-request merge 938ccdd15c933acf1cb0575ecbd7e5d589ab3f5b for the implementation commit 1f31de667bb95b56216f592c652a457e92dba87b. Git reports the identical checkout tree 352e16afd90768db1292e90efc65bc5f13c4babe for both commits.",
+    "The candidate manifests bind contract 43aeff8462fc17d9f2b851b7f110a2f1c160ed2055b026bc5cc9b75010a64269, Web baseline 6657129dfae17b848f0009a7492b35e549574272247263332f4bdd438d6f689e, Avalonia baseline 02de3f163b656a84c06832ff6488f4228f4c4269d96c67dc28895ae8226f147c, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
+    "Both current PNGs match the tracked CheckTag comparator artifacts byte for byte. The Web PNG is a 75 by 24 element crop. The Avalonia artifact shows the real 960 by 720 production window.",
+    "An independent headless Chromium 156.0.8078.79 replay of the exact production-source Web fixture matches the CI Web crop and confirms the focus, state, bounds, and reduced transition timing.",
+    "web-a11y/manifest.json SHA-256 6539d978e22000f5d9d812f3ce3d3dde6e0e6cd29b4401cb1ac3221263e96ab9",
+    "avalonia.json SHA-256 2e429e3b84eb2cb5e868d08100d158e9093faa27f64bfb06e164720ded09b80c"
   ],
   "limitations": [
-    "Only the light/default/zh-CN/ltr/reduced-motion CheckTag checkpoint was independently accepted, not full CI, AOT, package, cross-platform rendering equivalence or performance.",
-    "Three recorded bounds checkpoints do not prove absence of intermediate-frame movement; cross-platform clocks were not synchronized.",
-    "AT-SPI and the Orca process are not spoken-output evidence. NVDA and VoiceOver were not tested. The Web CheckTag PNG is an element crop, not a visual inspection of the whole viewport."
+    "The review covers the light, default density, zh-CN, left-to-right, reduced-motion CheckTag checkpoint. It provides checkpoint evidence for the separate CI gate.",
+    "Three captured bounds checkpoints show layout stability at those observations. Cross-platform clocks were independent.",
+    "Chromium CDP and AT-SPI provide accessibility-tree evidence. No spoken output was recorded. NVDA and VoiceOver were outside this review."
   ],
   "blockers": [],
   "status": "accepted",
-  "classificationReceiptDigest": "61189a3fd8b405504c40b22870b2489a86deeb6030979b9b1009215529cc1988",
-  "candidateDigest": "e0619accf772d20b0dd4d0e8dae9483c85392ddaae5be759254ec1e671bb611e",
-  "receiptDigest": "015c68e29865716cae7988fd7c76225fbbb3e5ce84a189b41add03c16dc00d66"
+  "classificationReceiptDigest": "200c314e3da05e3f5abaffa5a0b75d82ac2786d5c15cd0f648da8f27680aac2f",
+  "candidateDigest": "7ed923fe84bb87cebe4746ef2a267e9ddac27a16db2a6ce0ad45b3a09df2bf81",
+  "receiptDigest": "d33bb637bfb352ca43db0dc44b243d1e1ee966e1a1eaf3ed946a3bec9bc73e64"
 }

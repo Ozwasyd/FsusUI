@@ -134,6 +134,31 @@ public class FsusCodeEditorTests
   }
 
   [Fact]
+  public void MarkdownLinksSkipMalformedLabelsAndKeepTheFirstValidOpeningBracket()
+  {
+    var malformed = new string('[', 4096) + "] ";
+    var editor = new FsusCodeEditor
+    {
+      Text = malformed + "[[中文](url) [](next)",
+    };
+
+    Assert.Equal(
+      new FsusCodeEditorHighlightSpan[]
+      {
+        new(malformed.Length, 1, FsusCodeEditorHighlightKind.Marker),
+        new(malformed.Length + 1, 3, FsusCodeEditorHighlightKind.Link),
+        new(malformed.Length + 4, 2, FsusCodeEditorHighlightKind.Marker),
+        new(malformed.Length + 6, 3, FsusCodeEditorHighlightKind.Link),
+        new(malformed.Length + 9, 1, FsusCodeEditorHighlightKind.Marker),
+        new(malformed.Length + 11, 1, FsusCodeEditorHighlightKind.Marker),
+        new(malformed.Length + 12, 2, FsusCodeEditorHighlightKind.Marker),
+        new(malformed.Length + 14, 4, FsusCodeEditorHighlightKind.Link),
+        new(malformed.Length + 18, 1, FsusCodeEditorHighlightKind.Marker),
+      },
+      editor.HighlightSpans);
+  }
+
+  [Fact]
   public void ClipboardFallbackCommandsAndAutomationMetadataExposeEditableState()
   {
     var editor = new FsusCodeEditor

@@ -97,11 +97,17 @@ const changeTransaction = (
     selection: selectionOf(caret),
   })
 
-const safeFence = (char: MarkdownCodeFenceChar, body: string, minimum = 3) => {
-  let length = minimum
-  const token = () => char.repeat(length)
-  while (body.includes(token())) length += 1
-  return token()
+const safeFence = (char: MarkdownCodeFenceChar, body: string) => {
+  const code = char.charCodeAt(0)
+  let fence = char.repeat(3)
+  let start = body.indexOf(fence)
+  while (start !== -1) {
+    let end = start + fence.length
+    while (end < body.length && body.charCodeAt(end) === code) end += 1
+    fence = char.repeat(end - start + 1)
+    start = body.indexOf(fence, end)
+  }
+  return fence
 }
 
 export const resolveMarkdownCodeLanguage = (

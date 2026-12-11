@@ -448,6 +448,7 @@
         <span
           v-for="highlight in visibleSearchHighlights"
           :key="`search:${highlight.range.start}:${highlight.range.end}`"
+          v-memo="[highlight.current, editorValue, ns.e('search-highlight')]"
           :class="[
             ns.e('search-highlight'),
             ns.is('current', highlight.current),

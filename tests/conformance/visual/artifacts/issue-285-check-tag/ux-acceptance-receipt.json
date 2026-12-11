@@ -1,8 +1,8 @@
 {
   "schema": "fsusui-design-conformance.ux-acceptance-receipt.v2",
-  "classificationReceiptDigest": "61189a3fd8b405504c40b22870b2489a86deeb6030979b9b1009215529cc1988",
-  "candidateSha": "e96c89f0ea1fe3898223bd3bb81d5a0be660bd75",
-  "candidateDigest": "e0619accf772d20b0dd4d0e8dae9483c85392ddaae5be759254ec1e671bb611e",
+  "classificationReceiptDigest": "200c314e3da05e3f5abaffa5a0b75d82ac2786d5c15cd0f648da8f27680aac2f",
+  "candidateSha": "1f31de667bb95b56216f592c652a457e92dba87b",
+  "candidateDigest": "7ed923fe84bb87cebe4746ef2a267e9ddac27a16db2a6ce0ad45b3a09df2bf81",
   "verificationClass": "ux-path",
   "requiredSkillDigests": [
     "c88357a6ba0340000bae5839daeb67a3cd2722e8242cf7e0148006c3610a44fe"
@@ -13,14 +13,14 @@
     "c5d43303e89931346f9d634dd592ecb54418d15a74ae923f72e52795a115544e",
     "0bd20f9ae6997aa9b7daeb0cec2f558738565bd0932828617aea2f5b84626042"
   ],
-  "activeBaselineIdentityDigest": "cb3849d6ee22a0c001c1b837f3bc1178dbb08693ee4b5e2fe1d809ae693ebc69",
+  "activeBaselineIdentityDigest": "27bc660eeb83c77aff458f20def8d93cde5d087eec0f70aec4fbbbb9f319a37a",
   "domainPolicyDigest": "620c4f746c1f259e3b640044975ad2878b7913806038706f7991bee9d72104d3",
-  "independenceEvidenceDigest": "fae7885f575858fd677cf41de4a55c8921040d940d0e793c041c26ceeced8e5d",
+  "independenceEvidenceDigest": "fb81d5308112ab1ff1983d96b9cefa7f6e3917d580f953dc797f8749cb8601a3",
   "modifiedPaths": [],
   "productionFixture": true,
   "viewportStateMatrix": [
     {
-      "viewport": "undefinedxundefined",
+      "viewport": "1280x1100",
       "state": "focused-unchecked-after-pointer-keyboard",
       "theme": "light",
       "inputModes": [
@@ -32,7 +32,7 @@
       "evidenceDigest": "9be952350bc885ddc2ba857c05179f9d9336e491eb1085ed000f7d49bd25334b"
     },
     {
-      "viewport": "undefinedxundefined",
+      "viewport": "960x720",
       "state": "focused-unchecked-after-pointer-keyboard",
       "theme": "light",
       "inputModes": [
@@ -63,5 +63,5 @@
   ],
   "blockers": [],
   "status": "accepted",
-  "receiptDigest": "74511d3ba29f13572a8510c3ab195dac7a5e11873c54841e827ce1d544a66adc"
+  "receiptDigest": "fe9fee0e206cc97938f75da8a489573a3951a03459b264423149babe5407d4e1"
 }

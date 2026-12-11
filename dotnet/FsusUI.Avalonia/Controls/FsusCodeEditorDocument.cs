@@ -459,7 +459,8 @@ internal static class FsusMarkdownSourceHighlighter
       }
       if (labelClose + 1 >= end || source[labelClose + 1] != '(')
       {
-        cursor = labelOpen + 1;
+        // Each opening bracket before this close has the same invalid suffix.
+        cursor = labelClose + 1;
         continue;
       }
       var targetClose = source.IndexOf(')', labelClose + 2, end - labelClose - 2);

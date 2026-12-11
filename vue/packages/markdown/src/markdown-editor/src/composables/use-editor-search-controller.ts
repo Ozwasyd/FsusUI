@@ -1,7 +1,7 @@
 import { nextTick, ref, watch, type ComputedRef, type Ref } from 'vue'
 import {
   planMarkdownReplaceAll,
-  planMarkdownReplaceCurrentInSet,
+  planMarkdownReplaceCurrent,
   type MarkdownDocumentIdentity,
   type MarkdownSearchMatch,
   type MarkdownSearchMode,
@@ -244,11 +244,11 @@ export function useEditorSearchController(
   })
 
   const searchReplaceCurrent = () => {
-    if (searchCurrentIndex.value === null || !searchMatches.value.length) return
-    const plan = planMarkdownReplaceCurrentInSet(
+    const match = searchMatches.value[searchCurrentIndex.value ?? -1]
+    if (!match) return
+    const plan = planMarkdownReplaceCurrent(
       buildReplaceDocument(),
-      searchMatches.value,
-      searchCurrentIndex.value,
+      match,
       searchReplaceText.value,
     )
     if ('changes' in plan) {
