@@ -284,7 +284,7 @@ export const FsusCascaderPanel = defineComponent({
             cached.memo[2] === opt.label &&
             cached.memo[3] === opt.disabled &&
             cached.memo[4] === level &&
-            Object.is(cached.memo[5], parentPath) &&
+            cached.memo[5] === parentKey &&
             cached.memo[6] === leaf &&
             cached.memo[7] === selected &&
             cached.memo[8] === isMultiChecked &&
@@ -357,7 +357,7 @@ export const FsusCascaderPanel = defineComponent({
             opt.label,
             opt.disabled,
             level,
-            parentPath,
+            parentKey,
             leaf,
             selected,
             isMultiChecked,
@@ -530,17 +530,36 @@ export const FsusCascader = defineComponent({
       return out
     })
 
+    const suggestionScrollTop = ref(0)
+    const SUGGESTION_VIRTUAL_THRESHOLD = 80
+    const SUGGESTION_ITEM_HEIGHT = 36
+    const SUGGESTION_VIEWPORT_HEIGHT = 256
+    const SUGGESTION_OVERSCAN = 5
+
+    let lastSuggestionSearch: {
+      entriesRef: typeof allFlattenedEntries.value
+      query: string
+      matches: typeof allFlattenedEntries.value
+    } | null = null
+
     const flatSuggestions = computed(() => {
       const q = query.value.trim().toLowerCase()
       if (!props.filterable || !q) return []
       const entries = allFlattenedEntries.value
-      const out: Array<{ key: string; path: FsusCascaderPath; label: string; disabled: boolean }> = []
-      for (let i = 0; i < entries.length; i += 1) {
-        const entry = entries[i]!
+      const source =
+        lastSuggestionSearch !== null &&
+        lastSuggestionSearch.entriesRef === entries &&
+        q.includes(lastSuggestionSearch.query)
+          ? lastSuggestionSearch.matches
+          : entries
+      const out: typeof entries = []
+      for (let i = 0; i < source.length; i += 1) {
+        const entry = source[i]!
         if (entry.lowerLabel.includes(q)) {
           out.push(entry)
         }
       }
+      lastSuggestionSearch = { entriesRef: entries, query: q, matches: out }
       return out
     })
 
@@ -697,40 +716,98 @@ export const FsusCascader = defineComponent({
                                   placeholder: t('common.search'),
                                   onInput: (e: Event) => {
                                     query.value = (e.target as HTMLInputElement).value
+                                    suggestionScrollTop.value = 0
                                   },
                                 }),
                               ])
                             : null,
                           props.filterable && query.value.trim()
-                            ? h(
-                                'div',
-                                { class: 'fsus-cascader__suggestions', role: 'listbox' },
-                                flatSuggestions.value.length === 0
-                                  ? [h('div', { class: 'fsus-select__empty' }, t('common.noMatch'))]
-                                  : flatSuggestions.value.map((s) => {
-                                      const k = s.key
-                                      const selected = props.multiple
-                                        ? multiPathKeySet.value.has(k)
-                                        : singleModelKey.value === k
-                                      return h(
-                                        'button',
+                            ? (() => {
+                                const items = flatSuggestions.value
+                                const total = items.length
+                                if (total === 0) {
+                                  return h(
+                                    'div',
+                                    { class: 'fsus-cascader__suggestions', role: 'listbox' },
+                                    [h('div', { class: 'fsus-select__empty' }, t('common.noMatch'))],
+                                  )
+                                }
+                                const renderItem = (
+                                  s: (typeof items)[number],
+                                  style?: Record<string, string>,
+                                ) => {
+                                  const k = s.key
+                                  const selected = props.multiple
+                                    ? multiPathKeySet.value.has(k)
+                                    : singleModelKey.value === k
+                                  return h(
+                                    'button',
+                                    {
+                                      key: k,
+                                      type: 'button',
+                                      role: 'option',
+                                      class: 'fsus-select__option',
+                                      disabled: s.disabled,
+                                      'aria-selected': selected ? 'true' : 'false',
+                                      'data-selected': selected ? '' : undefined,
+                                      style,
+                                      onClick: () => !s.disabled && selectSuggestion(s.path, k),
+                                    },
+                                    [
+                                      h('span', { class: 'fsus-select__option-label' }, s.label),
+                                      selected ? h(FsusIconCheck, { size: 14 }) : null,
+                                    ],
+                                  )
+                                }
+                                if (total > SUGGESTION_VIRTUAL_THRESHOLD) {
+                                  const start = Math.max(
+                                    0,
+                                    Math.floor(suggestionScrollTop.value / SUGGESTION_ITEM_HEIGHT) -
+                                      SUGGESTION_OVERSCAN,
+                                  )
+                                  const visibleCount =
+                                    Math.ceil(SUGGESTION_VIEWPORT_HEIGHT / SUGGESTION_ITEM_HEIGHT) +
+                                    SUGGESTION_OVERSCAN * 2
+                                  const end = Math.min(total, start + visibleCount)
+                                  const children = new Array<VNode>(end - start)
+                                  for (let idx = start; idx < end; idx += 1) {
+                                    children[idx - start] = renderItem(items[idx]!, {
+                                      position: 'absolute',
+                                      top: `${idx * SUGGESTION_ITEM_HEIGHT}px`,
+                                      left: '0',
+                                      right: '0',
+                                      height: `${SUGGESTION_ITEM_HEIGHT}px`,
+                                    })
+                                  }
+                                  return h(
+                                    'div',
+                                    {
+                                      class: 'fsus-cascader__suggestions',
+                                      role: 'listbox',
+                                      onScrollPassive: (e: Event) => {
+                                        suggestionScrollTop.value = (e.target as HTMLElement).scrollTop
+                                      },
+                                    },
+                                    [
+                                      h(
+                                        'div',
                                         {
-                                          key: k,
-                                          type: 'button',
-                                          role: 'option',
-                                          class: 'fsus-select__option',
-                                          disabled: s.disabled,
-                                          'aria-selected': selected ? 'true' : 'false',
-                                          'data-selected': selected ? '' : undefined,
-                                          onClick: () => !s.disabled && selectSuggestion(s.path, k),
+                                          style: {
+                                            height: `${total * SUGGESTION_ITEM_HEIGHT}px`,
+                                            position: 'relative',
+                                          },
                                         },
-                                        [
-                                          h('span', { class: 'fsus-select__option-label' }, s.label),
-                                          selected ? h(FsusIconCheck, { size: 14 }) : null,
-                                        ],
-                                      )
-                                    }),
-                              )
+                                        children,
+                                      ),
+                                    ],
+                                  )
+                                }
+                                return h(
+                                  'div',
+                                  { class: 'fsus-cascader__suggestions', role: 'listbox' },
+                                  items.map((s) => renderItem(s)),
+                                )
+                              })()
                             : h(FsusCascaderPanel, {
                                 modelValue: props.modelValue,
                                 options: props.options,

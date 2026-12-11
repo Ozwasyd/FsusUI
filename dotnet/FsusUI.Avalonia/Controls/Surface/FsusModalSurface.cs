@@ -456,24 +456,32 @@ public abstract class FsusModalSurface : ContentControl, IFsusOverlayLifecycle
 
   private bool AllowsPassiveClose() => ClosePolicy == FsusModalClosePolicy.Any;
 
-  private string ModalStatus()
-  {
-    var parts = new List<string>();
-    if (IsModal)
-    {
-      parts.Add("modal");
-    }
-    parts.Add(IsOpen ? "open" : "closed");
-    if (IsDangerous)
-    {
-      parts.Add("dangerous");
-    }
-    if (IsLoading)
-    {
-      parts.Add("loading");
-    }
-    return string.Join(' ', parts);
-  }
+  private static readonly string[] ModalStatusTable =
+  [
+    "closed",                         // 0: !modal, closed, !dangerous, !loading
+    "modal closed",                   // 1:  modal, closed, !dangerous, !loading
+    "open",                           // 2: !modal, open,   !dangerous, !loading
+    "modal open",                     // 3:  modal, open,   !dangerous, !loading
+    "closed dangerous",               // 4: !modal, closed,  dangerous, !loading
+    "modal closed dangerous",         // 5:  modal, closed,  dangerous, !loading
+    "open dangerous",                 // 6: !modal, open,    dangerous, !loading
+    "modal open dangerous",           // 7:  modal, open,    dangerous, !loading
+    "closed loading",                 // 8: !modal, closed, !dangerous,  loading
+    "modal closed loading",           // 9:  modal, closed, !dangerous,  loading
+    "open loading",                   // 10: !modal, open,  !dangerous,  loading
+    "modal open loading",             // 11:  modal, open,  !dangerous,  loading
+    "closed dangerous loading",       // 12: !modal, closed, dangerous,  loading
+    "modal closed dangerous loading", // 13:  modal, closed, dangerous,  loading
+    "open dangerous loading",         // 14: !modal, open,   dangerous,  loading
+    "modal open dangerous loading",   // 15:  modal, open,   dangerous,  loading
+  ];
+
+  private string ModalStatus() =>
+    ModalStatusTable[
+      (IsModal ? 1 : 0) |
+      (IsOpen ? 2 : 0) |
+      (IsDangerous ? 4 : 0) |
+      (IsLoading ? 8 : 0)];
 
   private static FsusOverlayCloseReason ToOverlayReason(FsusModalCloseReason reason) =>
     reason switch

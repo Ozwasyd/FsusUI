@@ -47,10 +47,13 @@ public class FsusCodeEditor : TemplatedControl
   private string? cachedHighlightSource;
   private int cachedHighlightFrom = -1;
   private int cachedHighlightTo = -1;
+  private readonly Dictionary<int, FsusCodeEditorHighlightSpan[]> cachedLineHighlights = [];
+  private readonly List<FsusCodeEditorHighlightSpan> highlightScratch = [];
   private IBrush? cachedAccentBrush;
   private IBrush? cachedMutedBrush;
   private bool cachedThemeBrushesValid;
   private IReadOnlyList<FsusCodeEditorMatch> matches = [];
+  private string? matchesSourceText;
   private string findQuery = string.Empty;
   private bool findMatchCase;
   private ContentPresenter? contentPresenter;
@@ -236,6 +239,7 @@ public class FsusCodeEditor : TemplatedControl
     findQuery = query ?? string.Empty;
     findMatchCase = matchCase;
     matches = BuildMatches(store.Value, findQuery, findMatchCase);
+    matchesSourceText = store.Value;
     CurrentMatchIndex = -1;
     SyncAutomation();
     return matches;
@@ -332,6 +336,7 @@ public class FsusCodeEditor : TemplatedControl
     if (found.Count == 0)
     {
       matches = found;
+      matchesSourceText = store.Value;
       CurrentMatchIndex = -1;
       SyncAutomation();
       return 0;
@@ -887,8 +892,29 @@ public class FsusCodeEditor : TemplatedControl
     }
     if (!string.IsNullOrEmpty(findQuery))
     {
-      matches = BuildMatches(store.Value, findQuery, findMatchCase);
+      if (singleChange is not null &&
+        previousText is not null &&
+        ReferenceEquals(matchesSourceText, previousText))
+      {
+        matches = UpdateMatchesIncremental(
+          matches,
+          store.Value,
+          singleChange.From,
+          singleChange.To,
+          singleChange.Insert.Length,
+          findQuery,
+          findMatchCase);
+      }
+      else
+      {
+        matches = BuildMatches(store.Value, findQuery, findMatchCase);
+      }
+      matchesSourceText = store.Value;
       CurrentMatchIndex = -1;
+    }
+    else
+    {
+      matchesSourceText = null;
     }
     SynchronizeInput(store.Value, store.Selection);
     if (inputOwner is not null)
@@ -978,7 +1004,39 @@ public class FsusCodeEditor : TemplatedControl
       cachedHighlightFrom != from ||
       cachedHighlightTo != to)
     {
-      highlightSpans = FsusMarkdownSourceHighlighter.Highlight(displayedValue, from, to);
+      if (!ReferenceEquals(cachedHighlightSource, displayedValue))
+      {
+        cachedLineHighlights.Clear();
+      }
+      else if (cachedLineHighlights.Count > 512)
+      {
+        cachedLineHighlights.Clear();
+      }
+
+      var assembled = new List<FsusCodeEditorHighlightSpan>();
+      for (var line = approximateFirst; line <= last; line += 1)
+      {
+        if (!cachedLineHighlights.TryGetValue(line, out var lineSpans))
+        {
+          var lineStart = documentMap.GetLineStart(line);
+          var lineEnd = documentMap.GetLineEnd(line);
+          if (lineEnd > lineStart && displayedValue[lineEnd - 1] == '\n')
+          {
+            lineEnd -= 1;
+          }
+          lineSpans = FsusMarkdownSourceHighlighter.HighlightSingleLine(
+            displayedValue,
+            lineStart,
+            lineEnd,
+            highlightScratch);
+          cachedLineHighlights[line] = lineSpans;
+        }
+        if (lineSpans.Length > 0)
+        {
+          assembled.AddRange(lineSpans);
+        }
+      }
+      highlightSpans = assembled.Count == 0 ? [] : assembled;
       cachedHighlightSource = displayedValue;
       cachedHighlightFrom = from;
       cachedHighlightTo = to;
@@ -1065,24 +1123,186 @@ public class FsusCodeEditor : TemplatedControl
     string query,
     bool matchCase)
   {
-    if (string.IsNullOrEmpty(query))
+    if (string.IsNullOrEmpty(query) || query.Length > source.Length)
     {
       return [];
     }
-    var comparison = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
     var matches = new List<FsusCodeEditorMatch>();
-    var offset = 0;
-    while (offset <= source.Length - query.Length)
+    AppendMatchesInRange(source.AsSpan(), 0, source.Length, query.AsSpan(), matchCase, matches);
+    return matches;
+  }
+
+  private static IReadOnlyList<FsusCodeEditorMatch> UpdateMatchesIncremental(
+    IReadOnlyList<FsusCodeEditorMatch> previousMatches,
+    string newSource,
+    int editFrom,
+    int editTo,
+    int insertLength,
+    string query,
+    bool matchCase)
+  {
+    var qLen = query.Length;
+    if (qLen == 0 || qLen > newSource.Length)
     {
-      var found = source.IndexOf(query, offset, comparison);
-      if (found < 0)
+      return [];
+    }
+
+    var delta = insertLength - (editTo - editFrom);
+    var dirtyStart = Math.Max(0, editFrom - (qLen - 1));
+    var dirtyEndOld = editTo + (qLen - 1);
+
+    // Binary search first previous match that could be invalidated (End > dirtyStart).
+    var lo = 0;
+    var hi = previousMatches.Count;
+    while (lo < hi)
+    {
+      var mid = lo + ((hi - lo) >> 1);
+      if (previousMatches[mid].Start + previousMatches[mid].Length <= dirtyStart)
       {
+        lo = mid + 1;
+      }
+      else
+      {
+        hi = mid;
+      }
+    }
+    var keptPrefixCount = lo;
+    var rescanStart = keptPrefixCount > 0
+      ? Math.Max(dirtyStart, previousMatches[keptPrefixCount - 1].Start + previousMatches[keptPrefixCount - 1].Length)
+      : dirtyStart;
+
+    // Binary search first previous match strictly past dirtyEndOld.
+    var tailStartIdx = keptPrefixCount;
+    hi = previousMatches.Count;
+    while (tailStartIdx < hi)
+    {
+      var mid = tailStartIdx + ((hi - tailStartIdx) >> 1);
+      if (previousMatches[mid].Start < dirtyEndOld)
+      {
+        tailStartIdx = mid + 1;
+      }
+      else
+      {
+        hi = mid;
+      }
+    }
+
+    var updated = new List<FsusCodeEditorMatch>(previousMatches.Count);
+    for (var i = 0; i < keptPrefixCount; i += 1)
+    {
+      updated.Add(previousMatches[i]);
+    }
+
+    var dirtyEndNew = Math.Min(newSource.Length, editFrom + insertLength + (qLen - 1));
+    var newSpan = newSource.AsSpan();
+    var querySpan = query.AsSpan();
+    var comparison = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+
+    var cursor = rescanStart;
+    var nextTail = tailStartIdx;
+    while (cursor <= newSpan.Length - qLen)
+    {
+      var tailOffset = nextTail < previousMatches.Count ? previousMatches[nextTail].Start + delta : int.MaxValue;
+      if (cursor >= dirtyEndNew && cursor <= tailOffset)
+      {
+        // Cleanly synchronized before the next untouched trailing match!
         break;
       }
-      matches.Add(new(found, query.Length, matches.Count));
-      offset = found + Math.Max(1, query.Length);
+      var searchLimit = tailOffset < int.MaxValue
+        ? Math.Min(newSpan.Length, Math.Max(dirtyEndNew, tailOffset) + qLen - 1)
+        : Math.Min(newSpan.Length, dirtyEndNew + qLen - 1);
+      if (cursor > searchLimit - qLen)
+      {
+        if (tailOffset < int.MaxValue && cursor <= tailOffset)
+        {
+          break;
+        }
+        if (nextTail < previousMatches.Count)
+        {
+          nextTail += 1;
+          continue;
+        }
+        break;
+      }
+      var rel = newSpan.Slice(cursor, searchLimit - cursor).IndexOf(querySpan, comparison);
+      if (rel < 0)
+      {
+        if (tailOffset < int.MaxValue && searchLimit - (qLen - 1) >= tailOffset)
+        {
+          // Ensure we didn't pass tailOffset while searching.
+          cursor = Math.Max(cursor, dirtyEndNew);
+          if (cursor <= tailOffset)
+          {
+            break;
+          }
+          nextTail += 1;
+          continue;
+        }
+        break;
+      }
+      var found = cursor + rel;
+      if (found >= tailOffset)
+      {
+        // We reached the exact next untouched trailing match; stop rescanning and reuse the tail!
+        if (found == tailOffset)
+        {
+          break;
+        }
+        // Overlapped into tail match: advance past overlapped tail entries and keep syncing.
+        while (nextTail < previousMatches.Count && previousMatches[nextTail].Start + delta < found + qLen)
+        {
+          dirtyEndNew = Math.Max(dirtyEndNew, previousMatches[nextTail].Start + delta + qLen);
+          nextTail += 1;
+        }
+        updated.Add(new(found, qLen, updated.Count));
+        cursor = found + qLen;
+        continue;
+      }
+      updated.Add(new(found, qLen, updated.Count));
+      cursor = found + qLen;
+      while (nextTail < previousMatches.Count && previousMatches[nextTail].Start + delta < cursor)
+      {
+        dirtyEndNew = Math.Max(dirtyEndNew, previousMatches[nextTail].Start + delta + qLen);
+        nextTail += 1;
+      }
     }
-    return matches;
+
+    for (var i = nextTail; i < previousMatches.Count; i += 1)
+    {
+      var prev = previousMatches[i];
+      updated.Add(new(prev.Start + delta, prev.Length, updated.Count));
+    }
+    return updated;
+  }
+
+  private static void AppendMatchesInRange(
+    ReadOnlySpan<char> source,
+    int startOffset,
+    int endOffset,
+    ReadOnlySpan<char> query,
+    bool matchCase,
+    List<FsusCodeEditorMatch> target)
+  {
+    var qLen = query.Length;
+    var sliceEnd = Math.Min(source.Length, endOffset);
+    var offset = startOffset;
+    if (offset > sliceEnd - qLen)
+    {
+      return;
+    }
+
+    var comparison = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+    while (offset <= sliceEnd - qLen)
+    {
+      var rel = source.Slice(offset, sliceEnd - offset).IndexOf(query, comparison);
+      if (rel < 0)
+      {
+        return;
+      }
+      var found = offset + rel;
+      target.Add(new(found, qLen, target.Count));
+      offset = found + qLen;
+    }
   }
 
   private static FsusMarkdownEditorChange CreateMinimalChange(string before, string after)

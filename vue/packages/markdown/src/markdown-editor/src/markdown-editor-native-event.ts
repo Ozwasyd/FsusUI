@@ -180,17 +180,64 @@ const valHashCacheValue: (string | undefined)[] = [
 const valHashCacheHash = new Int32Array(4)
 let valHashCacheSlot = 0
 
-const getCachedValueHash = (val: string): number => {
-  for (let s = 0; s < 4; s += 1) {
-    if (valHashCacheValue[s] === val) {
-      return valHashCacheHash[s]!
+const hashSliceRange = (hash: number, val: string, start: number, end: number): number => {
+  let h = hash
+  for (let i = start; i < end; i += 1) {
+    h = Math.imul(h ^ val.charCodeAt(i), 16777619)
+  }
+  return h
+}
+
+// O(1)-bounded high-sensitivity document fingerprint for large (>4KB) documents:
+// hashes full content for <= 4KB docs, and for huge docs hashes head(512) + tail(512) +
+// 1024-char active caret/selection neighborhood + 64 strided 16-char windows across [0..len).
+const hashDocumentValueBounded = (
+  val: string,
+  selStart: number,
+  selEnd: number,
+): number => {
+  const len = val.length
+  let h = (2166136261 ^ len) | 0
+  if (len <= 4096) {
+    return hashSliceRange(h, val, 0, len)
+  }
+  h = hashSliceRange(h, val, 0, 512)
+  h = hashSliceRange(h, val, len - 512, len)
+  const clampedStart = selStart < 0 ? 0 : selStart > len ? len : selStart
+  const clampedEnd = selEnd < 0 ? 0 : selEnd > len ? len : selEnd
+  const winStart = clampedStart > 512 ? clampedStart - 512 : 0
+  const winEnd = clampedEnd + 512 < len ? clampedEnd + 512 : len
+  h = hashSliceRange(h, val, winStart, winEnd)
+  const stride = (len - 1024) >>> 6
+  if (stride > 16) {
+    for (let s = 0, pos = 512; s < 64 && pos + 16 < len - 512; s += 1, pos += stride) {
+      h = hashSliceRange(h, val, pos, pos + 16)
     }
   }
-  const h = hashAppendStr(2166136261 | 0, val)
-  valHashCacheValue[valHashCacheSlot] = val
-  valHashCacheHash[valHashCacheSlot] = h
-  valHashCacheSlot = (valHashCacheSlot + 1) & 3
+  h ^= h >>> 15
+  h = Math.imul(h, 0x85ebca6b)
+  h ^= h >>> 13
   return h
+}
+
+const getCachedValueHash = (
+  val: string,
+  selStart: number,
+  selEnd: number,
+): number => {
+  if (val.length <= 4096) {
+    for (let s = 0; s < 4; s += 1) {
+      if (valHashCacheValue[s] === val) {
+        return valHashCacheHash[s]!
+      }
+    }
+    const h = hashDocumentValueBounded(val, selStart, selEnd)
+    valHashCacheValue[valHashCacheSlot] = val
+    valHashCacheHash[valHashCacheSlot] = h
+    valHashCacheSlot = (valHashCacheSlot + 1) & 3
+    return h
+  }
+  return hashDocumentValueBounded(val, selStart, selEnd)
 }
 
 export const markdownNativeEventIdentity = (event: MarkdownNativeEventInput) => {
@@ -217,7 +264,11 @@ export const markdownNativeEventIdentity = (event: MarkdownNativeEventInput) => 
 
   const val = event.value ?? ''
   if (val.length >= 64) {
-    const valHash = getCachedValueHash(val)
+    const valHash = getCachedValueHash(
+      val,
+      selection?.start ?? val.length,
+      selection?.end ?? val.length,
+    )
     hash = hashAppendInt(hash, valHash)
     hash = hashAppendInt(hash, val.length)
   } else if (val.length > 0) {

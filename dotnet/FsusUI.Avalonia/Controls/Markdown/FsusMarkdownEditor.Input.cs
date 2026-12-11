@@ -490,8 +490,8 @@ public partial class FsusMarkdownEditor
       }
     }
     cachedBlockInputSnapshot = snapshot;
-    cachedBlockInputNodes = nodes;
-    return nodes;
+    cachedBlockInputNodes = new FsusMarkdownSortedBlockInputNodes(nodes);
+    return cachedBlockInputNodes;
   }
 
   private string ModeString() => Mode switch

@@ -147,11 +147,21 @@ const graphemeBoundaryInLine = (
   return { start: rawOffset, end: rawOffset }
 }
 
+// 4-slot ring cache keyed by immutable rawSource string identity (eliminates duplicate
+// full-document scans across createMarkdownEditorProjection, createMarkdownAnchorMap, technical preview)
+const coordMapCache: Array<{ rawSource: string; map: MarkdownSourceCoordinateMap }> = []
+let coordMapCacheNext = 0
+
 export const createMarkdownSourceCoordinateMap = (
   rawSource: string,
 ): MarkdownSourceCoordinateMap => {
   if (typeof rawSource !== 'string') {
     throw new MarkdownRuntimeError('protocol', 'raw source must be a string')
+  }
+  for (let i = 0; i < coordMapCache.length; i += 1) {
+    if (coordMapCache[i]!.rawSource === rawSource) {
+      return coordMapCache[i]!.map
+    }
   }
 
   const rawLen = rawSource.length
@@ -646,7 +656,7 @@ export const createMarkdownSourceCoordinateMap = (
     return graphemeBoundaryInLine(rawSource, lineStart, lineEnd, rawOffset)
   }
 
-  return Object.freeze({
+  const map = Object.freeze({
     rawSource,
     normalizedSource,
     toNormalizedOffset,
@@ -662,4 +672,11 @@ export const createMarkdownSourceCoordinateMap = (
     toRawOffsetFromUtf8,
     graphemeBoundaryAt,
   })
+  if (coordMapCache.length < 4) {
+    coordMapCache.push({ rawSource, map })
+  } else {
+    coordMapCache[coordMapCacheNext] = { rawSource, map }
+  }
+  coordMapCacheNext = (coordMapCacheNext + 1) & 3
+  return map
 }

@@ -469,6 +469,13 @@ public class FsusVirtualList : ContentControl
   private bool ReconcileItemIdentities(out int? restoreFocusIndex)
   {
     restoreFocusIndex = null;
+    if (ItemKeyProvider is null ||
+      ItemCount <= 0 ||
+      retainedItemKeys.Count == 0 ||
+      (measurementCache.Count == 0 && retainedItemKeys.Count == 0 && FocusedIndex < 0))
+    {
+      return false;
+    }
     FsusVirtualListItemContainer? focused = null;
     foreach (var container in realizedContainers.Values)
     {
@@ -483,8 +490,7 @@ public class FsusVirtualList : ContentControl
       !ReferenceEquals(previousSourceProvider, SourceProvider);
     // Provider rebuilds preserve the viewport independently of keyboard focus.
     // Unfocused growth through unchanged providers still requires insertion notification.
-    if (ItemKeyProvider is null || ItemCount <= 0 ||
-      (ItemCount > previousItemCount && focused is null && !providerReplaced))
+    if (ItemCount > previousItemCount && focused is null && !providerReplaced)
     {
       return false;
     }

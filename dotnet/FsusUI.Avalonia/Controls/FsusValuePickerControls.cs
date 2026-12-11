@@ -764,20 +764,60 @@ public class FsusColorPicker : ContentControl
     red = 0;
     green = 0;
     blue = 0;
-    var value = color.Trim().TrimStart('#');
-    if (value.Length == 3)
+    var span = color.AsSpan().Trim();
+    while (span.Length > 0 && span[0] == '#')
     {
-      value = string.Concat(value.Select((character) => $"{character}{character}"));
+      span = span[1..];
     }
 
-    if (value.Length != 6)
+    if (span.Length == 3)
+    {
+      if (!TryHexNibble(span[0], out var r) ||
+        !TryHexNibble(span[1], out var g) ||
+        !TryHexNibble(span[2], out var b))
+      {
+        return false;
+      }
+      red = (byte)((r << 4) | r);
+      green = (byte)((g << 4) | g);
+      blue = (byte)((b << 4) | b);
+      return true;
+    }
+
+    if (span.Length != 6)
     {
       return false;
     }
 
-    return
-      byte.TryParse(value[..2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out red) &&
-      byte.TryParse(value[2..4], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out green) &&
-      byte.TryParse(value[4..6], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out blue);
+    if (!TryHexByte(span[0], span[1], out red) ||
+      !TryHexByte(span[2], span[3], out green) ||
+      !TryHexByte(span[4], span[5], out blue))
+    {
+      red = 0;
+      green = 0;
+      blue = 0;
+      return false;
+    }
+    return true;
+  }
+
+  private static bool TryHexNibble(char c, out int value)
+  {
+    if ((uint)(c - '0') <= 9) { value = c - '0'; return true; }
+    var lower = c | 0x20;
+    if ((uint)(lower - 'a') <= 5) { value = lower - 'a' + 10; return true; }
+    value = 0;
+    return false;
+  }
+
+  private static bool TryHexByte(char hiChar, char loChar, out byte value)
+  {
+    if (TryHexNibble(hiChar, out var hi) && TryHexNibble(loChar, out var lo))
+    {
+      value = (byte)((hi << 4) | lo);
+      return true;
+    }
+    value = 0;
+    return false;
   }
 }

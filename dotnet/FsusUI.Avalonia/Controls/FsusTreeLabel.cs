@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Media;
 using Avalonia.Media.TextFormatting;
 using Avalonia.Threading;
@@ -18,6 +19,7 @@ internal sealed class FsusTreeLabel : TextBlock
   private TextRunCache? shapingCache;
   private LayoutCache? cache;
   private TopLevel? cachedTopLevel;
+  private bool propertiesDirty = true;
 
   private sealed class LayoutCache
   {
@@ -26,15 +28,39 @@ internal sealed class FsusTreeLabel : TextBlock
     public Size MeasuredSize;
     public Size ArrangedSize;
     public LayoutKey? ShapingKey;
+    public LayoutKey? SnapshotKey;
+    public InlineCollection? CachedInlines;
+    public FontFeatureCollection? CachedFontFeatures;
+    public TextDecorationCollection? CachedTextDecorations;
+    public double CachedScale;
+    public CultureInfo? CachedCulture;
+    public CultureInfo? CachedUICulture;
     public bool CleanupPosted;
   }
 
   protected override Type StyleKeyOverride => typeof(TextBlock);
 
+  protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+  {
+    base.OnPropertyChanged(change);
+    if (change.Property != BoundsProperty)
+    {
+      propertiesDirty = true;
+    }
+  }
+
   protected override Size MeasureOverride(Size availableSize)
   {
-    var key = Capture(availableSize);
     var state = cache;
+    if (!propertiesDirty &&
+      state is { MeasuredKey: { } measuredKey } &&
+      measuredKey.Constraint.Equals(availableSize) &&
+      IsSnapshotValid(state))
+    {
+      return state.MeasuredSize;
+    }
+
+    var key = ResolveKey(availableSize, ref state);
     if (key is not null && state is not null && key == state.MeasuredKey) return state.MeasuredSize;
     if (state is not null)
     {
@@ -53,8 +79,16 @@ internal sealed class FsusTreeLabel : TextBlock
 
   protected override Size ArrangeOverride(Size finalSize)
   {
-    var key = Capture(finalSize);
     var state = cache;
+    if (!propertiesDirty &&
+      state is { ArrangedKey: { } arrangedKey } &&
+      arrangedKey.Constraint.Equals(finalSize) &&
+      IsSnapshotValid(state))
+    {
+      return state.ArrangedSize;
+    }
+
+    var key = ResolveKey(finalSize, ref state);
     if (key is not null && state is not null && key == state.ArrangedKey) return state.ArrangedSize;
     if (state is not null)
     {
@@ -73,13 +107,14 @@ internal sealed class FsusTreeLabel : TextBlock
   protected override TextLayout CreateTextLayout(string? text)
   {
     // Paragraph line spacing is internal to Avalonia; nonzero spacing stays stock.
-    var key = this.IsAttachedToVisualTree() && LineSpacing == 0 ? Capture(default) : null;
+    var state = cache;
+    var key = this.IsAttachedToVisualTree() && LineSpacing == 0 ? ResolveKey(default, ref state) : null;
     if (key is null)
     {
       ReleaseShapingCache();
       return base.CreateTextLayout(text);
     }
-    var state = cache ??= new LayoutCache();
+    state ??= (cache = new LayoutCache());
     if (key != state.ShapingKey)
     {
       shapingCache?.Invalidate();
@@ -105,11 +140,13 @@ internal sealed class FsusTreeLabel : TextBlock
   {
     base.OnAttachedToVisualTree(e);
     cachedTopLevel = TopLevel.GetTopLevel(this);
+    propertiesDirty = true;
   }
 
   protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
   {
     cachedTopLevel = null;
+    propertiesDirty = true;
     base.OnDetachedFromVisualTree(e);
     if (shapingCache is null) return;
     var state = cache ??= new LayoutCache();
@@ -140,15 +177,59 @@ internal sealed class FsusTreeLabel : TextBlock
     }
   }
 
-  private LayoutKey? Capture(Size constraint) =>
-    Inlines is { Count: > 0 } || FontFeatures is { Count: > 0 } || TextDecorations is { Count: > 0 }
-      ? null
-      : new LayoutKey(
-        constraint, Text, FontFamily, FontSize, FontStyle, FontWeight, FontStretch,
-        FlowDirection, LineHeight, LineSpacing, LetterSpacing, MaxLines,
-        TextWrapping, TextTrimming, TextAlignment, Padding, UseLayoutRounding,
-        (cachedTopLevel ?? TopLevel.GetTopLevel(this))?.RenderScaling ?? 1,
-        ActualThemeVariant, CultureInfo.CurrentCulture.Name, CultureInfo.CurrentUICulture.Name, Foreground);
+  private bool IsSnapshotValid(LayoutCache state)
+  {
+    if (state.CachedInlines is { Count: > 0 } ||
+      state.CachedFontFeatures is { Count: > 0 } ||
+      state.CachedTextDecorations is { Count: > 0 })
+    {
+      return false;
+    }
+    var scale = (cachedTopLevel ?? TopLevel.GetTopLevel(this))?.RenderScaling ?? 1d;
+    return state.CachedScale.Equals(scale) &&
+      ReferenceEquals(state.CachedCulture, CultureInfo.CurrentCulture) &&
+      ReferenceEquals(state.CachedUICulture, CultureInfo.CurrentUICulture);
+  }
+
+  private LayoutKey? ResolveKey(Size constraint, ref LayoutCache? state)
+  {
+    if (!propertiesDirty && state is { SnapshotKey: { } snapshot } && IsSnapshotValid(state))
+    {
+      return snapshot.WithConstraint(constraint);
+    }
+
+    var inlines = Inlines;
+    var fontFeatures = FontFeatures;
+    var textDecorations = TextDecorations;
+    if (inlines is { Count: > 0 } || fontFeatures is { Count: > 0 } || textDecorations is { Count: > 0 })
+    {
+      if (state is not null)
+      {
+        state.SnapshotKey = null;
+      }
+      return null;
+    }
+
+    var scale = (cachedTopLevel ?? TopLevel.GetTopLevel(this))?.RenderScaling ?? 1d;
+    var culture = CultureInfo.CurrentCulture;
+    var uiCulture = CultureInfo.CurrentUICulture;
+    var key = new LayoutKey(
+      constraint, Text, FontFamily, FontSize, FontStyle, FontWeight, FontStretch,
+      FlowDirection, LineHeight, LineSpacing, LetterSpacing, MaxLines,
+      TextWrapping, TextTrimming, TextAlignment, Padding, UseLayoutRounding,
+      scale, ActualThemeVariant, culture.Name, uiCulture.Name, Foreground);
+
+    state ??= (cache = new LayoutCache());
+    state.SnapshotKey = key;
+    state.CachedInlines = inlines;
+    state.CachedFontFeatures = fontFeatures;
+    state.CachedTextDecorations = textDecorations;
+    state.CachedScale = scale;
+    state.CachedCulture = culture;
+    state.CachedUICulture = uiCulture;
+    propertiesDirty = false;
+    return key;
+  }
 
   private readonly struct LayoutKey(
     Size constraint, string? text, FontFamily fontFamily, double fontSize,
@@ -159,7 +240,7 @@ internal sealed class FsusTreeLabel : TextBlock
     bool useLayoutRounding, double scale, object theme, string culture, string uiCulture,
     IBrush? foreground)
   {
-    private readonly Size constraint = constraint;
+    public readonly Size Constraint = constraint;
     private readonly string? text = text;
     private readonly FontFamily fontFamily = fontFamily;
     private readonly double fontSize = fontSize;
@@ -182,8 +263,15 @@ internal sealed class FsusTreeLabel : TextBlock
     private readonly string uiCulture = uiCulture;
     private readonly IBrush? foreground = foreground;
 
+    public LayoutKey WithConstraint(Size nextConstraint) =>
+      new(
+        nextConstraint, text, fontFamily, fontSize, fontStyle, fontWeight, fontStretch,
+        flowDirection, lineHeight, lineSpacing, letterSpacing, maxLines,
+        textWrapping, textTrimming, textAlignment, padding, useLayoutRounding,
+        scale, theme, culture, uiCulture, foreground);
+
     public static bool operator ==(LayoutKey a, LayoutKey b) =>
-      a.constraint.Equals(b.constraint) &&
+      a.Constraint.Equals(b.Constraint) &&
       string.Equals(a.text, b.text, StringComparison.Ordinal) &&
       Equals(a.fontFamily, b.fontFamily) &&
       a.fontSize.Equals(b.fontSize) &&
@@ -208,6 +296,6 @@ internal sealed class FsusTreeLabel : TextBlock
 
     public static bool operator !=(LayoutKey a, LayoutKey b) => !(a == b);
     public override bool Equals(object? obj) => obj is LayoutKey other && this == other;
-    public override int GetHashCode() => HashCode.Combine(constraint, text, fontSize, scale);
+    public override int GetHashCode() => HashCode.Combine(Constraint, text, fontSize, scale);
   }
 }

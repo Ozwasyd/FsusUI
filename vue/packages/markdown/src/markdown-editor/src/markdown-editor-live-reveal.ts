@@ -96,7 +96,15 @@ const INLINE_BEARING = new Set([
 const isSpace = (value: string) =>
   value === ' ' || value === '\t' || value === '\n' || value === '\r'
 
-const isWordChar = (value: string) => /[0-9A-Za-z\u00c0-\u024f]/.test(value)
+const isWordChar = (value: string) => {
+  const c = value.charCodeAt(0)
+  return (
+    (c >= 48 && c <= 57) ||
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    (c >= 0xc0 && c <= 0x24f)
+  )
+}
 
 const contains = (
   range: { readonly end: number; readonly start: number },

@@ -272,16 +272,6 @@ const isSmallerNode = (
   return candidate.id.localeCompare(current.id) < 0
 }
 
-const syntaxFromProjection = (
-  projection: MarkdownStableProjection,
-): MarkdownAnchorSyntaxInput[] =>
-  projection.nodes.map((node) => ({
-    id: node.id,
-    projectionId: node.id,
-    range: node.rawRange,
-    atomic: node.presentation === 'live-atomic',
-  }))
-
 const freezePoint = (point: MarkdownVisualPoint): MarkdownVisualPoint => {
   const out: Record<string, unknown> = {
     kind: point.kind,
@@ -371,15 +361,34 @@ const buildElementarySweepTable = (
   }
   const pts = rawPts.subarray(0, m)
 
-  // Sort start and end events by endpoint value (using rank order as tie-breaker)
+  // Sort start and end events by endpoint value (using rank order as tie-breaker).
+  // Pack (pos * stride + rank) into Float64Array (53-bit exact int) for native C++
+  // comparator-free TypedArray.prototype.sort() when n <= 2^20.
   const startOrder = new Int32Array(n)
   const endOrder = new Int32Array(n)
-  for (let r = 0; r < n; r += 1) {
-    startOrder[r] = r
-    endOrder[r] = r
+  if (n <= 1048576) {
+    const stride = 1048576
+    const startKeys = new Float64Array(n)
+    const endKeys = new Float64Array(n)
+    for (let r = 0; r < n; r += 1) {
+      const node = nodeByRank[r]!
+      startKeys[r] = node.start * stride + r
+      endKeys[r] = node.end * stride + r
+    }
+    startKeys.sort()
+    endKeys.sort()
+    for (let i = 0; i < n; i += 1) {
+      startOrder[i] = startKeys[i]! % stride
+      endOrder[i] = endKeys[i]! % stride
+    }
+  } else {
+    for (let r = 0; r < n; r += 1) {
+      startOrder[r] = r
+      endOrder[r] = r
+    }
+    startOrder.sort((a, b) => nodeByRank[a]!.start - nodeByRank[b]!.start || a - b)
+    endOrder.sort((a, b) => nodeByRank[a]!.end - nodeByRank[b]!.end || a - b)
   }
-  startOrder.sort((a, b) => nodeByRank[a]!.start - nodeByRank[b]!.start || a - b)
-  endOrder.sort((a, b) => nodeByRank[a]!.end - nodeByRank[b]!.end || a - b)
 
   const ptBestCovering = new Int32Array(m).fill(-1)
   const ptBestAtomic = new Int32Array(m).fill(-1)
@@ -456,31 +465,30 @@ interface CenteredIntervalNode<T> {
   readonly right: CenteredIntervalNode<T> | null
 }
 
-const buildCenteredIntervalTree = <T>(
-  items: readonly T[],
+const buildCenteredIntervalNode = <T>(
+  byStartAll: readonly T[],
   getStart: (item: T) => number,
   getEnd: (item: T) => number,
 ): CenteredIntervalNode<T> | null => {
-  if (items.length === 0) return null
-  if (items.length <= 16) {
-    const byStart = [...items].sort((a, b) => getStart(a) - getStart(b))
-    const byEnd = [...items].sort((a, b) => getEnd(b) - getEnd(a))
-    const mid = byStart[byStart.length >>> 1]!
+  const len = byStartAll.length
+  if (len === 0) return null
+  if (len <= 16) {
+    const byEnd = [...byStartAll].sort((a, b) => getEnd(b) - getEnd(a))
+    const mid = byStartAll[len >>> 1]!
     return {
       center: (getStart(mid) + getEnd(mid)) >>> 1,
-      byStart,
+      byStart: byStartAll,
       byEnd,
       left: null,
       right: null,
     }
   }
-  const byStartAll = [...items].sort((a, b) => getStart(a) - getStart(b))
-  const midItem = byStartAll[byStartAll.length >>> 1]!
+  const midItem = byStartAll[len >>> 1]!
   const center = getStart(midItem)
   const leftItems: T[] = []
   const rightItems: T[] = []
   const crossing: T[] = []
-  for (let i = 0; i < byStartAll.length; i += 1) {
+  for (let i = 0; i < len; i += 1) {
     const item = byStartAll[i]!
     const s = getStart(item)
     const e = getEnd(item)
@@ -493,9 +501,19 @@ const buildCenteredIntervalTree = <T>(
     center,
     byStart: crossing,
     byEnd,
-    left: leftItems.length > 0 ? buildCenteredIntervalTree(leftItems, getStart, getEnd) : null,
-    right: rightItems.length > 0 ? buildCenteredIntervalTree(rightItems, getStart, getEnd) : null,
+    left: leftItems.length > 0 ? buildCenteredIntervalNode(leftItems, getStart, getEnd) : null,
+    right: rightItems.length > 0 ? buildCenteredIntervalNode(rightItems, getStart, getEnd) : null,
   }
+}
+
+const buildCenteredIntervalTree = <T>(
+  items: readonly T[],
+  getStart: (item: T) => number,
+  getEnd: (item: T) => number,
+): CenteredIntervalNode<T> | null => {
+  if (items.length === 0) return null
+  const byStartAll = [...items].sort((a, b) => getStart(a) - getStart(b))
+  return buildCenteredIntervalNode(byStartAll, getStart, getEnd)
 }
 
 const queryCenteredPoint = <T>(
@@ -641,116 +659,188 @@ export const createMarkdownAnchorMap = (
     )
   }
 
-  const syntaxInput = input.syntax ?? syntaxFromProjection(projection)
   const projectionNodes = projection.nodes
-  const projectionById = new Map<string, (typeof projectionNodes)[number]>()
-  for (let i = 0; i < projectionNodes.length; i += 1) {
-    const node = projectionNodes[i]!
-    projectionById.set(node.id, node)
-  }
+  const byId = new Map<string, MarkdownAnchorSyntaxNode>()
+  let syntax: MarkdownAnchorSyntaxNode[]
 
-  // Lazy static centered interval tree for entries that omit entry.projectionId
-  let projTree: CenteredIntervalNode<(typeof projectionNodes)[number]> | null | undefined
-  const findContainingProjection = (start: number, end: number) => {
-    if (projTree === undefined) {
-      projTree = buildCenteredIntervalTree(
-        projectionNodes,
+  if (input.syntax === undefined) {
+    // Direct fast path: derive syntax directly from projection nodes without
+    // allocating intermediate syntaxFromProjection wrappers, projectionById Map,
+    // or running the parentId verification loop.
+    const nodeCount = projectionNodes.length
+    const sourceLen = source.length
+    syntax = new Array(nodeCount)
+    for (let i = 0; i < nodeCount; i += 1) {
+      const pNode = projectionNodes[i]!
+      const id = pNode.id
+      if (!id) {
+        throw new MarkdownRuntimeError('protocol', 'anchor syntax requires an id')
+      }
+      if (byId.has(id)) {
+        throw new MarkdownRuntimeError(
+          'protocol',
+          `duplicate anchor syntax id: ${id}`,
+        )
+      }
+      const start = pNode.rawRange.start
+      const end = pNode.rawRange.end
+      if (
+        !Number.isInteger(start) ||
+        start < 0 ||
+        start > sourceLen
+      ) {
+        assertIntegerInRange(start, 'syntax start', sourceLen)
+      }
+      if (
+        !Number.isInteger(end) ||
+        end < 0 ||
+        end > sourceLen
+      ) {
+        assertIntegerInRange(end, 'syntax end', sourceLen)
+      }
+      if (end < start) {
+        throw new MarkdownRuntimeError(
+          'protocol',
+          `syntax range ${id} is inverted`,
+        )
+      }
+      const node: MarkdownAnchorSyntaxNode = Object.freeze({
+        id,
+        projectionId: id,
+        start,
+        end,
+        hidden: false,
+        atomic: pNode.presentation === 'live-atomic',
+        virtual: false,
+      })
+      syntax[i] = node
+      byId.set(id, node)
+    }
+  } else {
+    const syntaxInput = input.syntax
+    const projectionById = new Map<string, (typeof projectionNodes)[number]>()
+    for (let i = 0; i < projectionNodes.length; i += 1) {
+      const node = projectionNodes[i]!
+      projectionById.set(node.id, node)
+    }
+
+    // Lazy static centered interval tree for entries that omit entry.projectionId
+    let projTree: CenteredIntervalNode<(typeof projectionNodes)[number]> | null | undefined
+    const findContainingProjection = (start: number, end: number) => {
+      if (projTree === undefined) {
+        projTree = buildCenteredIntervalTree(
+          projectionNodes,
+          (n) => n.rawRange.start,
+          (n) => n.rawRange.end,
+        )
+      }
+      let best: (typeof projectionNodes)[number] | undefined
+      let bestSpan = Number.POSITIVE_INFINITY
+      queryCenteredPoint(
+        projTree,
+        start,
         (n) => n.rawRange.start,
         (n) => n.rawRange.end,
+        (candidate) => {
+          if (candidate.rawRange.end < end) return
+          const span = candidate.rawRange.end - candidate.rawRange.start
+          if (
+            !best ||
+            span < bestSpan ||
+            (span === bestSpan && candidate.id.localeCompare(best.id) < 0)
+          ) {
+            best = candidate
+            bestSpan = span
+          }
+        },
       )
+      return best
     }
-    let best: (typeof projectionNodes)[number] | undefined
-    let bestSpan = Number.POSITIVE_INFINITY
-    queryCenteredPoint(
-      projTree,
-      start,
-      (n) => n.rawRange.start,
-      (n) => n.rawRange.end,
-      (candidate) => {
-        if (candidate.rawRange.end < end) return
-        const span = candidate.rawRange.end - candidate.rawRange.start
-        if (
-          !best ||
-          span < bestSpan ||
-          (span === bestSpan && candidate.id.localeCompare(best.id) < 0)
-        ) {
-          best = candidate
-          bestSpan = span
+
+    syntax = new Array(syntaxInput.length)
+    let hasAnyParent = false
+    for (let i = 0; i < syntaxInput.length; i += 1) {
+      const entry = syntaxInput[i]!
+      if (!entry.id) {
+        throw new MarkdownRuntimeError('protocol', 'anchor syntax requires an id')
+      }
+      if (byId.has(entry.id)) {
+        throw new MarkdownRuntimeError(
+          'protocol',
+          `duplicate anchor syntax id: ${entry.id}`,
+        )
+      }
+      const range = asRange(entry.range)
+      assertIntegerInRange(range.start, 'syntax start', source.length)
+      assertIntegerInRange(range.end, 'syntax end', source.length)
+      if (range.end < range.start) {
+        throw new MarkdownRuntimeError(
+          'protocol',
+          `syntax range ${entry.id} is inverted`,
+        )
+      }
+      const projectionNode = entry.projectionId
+        ? projectionById.get(entry.projectionId)
+        : findContainingProjection(range.start, range.end)
+      if (!projectionNode) {
+        throw new MarkdownRuntimeError(
+          'protocol',
+          `anchor syntax ${entry.id} is not bound to the projection`,
+        )
+      }
+      if (
+        projectionNode.rawRange.start > range.start ||
+        projectionNode.rawRange.end < range.end
+      ) {
+        throw new MarkdownRuntimeError(
+          'protocol',
+          `anchor syntax ${entry.id} escapes projection ${projectionNode.id}`,
+        )
+      }
+      const hasParent = entry.parentId !== undefined
+      if (hasParent) hasAnyParent = true
+      const node: MarkdownAnchorSyntaxNode = hasParent
+        ? Object.freeze({
+            id: entry.id,
+            projectionId: projectionNode.id,
+            start: range.start,
+            end: range.end,
+            hidden: entry.hidden === true,
+            atomic: entry.atomic === true,
+            virtual: entry.virtual === true,
+            parentId: entry.parentId,
+          })
+        : Object.freeze({
+            id: entry.id,
+            projectionId: projectionNode.id,
+            start: range.start,
+            end: range.end,
+            hidden: entry.hidden === true,
+            atomic: entry.atomic === true,
+            virtual: entry.virtual === true,
+          })
+      syntax[i] = node
+      byId.set(node.id, node)
+    }
+
+    if (hasAnyParent) {
+      for (let i = 0; i < syntax.length; i += 1) {
+        const node = syntax[i]!
+        if (node.parentId === undefined) continue
+        const parent = byId.get(node.parentId)
+        if (!parent) {
+          throw new MarkdownRuntimeError(
+            'protocol',
+            `syntax parent ${node.parentId} is missing`,
+          )
         }
-      },
-    )
-    return best
-  }
-
-  const byId = new Map<string, MarkdownAnchorSyntaxNode>()
-  const syntax: MarkdownAnchorSyntaxNode[] = new Array(syntaxInput.length)
-  for (let i = 0; i < syntaxInput.length; i += 1) {
-    const entry = syntaxInput[i]!
-    if (!entry.id) {
-      throw new MarkdownRuntimeError('protocol', 'anchor syntax requires an id')
-    }
-    if (byId.has(entry.id)) {
-      throw new MarkdownRuntimeError(
-        'protocol',
-        `duplicate anchor syntax id: ${entry.id}`,
-      )
-    }
-    const range = asRange(entry.range)
-    assertIntegerInRange(range.start, 'syntax start', source.length)
-    assertIntegerInRange(range.end, 'syntax end', source.length)
-    if (range.end < range.start) {
-      throw new MarkdownRuntimeError(
-        'protocol',
-        `syntax range ${entry.id} is inverted`,
-      )
-    }
-    const projectionNode = entry.projectionId
-      ? projectionById.get(entry.projectionId)
-      : findContainingProjection(range.start, range.end)
-    if (!projectionNode) {
-      throw new MarkdownRuntimeError(
-        'protocol',
-        `anchor syntax ${entry.id} is not bound to the projection`,
-      )
-    }
-    if (
-      projectionNode.rawRange.start > range.start ||
-      projectionNode.rawRange.end < range.end
-    ) {
-      throw new MarkdownRuntimeError(
-        'protocol',
-        `anchor syntax ${entry.id} escapes projection ${projectionNode.id}`,
-      )
-    }
-    const node: MarkdownAnchorSyntaxNode = Object.freeze({
-      id: entry.id,
-      projectionId: projectionNode.id,
-      start: range.start,
-      end: range.end,
-      hidden: entry.hidden === true,
-      atomic: entry.atomic === true,
-      virtual: entry.virtual === true,
-      ...(entry.parentId === undefined ? {} : { parentId: entry.parentId }),
-    })
-    syntax[i] = node
-    byId.set(node.id, node)
-  }
-
-  for (let i = 0; i < syntax.length; i += 1) {
-    const node = syntax[i]!
-    if (node.parentId === undefined) continue
-    const parent = byId.get(node.parentId)
-    if (!parent) {
-      throw new MarkdownRuntimeError(
-        'protocol',
-        `syntax parent ${node.parentId} is missing`,
-      )
-    }
-    if (parent.projectionId !== node.projectionId) {
-      throw new MarkdownRuntimeError(
-        'protocol',
-        `anchor syntax ${node.id} crosses projection identity`,
-      )
+        if (parent.projectionId !== node.projectionId) {
+          throw new MarkdownRuntimeError(
+            'protocol',
+            `anchor syntax ${node.id} crosses projection identity`,
+          )
+        }
+      }
     }
   }
 

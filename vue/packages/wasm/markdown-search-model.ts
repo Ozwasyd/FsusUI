@@ -32,17 +32,19 @@ export type MarkdownSearchResult =
 
 const UNICODE_WORD_RE = /\p{L}|\p{N}|_/u
 
+const ASCII_WORD_LUT = /*#__PURE__*/ (() => {
+  const lut = new Uint8Array(128)
+  for (let c = 48; c <= 57; c += 1) lut[c] = 1
+  for (let c = 65; c <= 90; c += 1) lut[c] = 1
+  for (let c = 97; c <= 122; c += 1) lut[c] = 1
+  lut[95] = 1
+  return lut
+})()
+
 const isWordCharAt = (source: string, index: number): boolean => {
   if (index < 0 || index >= source.length) return false
   const code = source.charCodeAt(index)
-  if (code <= 0x7f) {
-    return (
-      (code >= 48 && code <= 57) ||
-      (code >= 65 && code <= 90) ||
-      (code >= 97 && code <= 122) ||
-      code === 95
-    )
-  }
+  if (code < 128) return ASCII_WORD_LUT[code] === 1
   if (code >= 0xd800 && code <= 0xdbff && index + 1 < source.length) {
     return UNICODE_WORD_RE.test(source.slice(index, index + 2))
   }
@@ -50,6 +52,30 @@ const isWordCharAt = (source: string, index: number): boolean => {
     return UNICODE_WORD_RE.test(source.slice(index - 1, index + 1))
   }
   return UNICODE_WORD_RE.test(source[index]!)
+}
+
+// 2-slot reconstructable ring cache for case-folded haystack strings across
+// incremental find-as-you-type queries on the same immutable document source.
+let lowerCacheRaw0 = ''
+let lowerCacheVal0 = ''
+let lowerCacheRaw1 = ''
+let lowerCacheVal1 = ''
+let lowerCacheSlot = 0
+
+const getLowercasedSource = (source: string): string => {
+  if (source === lowerCacheRaw0) return lowerCacheVal0
+  if (source === lowerCacheRaw1) return lowerCacheVal1
+  const lower = source.toLowerCase()
+  if (lowerCacheSlot === 0) {
+    lowerCacheRaw0 = source
+    lowerCacheVal0 = lower
+    lowerCacheSlot = 1
+  } else {
+    lowerCacheRaw1 = source
+    lowerCacheVal1 = lower
+    lowerCacheSlot = 0
+  }
+  return lower
 }
 
 export interface MarkdownSearchLimitOptions {
@@ -90,15 +116,13 @@ const collectPlainMatches = (
         !wholeWord ||
         (!isWordCharAt(source, start - 1) && !isWordCharAt(source, end))
       ) {
-        matches.push(
-          Object.freeze({
-            documentId: docId,
-            documentEpoch: docEpoch,
-            revision: rev,
-            queryVersion: qv,
-            range: Object.freeze({ start, end }),
-          }),
-        )
+        matches.push({
+          documentId: docId,
+          documentEpoch: docEpoch,
+          revision: rev,
+          queryVersion: qv,
+          range: { start, end },
+        })
       }
       from = end > start + 1 ? end : start + 1
     }
@@ -130,15 +154,13 @@ const collectPlainMatches = (
       if (maxMatches !== undefined && matches.length >= maxMatches) {
         return { matches: Object.freeze(matches), truncated: true, aborted: false }
       }
-      matches.push(
-        Object.freeze({
-          documentId: docId,
-          documentEpoch: docEpoch,
-          revision: rev,
-          queryVersion: qv,
-          range: Object.freeze({ start, end }),
-        }),
-      )
+      matches.push({
+        documentId: docId,
+        documentEpoch: docEpoch,
+        revision: rev,
+        queryVersion: qv,
+        range: { start, end },
+      })
     }
     from = end > start + 1 ? end : start + 1
   }
@@ -174,7 +196,9 @@ export const searchMarkdownRawSourceBounded = (
   if (input.query.mode !== 'regex') {
     const caseSensitive = input.query.mode === 'plain-case'
     // en-US locale case-folding uses standard Unicode lowercasing (V8 C++ SIMD fast path)
-    const haystack = caseSensitive ? input.source : input.source.toLowerCase()
+    const haystack = caseSensitive
+      ? input.source
+      : getLowercasedSource(input.source)
     const needle = caseSensitive ? text : text.toLowerCase()
     const plain = collectPlainMatches(
       haystack,
@@ -229,18 +253,16 @@ export const searchMarkdownRawSourceBounded = (
       truncated = true
       break
     }
-    matches.push(
-      Object.freeze({
-        documentId: docId,
-        documentEpoch: docEpoch,
-        revision: rev,
-        queryVersion: qv,
-        range: Object.freeze({
-          start: match.index,
-          end: match.index + match[0].length,
-        }),
-      }),
-    )
+    matches.push({
+      documentId: docId,
+      documentEpoch: docEpoch,
+      revision: rev,
+      queryVersion: qv,
+      range: {
+        start: match.index,
+        end: match.index + match[0].length,
+      },
+    })
     match = regex.exec(input.source)
   }
   return {

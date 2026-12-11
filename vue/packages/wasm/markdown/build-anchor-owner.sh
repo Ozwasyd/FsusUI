@@ -29,11 +29,11 @@ fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/fsus-anchor-owner.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
-em++ -std=c++23 -Oz -flto -fno-exceptions -fno-rtti \
+em++ -std=c++23 -Oz -flto -DNDEBUG -fno-exceptions -fno-rtti -fvisibility=hidden \
   -I "${SCRIPT_DIR}/include" \
   "${SCRIPT_DIR}/src/markdown_contract.cpp" \
   "${SCRIPT_DIR}/src/markdown_anchor_owner_export.cpp" \
-  -sSTANDALONE_WASM=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=1048576 \
+  -sSTANDALONE_WASM=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=1048576 -sSTACK_SIZE=131072 -sMALLOC=emmalloc \
   -sEXPORTED_FUNCTIONS=_fa_alloc,_fa_free,_fa_data,_fa_collect \
   --no-entry -o "$work/owner.wasm"
 "$binaryen" --all-features "$work/owner.wasm" -O3 -o "$work/owner.mjs"

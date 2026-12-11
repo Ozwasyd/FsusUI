@@ -63,22 +63,27 @@ export const useFsusVirtualWindow = <TUnit>(options: {
   const fixedItemSize = positive(unref(options.itemSize), 0)
 
   const createVariableState = () => {
-    const keys: string[] = []
+    const initialUnits = options.units.value
+    const len = initialUnits.length
+    const keys: string[] = new Array(len)
     const keyToIndex = new Map<string, number>()
-    const estimatedSizes: number[] = []
-    const values: number[] = []
+    const estimatedSizes: number[] = new Array(len)
+    const values: number[] = new Array(len)
+    const unitRefs: TUnit[] = new Array(len)
 
-    options.units.value.forEach((unit, index) => {
+    for (let index = 0; index < len; index += 1) {
+      const unit = initialUnits[index]!
       const key = options.getKey(unit, index)
       if (keyToIndex.has(key)) {
         throw new Error(`useFsusVirtualWindow requires unique keys: ${key}`)
       }
       const estimate = positive(options.estimateSize(unit, index), 1)
-      keys.push(key)
+      keys[index] = key
       keyToIndex.set(key, index)
-      estimatedSizes.push(estimate)
-      values.push(estimate)
-    })
+      estimatedSizes[index] = estimate
+      values[index] = estimate
+      unitRefs[index] = unit
+    }
 
     return {
       elementKeys: new WeakMap<Element, string>(),
@@ -91,12 +96,14 @@ export const useFsusVirtualWindow = <TUnit>(options: {
       observedElements: new Map<string, HTMLElement>(),
       pendingMeasurements: new Map<string, number>(),
       pendingRefReads: new Map<string, HTMLElement>(),
+      unitRefs,
     }
   }
 
   const variableState = fixedItemSize > 0 ? null : createVariableState()
   let measurementFrame = 0
   let scrollFrame = 0
+  let pendingViewportTick = false
   let resizeObserver: ResizeObserver | null = null
   let viewport: FsusViewport | null = null
 
@@ -290,7 +297,6 @@ export const useFsusVirtualWindow = <TUnit>(options: {
         reason: 'measurement',
         type: 'scroll-correction',
       })
-      readViewport()
     }
 
     if (variableState.pendingMeasurements.size) {
@@ -377,26 +383,35 @@ export const useFsusVirtualWindow = <TUnit>(options: {
 
   const syncUnits = (nextUnits: readonly TUnit[]) => {
     if (!variableState) return
-    const previousStart = range.value.start
-    const anchorKey = variableState.keys[previousStart]
-    const anchorDelta = scrollOffset.value - offsetForIndex(previousStart)
+    const currentScrollOffset = scrollOffset.value
+    const needsAnchor = currentScrollOffset > 0
+    const previousStart = needsAnchor ? range.value.start : 0
+    const anchorKey = needsAnchor ? variableState.keys[previousStart] : undefined
+    const anchorDelta = needsAnchor ? currentScrollOffset - offsetForIndex(previousStart) : 0
     const prevLen = variableState.keys.length
     const nextLen = nextUnits.length
     const sharedLength = Math.min(prevLen, nextLen)
+    const prevRefs = variableState.unitRefs
 
-    // Fast prefix check without allocating a full Set<string>(nextLen) when keys match in place
+    // Single-pass prefix verification: unchanged unit references skip both getKey() and estimateSize().
     let prefixMatches = true
+    let changedPrefixIndices: number[] | null = null
     for (let index = 0; index < sharedLength; index += 1) {
       const unit = nextUnits[index]
+      if (unit === prevRefs[index]) continue
       if (unit === undefined || options.getKey(unit, index) !== variableState.keys[index]) {
         prefixMatches = false
         break
       }
+      if (changedPrefixIndices === null) changedPrefixIndices = []
+      changedPrefixIndices.push(index)
     }
 
     if (prefixMatches && nextLen >= prevLen) {
-      const addedKeys: string[] = []
-      const addedSet = nextLen - prevLen > 1 ? new Set<string>() : null
+      const addedCount = nextLen - prevLen
+      const addedKeys = addedCount > 0 ? new Array<string>(addedCount) : null
+      const addedSet = addedCount > 1 ? new Set<string>() : null
+      let addedPos = 0
       for (let index = prevLen; index < nextLen; index += 1) {
         const unit = nextUnits[index]
         if (unit === undefined) continue
@@ -405,45 +420,52 @@ export const useFsusVirtualWindow = <TUnit>(options: {
           throw new Error(`useFsusVirtualWindow requires unique keys: ${key}`)
         }
         addedSet?.add(key)
-        addedKeys.push(key)
+        addedKeys![addedPos++] = key
       }
-      for (let index = 0; index < sharedLength; index += 1) {
-        const unit = nextUnits[index]
-        if (unit === undefined) continue
-        const estimate = positive(options.estimateSize(unit, index), 1)
-        if (variableState.estimatedSizes[index] !== estimate) {
-          variableState.estimatedSizes[index] = estimate
-          if (!variableState.measuredSizes.has(variableState.keys[index] ?? '')) {
-            variableState.index.update(index, estimate)
+      if (changedPrefixIndices !== null) {
+        for (let k = 0; k < changedPrefixIndices.length; k += 1) {
+          const index = changedPrefixIndices[k]!
+          const unit = nextUnits[index]!
+          prevRefs[index] = unit
+          const estimate = positive(options.estimateSize(unit, index), 1)
+          if (variableState.estimatedSizes[index] !== estimate) {
+            variableState.estimatedSizes[index] = estimate
+            if (!variableState.measuredSizes.has(variableState.keys[index] ?? '')) {
+              variableState.index.update(index, estimate)
+            }
           }
         }
       }
-      if (addedKeys.length > 0) {
-        const addedValues: number[] = new Array(addedKeys.length)
-        let addedPos = 0
+      if (addedPos > 0) {
+        const addedValues: number[] = new Array(addedPos)
+        let writePos = 0
         for (let index = prevLen; index < nextLen; index += 1) {
           const unit = nextUnits[index]
           if (unit === undefined) continue
-          const key = addedKeys[addedPos]!
+          const key = addedKeys![writePos]!
           const estimate = positive(options.estimateSize(unit, index), 1)
           const targetIndex = variableState.keys.length
           variableState.keys.push(key)
           variableState.keyToIndex.set(key, targetIndex)
           variableState.estimatedSizes.push(estimate)
-          addedValues[addedPos] = estimate
-          addedPos += 1
+          prevRefs.push(unit)
+          addedValues[writePos] = estimate
+          writePos += 1
         }
         variableState.index.appendBatch(addedValues)
       }
     } else if (prefixMatches) {
-      for (let index = 0; index < sharedLength; index += 1) {
-        const unit = nextUnits[index]
-        if (unit === undefined) continue
-        const estimate = positive(options.estimateSize(unit, index), 1)
-        if (variableState.estimatedSizes[index] !== estimate) {
-          variableState.estimatedSizes[index] = estimate
-          if (!variableState.measuredSizes.has(variableState.keys[index] ?? '')) {
-            variableState.index.update(index, estimate)
+      if (changedPrefixIndices !== null) {
+        for (let k = 0; k < changedPrefixIndices.length; k += 1) {
+          const index = changedPrefixIndices[k]!
+          const unit = nextUnits[index]!
+          prevRefs[index] = unit
+          const estimate = positive(options.estimateSize(unit, index), 1)
+          if (variableState.estimatedSizes[index] !== estimate) {
+            variableState.estimatedSizes[index] = estimate
+            if (!variableState.measuredSizes.has(variableState.keys[index] ?? '')) {
+              variableState.index.update(index, estimate)
+            }
           }
         }
       }
@@ -464,6 +486,7 @@ export const useFsusVirtualWindow = <TUnit>(options: {
       }
       variableState.keys.length = sharedLength
       variableState.estimatedSizes.length = sharedLength
+      prevRefs.length = sharedLength
       variableState.index.truncate(sharedLength)
     } else {
       const nextKeys: string[] = []
@@ -495,6 +518,7 @@ export const useFsusVirtualWindow = <TUnit>(options: {
 
       const estimates: number[] = []
       const values: number[] = []
+      const nextRefs: TUnit[] = []
       const keyToIndex = new Map<string, number>()
       for (let index = 0; index < nextLen; index += 1) {
         const unit = nextUnits[index]
@@ -503,11 +527,13 @@ export const useFsusVirtualWindow = <TUnit>(options: {
         const estimate = positive(options.estimateSize(unit, index), 1)
         estimates.push(estimate)
         values.push(variableState.measuredSizes.get(key) ?? estimate)
+        nextRefs.push(unit)
         keyToIndex.set(key, index)
       }
       variableState.keys = nextKeys
       variableState.keyToIndex = keyToIndex
       variableState.estimatedSizes = estimates
+      variableState.unitRefs = nextRefs
       variableState.index.rebuild(values)
       emitDiagnostic({ reason: 'insert-or-reorder', type: 'index-rebuild' })
     }
@@ -529,7 +555,13 @@ export const useFsusVirtualWindow = <TUnit>(options: {
         }
       }
     }
-    void nextTick(readViewport)
+    if (!pendingViewportTick) {
+      pendingViewportTick = true
+      void nextTick(() => {
+        pendingViewportTick = false
+        readViewport()
+      })
+    }
   }
 
   const connect = () => {

@@ -248,9 +248,31 @@ public sealed class FsusThemeManager
     SetBrush(resources, FsusThemeResourceKeys.BackgroundBrush, overrides?.Background, palette.Background);
     SetBrush(resources, FsusThemeResourceKeys.SurfaceBrush, overrides?.Surface, palette.Surface);
     SetBrush(resources, FsusThemeResourceKeys.SurfaceRaisedBrush, overrides?.SurfaceRaised, palette.SurfaceRaised);
-    foreach (var resourceKey in SpecializedSurfaceResourceKeys)
+    if (overrides?.Surface is { } surfaceOverride)
     {
-      SetBrush(resources, resourceKey, overrides?.Surface, palette.TreeSurface);
+      foreach (var resourceKey in SpecializedSurfaceResourceKeys)
+      {
+        if (!resources.TryGetValue(resourceKey, out var existing) || !ReferenceEquals(existing, surfaceOverride))
+        {
+          resources[resourceKey] = surfaceOverride;
+        }
+      }
+    }
+    else
+    {
+      var treeColor = palette.TreeSurface;
+      SolidColorBrush? sharedSurfaceBrush = null;
+      if (resources.TryGetValue(TreeSurfaceResourceKey, out var existingTree) &&
+        existingTree is SolidColorBrush existingSolid &&
+        existingSolid.Color == treeColor)
+      {
+        sharedSurfaceBrush = existingSolid;
+      }
+      sharedSurfaceBrush ??= new SolidColorBrush(treeColor);
+      foreach (var resourceKey in SpecializedSurfaceResourceKeys)
+      {
+        SetBrushReferenceIfChanged(resources, resourceKey, sharedSurfaceBrush, treeColor);
+      }
     }
     SetBrush(
       resources,

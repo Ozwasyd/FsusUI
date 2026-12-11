@@ -45,7 +45,18 @@ type SyntaxCollectExports = {
   markdown_syntax_kinds_json_len: () => number
   markdown_syntax_tape_ptr?: () => number
   markdown_syntax_tape_len?: () => number
+  markdown_anchor_owners_collect?: (pointer: number, length: number) => number
+  markdown_anchor_owners_ptr?: () => number
+  markdown_anchor_owners_len?: () => number
   _initialize?: () => void
+}
+
+const ANCHOR_OWNER_KIND_TABLE: Record<number, string> = {
+  1: 'paragraph',
+  2: 'unbound-list',
+  4: 'quote',
+  5: 'table',
+  8: 'code',
 }
 
 const wasmImports = {
@@ -94,6 +105,12 @@ let persistentInputPtr = 0
 let persistentInputCap = 0
 
 const decodeBase64 = (value: string): Uint8Array => {
+  const fromBase64 = (
+    Uint8Array as unknown as { fromBase64?: (input: string) => Uint8Array }
+  ).fromBase64
+  if (typeof fromBase64 === 'function') {
+    return fromBase64(value)
+  }
   const len = value.length
   const decodedLength =
     Math.floor((len * 3) / 4) -
@@ -333,6 +350,50 @@ export const collectMarkdownSyntaxTapeFromParser = (
     alignments: TABLE_ALIGNMENTS,
     isAscii: written === source.length,
   }
+}
+
+export const collectMarkdownAnchorOwnersFromParser = (
+  normalizedSource: string,
+): Array<{ kind: string; start: number; end: number }> | null => {
+  let exports: SyntaxCollectExports | null
+  try {
+    exports = loadSyntaxCollectExports()
+  } catch {
+    return null
+  }
+  if (
+    !exports ||
+    !exports.markdown_anchor_owners_collect ||
+    !exports.markdown_anchor_owners_ptr
+  ) {
+    return null
+  }
+
+  const maxBytes = normalizedSource.length * 3 + 1
+  const pointer = ensureInputBuffer(exports, maxBytes)
+  const dest = new Uint8Array(exports.memory.buffer, pointer, persistentInputCap)
+  const { written } = UTF8_ENCODER.encodeInto(normalizedSource, dest)
+
+  const count = exports.markdown_anchor_owners_collect(pointer, written)
+  if (count < 0) return null
+  if (count === 0) return []
+  const records = new Uint32Array(
+    exports.memory.buffer,
+    exports.markdown_anchor_owners_ptr(),
+    count * 3,
+  )
+  const out = new Array<{ kind: string; start: number; end: number }>(count)
+  for (let i = 0; i < count; i += 1) {
+    const base = i * 3
+    const kind = ANCHOR_OWNER_KIND_TABLE[records[base]!]
+    if (kind === undefined) return null
+    out[i] = {
+      kind,
+      start: records[base + 1]!,
+      end: records[base + 2]!,
+    }
+  }
+  return out
 }
 
 export const collectMarkdownSyntaxNodesFromParser = (

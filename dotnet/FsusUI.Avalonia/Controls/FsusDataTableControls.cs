@@ -5,6 +5,7 @@ using Avalonia.Input;
 using System.Buffers;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Runtime.InteropServices;
 
 namespace FsusUI.Avalonia.Controls;
 
@@ -106,21 +107,24 @@ public sealed class FsusDataTableColumn
 
 public sealed class FsusDataTableRow
 {
-  private FsusDataTableRow(string key, IReadOnlyDictionary<string, object?> values)
+  private readonly Dictionary<string, object?> backingValues;
+
+  private FsusDataTableRow(string key, Dictionary<string, object?> backingValues)
   {
     ArgumentException.ThrowIfNullOrWhiteSpace(key);
     Key = key;
-    Values = values;
+    this.backingValues = backingValues;
+    Values = new ReadOnlyDictionary<string, object?>(backingValues);
   }
 
   public string Key { get; }
   public IReadOnlyDictionary<string, object?> Values { get; }
 
   public static FsusDataTableRow From(string key, IReadOnlyDictionary<string, object?> values) =>
-    new(key, new ReadOnlyDictionary<string, object?>(new Dictionary<string, object?>(values)));
+    new(key, new Dictionary<string, object?>(values));
 
   public object? GetValue(string columnKey) =>
-    Values.TryGetValue(columnKey, out var value) ? value : null;
+    backingValues.TryGetValue(columnKey, out var value) ? value : null;
 
   public string GetString(string columnKey) =>
     Convert.ToString(GetValue(columnKey), CultureInfo.InvariantCulture) ?? string.Empty;
@@ -170,6 +174,22 @@ public class FsusDataTable : FsusTable
   private int virtualizedRowStartIndex;
   private int virtualizedColumnStartIndex;
   private FsusDataTableState state = FsusDataTableState.Ready;
+  private bool dataTableStateInitialized;
+  private string? lastDataTableStateName;
+  private bool lastDataTableRowVirt;
+  private bool lastDataTableColVirt;
+  private bool lastDataTableHasSelection;
+  private int lastDataTableRowCount = -1;
+  private int lastDataTableColCount = -1;
+  private int lastDataTableFocusedRow = -1;
+  private int lastDataTableFocusedCol = -1;
+  private string? lastDataTableAccessibleName;
+  private long lastViewRowsVersion = -1;
+  private bool lastViewHadNoFilter;
+  private string? lastAppliedSortColumnKey;
+  private FsusSortDirection lastAppliedSortDirection = FsusSortDirection.None;
+  private string? lastSortCultureName;
+  private FsusTableSortSummary lastSortSummary;
 
   public FsusDataTable()
   {
@@ -236,26 +256,61 @@ public class FsusDataTable : FsusTable
       ? "no cells"
       : $"row {(FocusedCell.RowIndex + 1).ToString(CultureInfo.InvariantCulture)} of {viewRows.Count.ToString(CultureInfo.InvariantCulture)}, column {(FocusedCell.ColumnIndex + 1).ToString(CultureInfo.InvariantCulture)} of {Columns.Count.ToString(CultureInfo.InvariantCulture)}";
 
+  private const int ParallelFilterThreshold = 16384;
+
   public void RefreshView()
   {
+    var sourceSpan = rows.AsSpan();
+    var count = sourceSpan.Length;
     viewRows.Clear();
-    if (viewRows.Capacity < Rows.Count)
+    if (viewRows.Capacity < count)
     {
-      viewRows.Capacity = Rows.Count;
+      viewRows.Capacity = count;
     }
     var filter = Filter;
     if (filter is null)
     {
-      for (var i = 0; i < Rows.Count; i += 1)
+      if (count > 0)
       {
-        viewRows.Add(Rows[i]);
+        CollectionsMarshal.SetCount(viewRows, count);
+        sourceSpan.CopyTo(CollectionsMarshal.AsSpan(viewRows));
+      }
+    }
+    else if (count >= ParallelFilterThreshold && Environment.ProcessorCount > 1)
+    {
+      var backingList = rows.BackingList;
+      var mask = ArrayPool<byte>.Shared.Rent(count);
+      try
+      {
+        var partitions = Math.Clamp(Environment.ProcessorCount, 2, 16);
+        var chunkSize = (count + partitions - 1) / partitions;
+        Parallel.For(0, partitions, p =>
+        {
+          var start = p * chunkSize;
+          var end = Math.Min(count, start + chunkSize);
+          for (var i = start; i < end; i += 1)
+          {
+            mask[i] = filter(backingList[i]) ? (byte)1 : (byte)0;
+          }
+        });
+        for (var i = 0; i < count; i += 1)
+        {
+          if (mask[i] != 0)
+          {
+            viewRows.Add(backingList[i]);
+          }
+        }
+      }
+      finally
+      {
+        ArrayPool<byte>.Shared.Return(mask);
       }
     }
     else
     {
-      for (var i = 0; i < Rows.Count; i += 1)
+      for (var i = 0; i < count; i += 1)
       {
-        var row = Rows[i];
+        var row = sourceSpan[i];
         if (filter(row))
         {
           viewRows.Add(row);
@@ -264,6 +319,10 @@ public class FsusDataTable : FsusTable
     }
 
     ApplySortInPlace();
+    lastViewRowsVersion = rows.Version;
+    lastViewHadNoFilter = filter is null;
+    lastAppliedSortColumnKey = SortDirection == FsusSortDirection.None ? null : SortColumnKey;
+    lastAppliedSortDirection = SortDirection;
     viewRowIndexDirty = true;
     ClampFocus();
     ClampVirtualizedStarts();
@@ -289,6 +348,29 @@ public class FsusDataTable : FsusTable
 
     SortColumnKey = direction == FsusSortDirection.None ? null : columnKey;
     SortDirection = direction;
+
+    var cultureName = CultureInfo.CurrentCulture.Name;
+    if (Filter is null &&
+      lastViewHadNoFilter &&
+      lastViewRowsVersion == rows.Version &&
+      direction != FsusSortDirection.None &&
+      lastAppliedSortColumnKey == columnKey &&
+      lastAppliedSortDirection != FsusSortDirection.None &&
+      string.Equals(lastSortCultureName, cultureName, StringComparison.Ordinal))
+    {
+      if (lastAppliedSortDirection != direction)
+      {
+        FsusTableRowSorter.ReversePreservingTies(viewRows, columnKey, ref lastSortSummary);
+        lastAppliedSortDirection = direction;
+        viewRowIndexDirty = true;
+      }
+      ClampFocus();
+      ClampVirtualizedStarts();
+      RebuildVisibleWindows();
+      SyncState();
+      return true;
+    }
+
     RefreshView();
     return true;
   }
@@ -388,9 +470,15 @@ public class FsusDataTable : FsusTable
 
   public void ScrollTo(int rowStartIndex, int columnStartIndex)
   {
-    virtualizedRowStartIndex = rowStartIndex;
-    virtualizedColumnStartIndex = columnStartIndex;
-    ClampVirtualizedStarts();
+    var nextRow = Math.Clamp(rowStartIndex, 0, Math.Max(0, viewRows.Count - Math.Max(1, VisibleRowLimit)));
+    var nextCol = Math.Clamp(columnStartIndex, 0, Math.Max(0, Columns.Count - Math.Max(1, VisibleColumnLimit)));
+    if (nextRow == virtualizedRowStartIndex && nextCol == virtualizedColumnStartIndex &&
+      visibleRows.Count > 0)
+    {
+      return;
+    }
+    virtualizedRowStartIndex = nextRow;
+    virtualizedColumnStartIndex = nextCol;
     RebuildVisibleWindows();
     SyncState();
   }
@@ -445,13 +533,32 @@ public class FsusDataTable : FsusTable
 
   private sealed class IndexedRowCollection : Collection<FsusDataTableRow>
   {
+    private readonly List<FsusDataTableRow> backingList;
     private readonly Dictionary<string, int> keyCounts = new(StringComparer.Ordinal);
+
+    public IndexedRowCollection()
+      : this([])
+    {
+    }
+
+    private IndexedRowCollection(List<FsusDataTableRow> backing)
+      : base(backing)
+    {
+      backingList = backing;
+    }
+
+    public List<FsusDataTableRow> BackingList => backingList;
+
+    public long Version { get; private set; }
+
+    public ReadOnlySpan<FsusDataTableRow> AsSpan() => CollectionsMarshal.AsSpan(backingList);
 
     public bool ContainsKey(string key) => keyCounts.ContainsKey(key);
 
     protected override void InsertItem(int index, FsusDataTableRow item)
     {
       base.InsertItem(index, item);
+      Version++;
       if (item is not null)
       {
         keyCounts[item.Key] = keyCounts.GetValueOrDefault(item.Key) + 1;
@@ -462,6 +569,7 @@ public class FsusDataTable : FsusTable
     {
       var existing = this[index];
       base.RemoveItem(index);
+      Version++;
       Decrement(existing.Key);
     }
 
@@ -469,6 +577,7 @@ public class FsusDataTable : FsusTable
     {
       var existing = this[index];
       base.SetItem(index, item);
+      Version++;
       Decrement(existing.Key);
       if (item is not null)
       {
@@ -479,6 +588,7 @@ public class FsusDataTable : FsusTable
     protected override void ClearItems()
     {
       base.ClearItems();
+      Version++;
       keyCounts.Clear();
     }
 
@@ -564,341 +674,16 @@ public class FsusDataTable : FsusTable
     var count = viewRows.Count;
     if (count <= 1 || SortDirection == FsusSortDirection.None || string.IsNullOrWhiteSpace(SortColumnKey))
     {
+      lastSortSummary = default;
+      lastSortCultureName = CultureInfo.CurrentCulture.Name;
       return;
     }
 
-    var columnKey = SortColumnKey!;
-    var keys = ArrayPool<object?>.Shared.Rent(count);
-    try
-    {
-      var allInt = true;
-      var allDouble = true;
-      var allString = true;
-      for (var i = 0; i < count; i += 1)
-      {
-        var value = viewRows[i].GetValue(columnKey);
-        keys[i] = value;
-        if (value is null)
-        {
-          continue;
-        }
-        if (allInt && value is not int) allInt = false;
-        if (allDouble && value is not double) allDouble = false;
-        if (allString && value is not string) allString = false;
-      }
-
-      if (allInt)
-      {
-        SortIntRowsStable(keys, count);
-      }
-      else if (allDouble)
-      {
-        SortDoubleRowsStable(keys, count);
-      }
-      else if (allString)
-      {
-        var pairs = ArrayPool<(string? Key, int Index, FsusDataTableRow Row)>.Shared.Rent(count);
-        try
-        {
-          for (var i = 0; i < count; i += 1)
-          {
-            pairs[i] = ((string?)keys[i], i, viewRows[i]);
-          }
-          Array.Sort(pairs, 0, count, StringPairComparer.Instance);
-          for (var i = 0; i < count; i += 1)
-          {
-            viewRows[i] = pairs[i].Row;
-          }
-        }
-        finally
-        {
-          ArrayPool<(string? Key, int Index, FsusDataTableRow Row)>.Shared.Return(pairs, clearArray: true);
-        }
-      }
-      else
-      {
-        var pairs = ArrayPool<(object? Key, int Index, FsusDataTableRow Row)>.Shared.Rent(count);
-        try
-        {
-          for (var i = 0; i < count; i += 1)
-          {
-            pairs[i] = (keys[i], i, viewRows[i]);
-          }
-          Array.Sort(pairs, 0, count, ObjectPairComparer.Instance);
-          for (var i = 0; i < count; i += 1)
-          {
-            viewRows[i] = pairs[i].Row;
-          }
-        }
-        finally
-        {
-          ArrayPool<(object? Key, int Index, FsusDataTableRow Row)>.Shared.Return(pairs, clearArray: true);
-        }
-      }
-    }
-    finally
-    {
-      ArrayPool<object?>.Shared.Return(keys, clearArray: true);
-    }
-
-    if (SortDirection == FsusSortDirection.Descending)
-    {
-      viewRows.Reverse();
-    }
-  }
-
-  private void SortIntRowsStable(object?[] keys, int count)
-  {
-    var nullCount = 0;
-    for (var i = 0; i < count; i += 1)
-    {
-      if (keys[i] is null) nullCount += 1;
-    }
-
-    var nonNullCount = count - nullCount;
-    if (nonNullCount <= 1)
-    {
-      if (nullCount > 0 && nonNullCount == 1)
-      {
-        var nonNullIdx = 0;
-        while (keys[nonNullIdx] is null) nonNullIdx += 1;
-        var row = viewRows[nonNullIdx];
-        viewRows.RemoveAt(nonNullIdx);
-        viewRows.Add(row);
-      }
-      return;
-    }
-
-    var srcKeys = ArrayPool<uint>.Shared.Rent(nonNullCount);
-    var srcRows = ArrayPool<FsusDataTableRow>.Shared.Rent(nonNullCount);
-    uint[]? dstKeys = null;
-    FsusDataTableRow[]? dstRows = null;
-    var nulls = nullCount > 0 ? new FsusDataTableRow[nullCount] : null;
-    try
-    {
-      Span<int> hist = stackalloc int[4 * 256];
-      var computeHist = nonNullCount >= 128;
-      var ni = 0;
-      var wi = 0;
-      for (var i = 0; i < count; i += 1)
-      {
-        if (keys[i] is int v)
-        {
-          var k = unchecked((uint)v ^ 0x8000_0000u);
-          srcKeys[wi] = k;
-          srcRows[wi] = viewRows[i];
-          if (computeHist)
-          {
-            hist[(int)(k & 0xFFu)] += 1;
-            hist[256 + (int)((k >> 8) & 0xFFu)] += 1;
-            hist[512 + (int)((k >> 16) & 0xFFu)] += 1;
-            hist[768 + (int)((k >> 24) & 0xFFu)] += 1;
-          }
-          wi += 1;
-        }
-        else
-        {
-          nulls![ni++] = viewRows[i];
-        }
-      }
-
-      if (!computeHist)
-      {
-        for (var i = 1; i < nonNullCount; i += 1)
-        {
-          var k = srcKeys[i];
-          var r = srcRows[i];
-          var j = i - 1;
-          while (j >= 0 && srcKeys[j] > k)
-          {
-            srcKeys[j + 1] = srcKeys[j];
-            srcRows[j + 1] = srcRows[j];
-            j -= 1;
-          }
-          srcKeys[j + 1] = k;
-          srcRows[j + 1] = r;
-        }
-      }
-      else
-      {
-        dstKeys = ArrayPool<uint>.Shared.Rent(nonNullCount);
-        dstRows = ArrayPool<FsusDataTableRow>.Shared.Rent(nonNullCount);
-        for (var pass = 0; pass < 4; pass += 1)
-        {
-          var counts = hist.Slice(pass * 256, 256);
-          var sum = 0;
-          var skip = false;
-          for (var b = 0; b < 256; b += 1)
-          {
-            var c = counts[b];
-            if (c == nonNullCount)
-            {
-              skip = true;
-              break;
-            }
-            counts[b] = sum;
-            sum += c;
-          }
-          if (skip) continue;
-          var shift = pass * 8;
-          for (var i = 0; i < nonNullCount; i += 1)
-          {
-            var k = srcKeys[i];
-            var pos = counts[(int)((k >> shift) & 0xFFu)]++;
-            dstKeys[pos] = k;
-            dstRows[pos] = srcRows[i];
-          }
-          (srcKeys, dstKeys) = (dstKeys, srcKeys);
-          (srcRows, dstRows) = (dstRows, srcRows);
-        }
-      }
-
-      var outIdx = 0;
-      if (nulls is not null)
-      {
-        for (var i = 0; i < nulls.Length; i += 1) viewRows[outIdx++] = nulls[i];
-      }
-      for (var i = 0; i < nonNullCount; i += 1) viewRows[outIdx++] = srcRows[i];
-    }
-    finally
-    {
-      ArrayPool<uint>.Shared.Return(srcKeys);
-      ArrayPool<FsusDataTableRow>.Shared.Return(srcRows, clearArray: true);
-      if (dstKeys is not null) ArrayPool<uint>.Shared.Return(dstKeys);
-      if (dstRows is not null) ArrayPool<FsusDataTableRow>.Shared.Return(dstRows, clearArray: true);
-    }
-  }
-
-  private void SortDoubleRowsStable(object?[] keys, int count)
-  {
-    var nullCount = 0;
-    var nanCount = 0;
-    for (var i = 0; i < count; i += 1)
-    {
-      if (keys[i] is null) nullCount += 1;
-      else if (double.IsNaN((double)keys[i]!)) nanCount += 1;
-    }
-
-    var numCount = count - nullCount - nanCount;
-    var srcKeys = ArrayPool<ulong>.Shared.Rent(numCount);
-    var srcRows = ArrayPool<FsusDataTableRow>.Shared.Rent(numCount);
-    ulong[]? dstKeys = null;
-    FsusDataTableRow[]? dstRows = null;
-    var nulls = nullCount > 0 ? new FsusDataTableRow[nullCount] : null;
-    var nans = nanCount > 0 ? new FsusDataTableRow[nanCount] : null;
-    try
-    {
-      Span<int> hist = stackalloc int[8 * 256];
-      var computeHist = numCount >= 128;
-      var ni = 0;
-      var nani = 0;
-      var wi = 0;
-      for (var i = 0; i < count; i += 1)
-      {
-        if (keys[i] is double d)
-        {
-          if (double.IsNaN(d))
-          {
-            nans![nani++] = viewRows[i];
-          }
-          else
-          {
-            var normalized = d == 0d ? 0d : d;
-            var bits = BitConverter.DoubleToUInt64Bits(normalized);
-            var k = (bits & 0x8000_0000_0000_0000UL) != 0
-              ? ~bits
-              : (bits ^ 0x8000_0000_0000_0000UL);
-            srcKeys[wi] = k;
-            srcRows[wi] = viewRows[i];
-            if (computeHist)
-            {
-              hist[(int)(k & 0xFFUL)] += 1;
-              hist[256 + (int)((k >> 8) & 0xFFUL)] += 1;
-              hist[512 + (int)((k >> 16) & 0xFFUL)] += 1;
-              hist[768 + (int)((k >> 24) & 0xFFUL)] += 1;
-              hist[1024 + (int)((k >> 32) & 0xFFUL)] += 1;
-              hist[1280 + (int)((k >> 40) & 0xFFUL)] += 1;
-              hist[1536 + (int)((k >> 48) & 0xFFUL)] += 1;
-              hist[1792 + (int)((k >> 56) & 0xFFUL)] += 1;
-            }
-            wi += 1;
-          }
-        }
-        else
-        {
-          nulls![ni++] = viewRows[i];
-        }
-      }
-
-      if (computeHist)
-      {
-        dstKeys = ArrayPool<ulong>.Shared.Rent(numCount);
-        dstRows = ArrayPool<FsusDataTableRow>.Shared.Rent(numCount);
-        for (var pass = 0; pass < 8; pass += 1)
-        {
-          var counts = hist.Slice(pass * 256, 256);
-          var sum = 0;
-          var skip = false;
-          for (var b = 0; b < 256; b += 1)
-          {
-            var c = counts[b];
-            if (c == numCount)
-            {
-              skip = true;
-              break;
-            }
-            counts[b] = sum;
-            sum += c;
-          }
-          if (skip) continue;
-          var shift = pass * 8;
-          for (var i = 0; i < numCount; i += 1)
-          {
-            var k = srcKeys[i];
-            var pos = counts[(int)((k >> shift) & 0xFFUL)]++;
-            dstKeys[pos] = k;
-            dstRows[pos] = srcRows[i];
-          }
-          (srcKeys, dstKeys) = (dstKeys, srcKeys);
-          (srcRows, dstRows) = (dstRows, srcRows);
-        }
-      }
-      else
-      {
-        for (var i = 1; i < numCount; i += 1)
-        {
-          var k = srcKeys[i];
-          var r = srcRows[i];
-          var j = i - 1;
-          while (j >= 0 && srcKeys[j] > k)
-          {
-            srcKeys[j + 1] = srcKeys[j];
-            srcRows[j + 1] = srcRows[j];
-            j -= 1;
-          }
-          srcKeys[j + 1] = k;
-          srcRows[j + 1] = r;
-        }
-      }
-
-      var outIdx = 0;
-      if (nulls is not null)
-      {
-        for (var i = 0; i < nulls.Length; i += 1) viewRows[outIdx++] = nulls[i];
-      }
-      if (nans is not null)
-      {
-        for (var i = 0; i < nans.Length; i += 1) viewRows[outIdx++] = nans[i];
-      }
-      for (var i = 0; i < numCount; i += 1) viewRows[outIdx++] = srcRows[i];
-    }
-    finally
-    {
-      ArrayPool<ulong>.Shared.Return(srcKeys);
-      ArrayPool<FsusDataTableRow>.Shared.Return(srcRows, clearArray: true);
-      if (dstKeys is not null) ArrayPool<ulong>.Shared.Return(dstKeys);
-      if (dstRows is not null) ArrayPool<FsusDataTableRow>.Shared.Return(dstRows, clearArray: true);
-    }
+    lastSortSummary = FsusTableRowSorter.SortStable(
+      viewRows,
+      SortColumnKey!,
+      SortDirection);
+    lastSortCultureName = CultureInfo.CurrentCulture.Name;
   }
 
   private void ClampFocus()
@@ -982,28 +767,72 @@ public class FsusDataTable : FsusTable
   private void SyncState()
   {
     var stateName = EffectiveStateName();
-    var targetStateClass = stateName switch
+    var isRowVirt = IsRowVirtualized;
+    var isColVirt = IsColumnVirtualized;
+    var hasSel = selectedRowKeys.Count > 0;
+    var rowCount = viewRows.Count;
+    var colCount = Columns.Count;
+    var focusedRow = FocusedCell.RowIndex;
+    var focusedCol = FocusedCell.ColumnIndex;
+    var accName = AccessibleName;
+
+    if (dataTableStateInitialized &&
+      string.Equals(lastDataTableStateName, stateName, StringComparison.Ordinal) &&
+      lastDataTableRowVirt == isRowVirt &&
+      lastDataTableColVirt == isColVirt &&
+      lastDataTableHasSelection == hasSel &&
+      lastDataTableRowCount == rowCount &&
+      lastDataTableColCount == colCount &&
+      lastDataTableFocusedRow == focusedRow &&
+      lastDataTableFocusedCol == focusedCol &&
+      string.Equals(lastDataTableAccessibleName, accName, StringComparison.Ordinal))
     {
-      "loading" => StateClasses[2],
-      "error" => StateClasses[3],
-      "empty" => StateClasses[1],
-      _ => StateClasses[0],
-    };
-    for (var i = 0; i < StateClasses.Length; i += 1)
-    {
-      if (!ReferenceEquals(StateClasses[i], targetStateClass))
-      {
-        FsusComponentClasses.Ensure(this, StateClasses[i], false);
-      }
+      return;
     }
-    FsusComponentClasses.Ensure(this, targetStateClass, true);
-    FsusComponentClasses.Ensure(this, "fsus-virtualized", IsRowVirtualized || IsColumnVirtualized);
-    FsusComponentClasses.Ensure(this, "fsus-row-virtualized", IsRowVirtualized);
-    FsusComponentClasses.Ensure(this, "fsus-column-virtualized", IsColumnVirtualized);
-    FsusComponentClasses.Ensure(this, "fsus-has-selection", selectedRowKeys.Count > 0);
+
+    if (!dataTableStateInitialized || !string.Equals(lastDataTableStateName, stateName, StringComparison.Ordinal))
+    {
+      var targetStateClass = stateName switch
+      {
+        "loading" => StateClasses[2],
+        "error" => StateClasses[3],
+        "empty" => StateClasses[1],
+        _ => StateClasses[0],
+      };
+      for (var i = 0; i < StateClasses.Length; i += 1)
+      {
+        if (!ReferenceEquals(StateClasses[i], targetStateClass))
+        {
+          FsusComponentClasses.Ensure(this, StateClasses[i], false);
+        }
+      }
+      FsusComponentClasses.Ensure(this, targetStateClass, true);
+    }
+    if (!dataTableStateInitialized || lastDataTableRowVirt != isRowVirt || lastDataTableColVirt != isColVirt)
+    {
+      FsusComponentClasses.Ensure(this, "fsus-virtualized", isRowVirt || isColVirt);
+      FsusComponentClasses.Ensure(this, "fsus-row-virtualized", isRowVirt);
+      FsusComponentClasses.Ensure(this, "fsus-column-virtualized", isColVirt);
+    }
+    if (!dataTableStateInitialized || lastDataTableHasSelection != hasSel)
+    {
+      FsusComponentClasses.Ensure(this, "fsus-has-selection", hasSel);
+    }
+
+    dataTableStateInitialized = true;
+    lastDataTableStateName = stateName;
+    lastDataTableRowVirt = isRowVirt;
+    lastDataTableColVirt = isColVirt;
+    lastDataTableHasSelection = hasSel;
+    lastDataTableRowCount = rowCount;
+    lastDataTableColCount = colCount;
+    lastDataTableFocusedRow = focusedRow;
+    lastDataTableFocusedCol = focusedCol;
+    lastDataTableAccessibleName = accName;
+
     SyncTableAutomation(
       stateName,
-      $"{stateName}, {viewRows.Count.ToString(CultureInfo.InvariantCulture)} rows, {Columns.Count.ToString(CultureInfo.InvariantCulture)} columns, cell {FocusedCellStatus}");
+      $"{stateName}, {rowCount.ToString(CultureInfo.InvariantCulture)} rows, {colCount.ToString(CultureInfo.InvariantCulture)} columns, cell {FocusedCellStatus}");
   }
 
   private string EffectiveStateName() =>
@@ -1014,64 +843,4 @@ public class FsusDataTable : FsusTable
       _ when viewRows.Count == 0 => "empty",
       _ => "ready",
     };
-
-  private sealed class StringPairComparer : IComparer<(string? Key, int Index, FsusDataTableRow Row)>
-  {
-    public static StringPairComparer Instance { get; } = new();
-
-    public int Compare((string? Key, int Index, FsusDataTableRow Row) a, (string? Key, int Index, FsusDataTableRow Row) b)
-    {
-      var cmp = string.Compare(a.Key, b.Key, StringComparison.CurrentCulture);
-      return cmp != 0 ? cmp : a.Index.CompareTo(b.Index);
-    }
-  }
-
-  private sealed class ObjectPairComparer : IComparer<(object? Key, int Index, FsusDataTableRow Row)>
-  {
-    public static ObjectPairComparer Instance { get; } = new();
-
-    public int Compare((object? Key, int Index, FsusDataTableRow Row) a, (object? Key, int Index, FsusDataTableRow Row) b)
-    {
-      var cmp = FsusDataTableValueComparer.Instance.Compare(a.Key, b.Key);
-      return cmp != 0 ? cmp : a.Index.CompareTo(b.Index);
-    }
-  }
-
-  private sealed class FsusDataTableValueComparer : IComparer<object?>
-  {
-    public static FsusDataTableValueComparer Instance { get; } = new();
-
-    public int Compare(object? x, object? y)
-    {
-      if (ReferenceEquals(x, y))
-      {
-        return 0;
-      }
-
-      if (x is null)
-      {
-        return -1;
-      }
-
-      if (y is null)
-      {
-        return 1;
-      }
-
-      if (x is int ix && y is int iy) return ix.CompareTo(iy);
-      if (x is double dx && y is double dy) return dx.CompareTo(dy);
-      if (x is long lx && y is long ly) return lx.CompareTo(ly);
-      if (x is string sx && y is string sy) return string.Compare(sx, sy, StringComparison.CurrentCulture);
-
-      if (x is IComparable comparable && x.GetType().IsInstanceOfType(y))
-      {
-        return comparable.CompareTo(y);
-      }
-
-      return string.Compare(
-        Convert.ToString(x, CultureInfo.InvariantCulture),
-        Convert.ToString(y, CultureInfo.InvariantCulture),
-        StringComparison.Ordinal);
-    }
-  }
 }

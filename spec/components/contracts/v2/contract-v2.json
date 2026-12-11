@@ -10,17 +10,17 @@
   "baselines": {
     "web": {
       "path": "spec/baselines/vue-current.json",
-      "hash": "6657129dfae17b848f0009a7492b35e549574272247263332f4bdd438d6f689e",
+      "hash": "cfd8f8cb07db4588629172735568b1b5b1315642d3e1a4a620d0895e277eaddf",
       "packageVersion": "2.0.1-preview.2"
     },
     "avalonia": {
       "path": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-      "hash": "02de3f163b656a84c06832ff6488f4228f4c4269d96c67dc28895ae8226f147c",
+      "hash": "10aeea573550a9dce23f912b3d59ef3e471f28e9fd47ac6dca18946658cd8c25",
       "packageId": "FsusUI.Avalonia"
     },
     "avaloniaThemes": {
       "path": "spec/avalonia/semantic/FsusUI.Avalonia.Themes.semantic.json",
-      "hash": "f9cbb5ee5cba57735fbe46416474e8d8a44b7ce2be9ed4e2f38cef9b44463b37",
+      "hash": "7507b697e8ed87b2ef4777744e2ce231035de049a44268516766c4d73f99f924",
       "packageId": "FsusUI.Avalonia.Themes"
     },
     "avaloniaIcons": {
@@ -300,8 +300,8 @@
         "type": "FsusUI.Avalonia.Controls.FsusCascader",
         "packageId": "avalonia",
         "surfaceHash": "9209c4bac26ac642222ba5a292d521130b661ca42dcb1cf1f093f217333727d4",
-        "stateContractFingerprint": "1eead516fcb7beacc9b587ff216934372affe7f19c9ddc460a15d7ab5762d012",
-        "automationContractFingerprint": "088443fefbe3b74d6e71db9b51ad7ba2c56e86003c2b43da168c550edd62cb91"
+        "stateContractFingerprint": "521520638249309cba57c37bf71e4924afd9da6721d8792be2f4389d219df349",
+        "automationContractFingerprint": "e2cf23e9e7b5b0175366f8d03134218401d82be1ee10bf6b9ef703cd5125ed09"
       },
       "basis": "name-equality"
     },
@@ -774,7 +774,7 @@
         "packageId": "avalonia",
         "surfaceHash": "82e0d293c059e740714542291ec06f41b842feb758ecd415ab5cbb82478cbb1a",
         "stateContractFingerprint": "127df74bde3d44fc4d60196ef12023daa1b13ed5f03acf4c733ec61b7bd864b5",
-        "automationContractFingerprint": "670afac10b4e3cd01efd245d1e98357f64b3ab88ebe17a1d487ecc4755146a38",
+        "automationContractFingerprint": "193b326ebfce49cb653a01bb247cbe4f3f073f1058f7748f5db1ef7f5bd8500f",
         "tokenThemeContractFingerprint": "e9f8561e40fb987151ea04a2ebc885b8a556c741d0066d1766b5c0e41ad4a0d2"
       },
       "basis": "name-equality"
@@ -12030,7 +12030,7 @@
           "type": "FsusUI.Avalonia.Controls.FsusCascader",
           "stateContract": {
             "baseline": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-            "fingerprint": "1eead516fcb7beacc9b587ff216934372affe7f19c9ddc460a15d7ab5762d012",
+            "fingerprint": "521520638249309cba57c37bf71e4924afd9da6721d8792be2f4389d219df349",
             "pseudoClassContractKnown": false,
             "pseudoClassContractComplete": false,
             "classContractDeclared": false,
@@ -12038,7 +12038,7 @@
           },
           "automationContract": {
             "baseline": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-            "fingerprint": "088443fefbe3b74d6e71db9b51ad7ba2c56e86003c2b43da168c550edd62cb91",
+            "fingerprint": "e2cf23e9e7b5b0175366f8d03134218401d82be1ee10bf6b9ef703cd5125ed09",
             "contractDeclared": false,
             "runtimeTreeVerified": false,
             "mappingComplete": false,
@@ -35604,7 +35604,7 @@
           },
           "automationContract": {
             "baseline": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-            "fingerprint": "670afac10b4e3cd01efd245d1e98357f64b3ab88ebe17a1d487ecc4755146a38",
+            "fingerprint": "193b326ebfce49cb653a01bb247cbe4f3f073f1058f7748f5db1ef7f5bd8500f",
             "contractDeclared": false,
             "runtimeTreeVerified": false,
             "mappingComplete": false,
@@ -95951,7 +95951,7 @@
       "baseline": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
       "memberCount": 40,
       "surfaceHash": "d7e2c2e303febc0d30f207db8797e31e0c947638b2e20107d120c17b772eee9f",
-      "stateContractFingerprint": "f53ea3fe3631c417d04b2b7163d40b5a58af09eeadf0693f022060ba35199646",
+      "stateContractFingerprint": "d43815445c21900e2e03d941985d82c95385a49350f9ca577b5f013edbed4dec",
       "tokenThemeContractFingerprint": "7f925a84a552691b01b27fdf0e640d1beb6b7ff62f970659730d4562de47319a",
       "scenarioIds": [
         "scenario.v2.avalonia-only.fsus-data-table"

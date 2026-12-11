@@ -6,7 +6,7 @@ import {
 } from '@fsusui/wasm/markdown-runtime'
 
 import {
-  findNarrowestMarkdownSyntaxNode,
+  findNarrowestMarkdownSyntaxNodeAtOffset,
   resolveMarkdownEditorProjection,
 } from './markdown-editor-syntax'
 import {
@@ -302,9 +302,9 @@ export const resolveMarkdownBlockInputContext = (input: {
   readonly node: MarkdownStableSyntaxNode | null
 } => {
   const { offset, projection } = input
-  const node = findNarrowestMarkdownSyntaxNode(
+  const node = findNarrowestMarkdownSyntaxNodeAtOffset(
     projection.nodes,
-    (node) => node.rawRange.start <= offset && offset <= node.rawRange.end,
+    offset,
   )
   if (!node) return { kind: 'ordinary', node: null }
   return { kind: mapContextKind(node.kind), node }

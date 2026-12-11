@@ -256,7 +256,24 @@ const estimateStructuredCloneBytes = (
 
     let bytes = 0
     if (Array.isArray(current)) {
-      for (let i = 0; i < current.length; i += 1) {
+      const len = current.length
+      if (len > 128) {
+        // Fast O(1) stratified sample for large arrays instead of walking 100k+ elements synchronously
+        const sampleIndices = [
+          0, 1, 2, 3, 4, 5, 6, 7,
+          len >>> 2, (len >>> 2) + 1,
+          len >>> 1, (len >>> 1) + 1,
+          (len * 3) >>> 2, ((len * 3) >>> 2) + 1,
+          len - 2, len - 1,
+        ]
+        let sampleBytes = 0
+        for (let s = 0; s < sampleIndices.length; s += 1) {
+          sampleBytes += visit(current[sampleIndices[s]!])
+          if (sampleBytes > limit) return sampleBytes
+        }
+        return Math.ceil((sampleBytes / sampleIndices.length) * len)
+      }
+      for (let i = 0; i < len; i += 1) {
         bytes += visit(current[i])
         if (bytes > limit) return bytes
       }

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Windows.Input;
 using Avalonia;
@@ -391,18 +392,77 @@ public class FsusDropZone : ContentControl
       return;
 
     ResetDropResult();
-    var accepted = new List<IStorageItem>();
-    var rejected = new List<IStorageItem>();
+    var accepted = new List<(IStorageItem Item, string Path)>();
+    var rejected = new List<(IStorageItem Item, string? Path)>();
     for (var i = 0; i < itemList.Count; i += 1)
     {
       var item = itemList[i];
-      (IsItemAccepted(item) ? accepted : rejected).Add(item);
+      if (IsItemAccepted(item, out var resolvedPath))
+      {
+        accepted.Add((item, resolvedPath!));
+      }
+      else
+      {
+        rejected.Add((item, resolvedPath));
+      }
     }
 
-    CompleteDrop(
-      accepted, rejected, static item => item.Name,
-      static (zone, routedEvent, valid, invalid) =>
-        zone.CreateStorageDropEventArgs(routedEvent, valid, invalid));
+    if (!AllowMultiple && accepted.Count > 1)
+    {
+      for (var index = 1; index < accepted.Count; index++)
+      {
+        rejected.Add((accepted[index].Item, accepted[index].Path));
+      }
+
+      accepted.RemoveRange(1, accepted.Count - 1);
+      HasFilterError = true;
+      FilterErrorMessage = "Only a single file is accepted.";
+    }
+
+    var acceptedItems = new IStorageItem[accepted.Count];
+    var acceptedPaths = new string[accepted.Count];
+    for (var i = 0; i < accepted.Count; i += 1)
+    {
+      acceptedItems[i] = accepted[i].Item;
+      acceptedPaths[i] = accepted[i].Path;
+    }
+
+    var rejectedItems = new IStorageItem[rejected.Count];
+    var rejectedPaths = new string[rejected.Count];
+    for (var i = 0; i < rejected.Count; i += 1)
+    {
+      rejectedItems[i] = rejected[i].Item;
+      rejectedPaths[i] = rejected[i].Path ?? GetStorageItemPath(rejected[i].Item);
+    }
+
+    if (rejected.Count > 0)
+    {
+      HasFilterError = true;
+      if (string.IsNullOrEmpty(FilterErrorMessage))
+      {
+        var names = new string?[rejected.Count];
+        for (var i = 0; i < rejected.Count; i += 1)
+        {
+          names[i] = rejected[i].Item.Name;
+        }
+        var rejectedNames = string.Join(", ", names);
+        FilterErrorMessage = $"Files [{rejectedNames}] were rejected. Accepted formats: {Accepts ?? "All"}.";
+      }
+
+      RaiseEvent(new FsusFileDropEventArgs(
+        FilesRejectedEvent, this, acceptedItems, acceptedPaths, rejectedItems, rejectedPaths));
+    }
+
+    if (accepted.Count > 0)
+    {
+      RaiseEvent(new FsusFileDropEventArgs(
+        FilesDroppedEvent, this, acceptedItems, acceptedPaths, rejectedItems, rejectedPaths));
+    }
+
+    SetDropResult(accepted.Count, rejected.Count);
+    IsDragOver = false;
+    SyncClasses();
+    SyncAutomation();
   }
 
   public void HandleDrop(IEnumerable<string> filePaths)
@@ -480,33 +540,6 @@ public class FsusDropZone : ContentControl
     IsDragOver = false;
     SyncClasses();
     SyncAutomation();
-  }
-
-  private FsusFileDropEventArgs CreateStorageDropEventArgs(
-    RoutedEvent<FsusFileDropEventArgs> routedEvent,
-    List<IStorageItem> accepted,
-    List<IStorageItem> rejected)
-  {
-    // Preserve the order in which path properties are read for each event.
-    var rejectedFiles = routedEvent == FilesRejectedEvent ? Paths(rejected) : null;
-    var acceptedFiles = Paths(accepted);
-    rejectedFiles ??= Paths(rejected);
-    return new FsusFileDropEventArgs(
-      routedEvent, this, accepted.AsReadOnly(), acceptedFiles, rejected.AsReadOnly(), rejectedFiles);
-
-    static IReadOnlyList<string> Paths(List<IStorageItem> items)
-    {
-      if (items.Count == 0)
-      {
-        return [];
-      }
-      var result = new string[items.Count];
-      for (var i = 0; i < items.Count; i += 1)
-      {
-        result[i] = GetStorageItemPath(items[i]);
-      }
-      return result;
-    }
   }
 
   public static string GetStorageItemPath(IStorageItem item)
@@ -806,14 +839,15 @@ public class FsusDropZone : ContentControl
     }
   }
 
-  private bool IsItemAccepted(IStorageItem item)
+  private bool IsItemAccepted(IStorageItem item, out string? localPath)
   {
     if (item is not IStorageFile)
     {
+      localPath = null;
       return false;
     }
 
-    var localPath = GetStorageItemPath(item);
+    localPath = GetStorageItemPath(item);
     try
     {
       if (ValidationPredicate is not null && !ValidationPredicate(item))
@@ -865,22 +899,22 @@ public class FsusDropZone : ContentControl
     return MatchesAcceptPatterns(System.IO.Path.GetFileName(path), path, patterns);
   }
 
-  private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+  private static readonly FrozenSet<string> ImageExtensions = new[]
   {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".tiff", ".tif", ".heic", ".avif",
-  };
-  private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+  }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+  private static readonly FrozenSet<string> VideoExtensions = new[]
   {
     ".mp4", ".webm", ".mov", ".avi", ".mkv", ".flv", ".wmv", ".m4v",
-  };
-  private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
+  }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+  private static readonly FrozenSet<string> AudioExtensions = new[]
   {
     ".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac", ".wma",
-  };
-  private static readonly HashSet<string> TextExtensions = new(StringComparer.OrdinalIgnoreCase)
+  }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+  private static readonly FrozenSet<string> TextExtensions = new[]
   {
     ".txt", ".csv", ".tsv", ".md", ".json", ".xml", ".html", ".css", ".js", ".ts", ".yaml", ".yml", ".log",
-  };
+  }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
   private static bool MatchesMimeCategory(string extension, ReadOnlySpan<char> category)
   {

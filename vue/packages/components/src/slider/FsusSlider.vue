@@ -155,9 +155,32 @@ const startDrag = (idx: 0 | 1, event: PointerEvent) => {
   activeThumb.value = idx
   // Cache track geometry once on pointerdown to avoid forced layout on every pointermove
   const cachedRect = trackRef.value?.getBoundingClientRect()
-  const onMove = (e: PointerEvent) =>
-    updateAtIndex(idx, valueFromRect(cachedRect, e.clientX, e.clientY))
+  let rafId = 0
+  let pendingX = event.clientX
+  let pendingY = event.clientY
+  let hasPending = false
+  const flushDrag = () => {
+    rafId = 0
+    if (!hasPending) return
+    hasPending = false
+    updateAtIndex(idx, valueFromRect(cachedRect, pendingX, pendingY))
+  }
+  const onMove = (e: PointerEvent) => {
+    pendingX = e.clientX
+    pendingY = e.clientY
+    hasPending = true
+    if (typeof requestAnimationFrame === 'function') {
+      if (rafId === 0) rafId = requestAnimationFrame(flushDrag)
+    } else {
+      flushDrag()
+    }
+  }
   const onUp = () => {
+    if (rafId !== 0 && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId)
+      rafId = 0
+    }
+    flushDrag()
     activeThumb.value = null
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', onUp)

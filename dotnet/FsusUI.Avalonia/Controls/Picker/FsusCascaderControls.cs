@@ -427,14 +427,15 @@ public class FsusCascader : ContentControl, IFsusOverlayLifecycle
 
   private void SyncState()
   {
+    var pathCount = SelectedPathValues.Count;
     FsusComponentClasses.Ensure(this, "fsus-open", IsOpen);
-    FsusComponentClasses.Ensure(this, "fsus-empty", SelectedPathValues.Count == 0);
-    FsusComponentClasses.Ensure(this, "fsus-selected", SelectedPathValues.Count > 0);
+    FsusComponentClasses.Ensure(this, "fsus-empty", pathCount == 0);
+    FsusComponentClasses.Ensure(this, "fsus-selected", pathCount > 0);
     AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(AccessibleName, SelectedLabel));
     AutomationProperties.SetControlTypeOverride(this, AutomationControlType.ComboBox);
     AutomationProperties.SetItemStatus(
       this,
-      $"{(IsOpen ? "open" : "closed")} {SelectedPathValues.Count.ToString(CultureInfo.InvariantCulture)} levels");
+      $"{(IsOpen ? "open" : "closed")} {pathCount.ToString(CultureInfo.InvariantCulture)} levels");
   }
 
   private FsusOverlayOptions CreateOverlayOptions() =>

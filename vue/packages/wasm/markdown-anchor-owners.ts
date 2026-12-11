@@ -38,11 +38,6 @@ export const readMarkdownAnchorOwnerBlocks = (source: string) => {
   if (!runtime) {
     runtime = createOwnerAbi({
       env: { emscripten_notify_memory_growth: () => undefined },
-      wasi_snapshot_preview1: {
-        fd_close: () => 0,
-        fd_seek: () => 0,
-        fd_write: () => 0,
-      },
     })
     runtime._initialize()
   }

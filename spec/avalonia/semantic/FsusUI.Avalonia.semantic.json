@@ -4,11 +4,11 @@
   "source": {
     "toolVersion": "FsusUI.Avalonia.ApiTool@1.8.0",
     "assemblyVersion": "0.0.0.0",
-    "inputTreeHash": "b96617d2a1473aff1175141dd25130ec4308a2ccaba6a7796f0c630d3c712f24",
+    "inputTreeHash": "b91e9687b98e095d7125000c2cfbf476287b5450bfac128ef136cd50e9c9c2df",
     "compilerOptionsHash": "7e5271d568360ccb03852002c427b2d740466121049706513eb89a731476ad09",
     "dependencyVersionHash": "b0acaf728062500d48b252b58655a9fad423f83f197e79ddcdfff680a80ab71e",
     "contractSchemaVersion": "2.0.0",
-    "outputHash": "b9a362878b8795f51c8948ba21286f574cffdda2302a0d0e5156b346a8405eb5"
+    "outputHash": "b7b7024e80da17b28fff62a825e5a51c3e8561192953a26ca359b65d0c33b94c"
   },
   "semanticTypes": [
     {
@@ -6035,10 +6035,8 @@
             "action": "set",
             "nameKnown": true,
             "name": "fsus-empty",
-            "conditionExpression": "SelectedPathValues.Count == 0",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusCascader.SelectedPathValues"
-            ],
+            "conditionExpression": "pathCount == 0",
+            "publicDependencies": [],
             "sourceMember": "SyncState",
             "provider": "Ensure"
           },
@@ -6059,10 +6057,8 @@
             "action": "set",
             "nameKnown": true,
             "name": "fsus-selected",
-            "conditionExpression": "SelectedPathValues.Count \u003E 0",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusCascader.SelectedPathValues"
-            ],
+            "conditionExpression": "pathCount \u003E 0",
+            "publicDependencies": [],
             "sourceMember": "SyncState",
             "provider": "Ensure"
           }
@@ -6114,10 +6110,9 @@
             "targetKind": "public-control-this",
             "targetExpression": "this",
             "valueKnown": false,
-            "valueExpression": "$\u0022{(IsOpen ? \u0022open\u0022 : \u0022closed\u0022)} {SelectedPathValues.Count.ToString(CultureInfo.InvariantCulture)} levels\u0022",
+            "valueExpression": "$\u0022{(IsOpen ? \u0022open\u0022 : \u0022closed\u0022)} {pathCount.ToString(CultureInfo.InvariantCulture)} levels\u0022",
             "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusCascader.IsOpen",
-              "FsusUI.Avalonia.Controls.FsusCascader.SelectedPathValues"
+              "FsusUI.Avalonia.Controls.FsusCascader.IsOpen"
             ],
             "sourceMember": "FsusUI.Avalonia.Controls.FsusCascader.SyncState"
           }
@@ -13539,10 +13534,8 @@
             "action": "set",
             "nameKnown": true,
             "name": "fsus-column-virtualized",
-            "conditionExpression": "IsColumnVirtualized",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusDataTable.IsColumnVirtualized"
-            ],
+            "conditionExpression": "isColVirt",
+            "publicDependencies": [],
             "sourceMember": "SyncState",
             "provider": "Ensure"
           },
@@ -13569,7 +13562,7 @@
             "action": "set",
             "nameKnown": true,
             "name": "fsus-has-selection",
-            "conditionExpression": "selectedRowKeys.Count \u003E 0",
+            "conditionExpression": "hasSel",
             "publicDependencies": [],
             "sourceMember": "SyncState",
             "provider": "Ensure"
@@ -13579,10 +13572,8 @@
             "action": "set",
             "nameKnown": true,
             "name": "fsus-row-virtualized",
-            "conditionExpression": "IsRowVirtualized",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusDataTable.IsRowVirtualized"
-            ],
+            "conditionExpression": "isRowVirt",
+            "publicDependencies": [],
             "sourceMember": "SyncState",
             "provider": "Ensure"
           },
@@ -13591,11 +13582,8 @@
             "action": "set",
             "nameKnown": true,
             "name": "fsus-virtualized",
-            "conditionExpression": "IsRowVirtualized || IsColumnVirtualized",
-            "publicDependencies": [
-              "FsusUI.Avalonia.Controls.FsusDataTable.IsColumnVirtualized",
-              "FsusUI.Avalonia.Controls.FsusDataTable.IsRowVirtualized"
-            ],
+            "conditionExpression": "isRowVirt || isColVirt",
+            "publicDependencies": [],
             "sourceMember": "SyncState",
             "provider": "Ensure"
           },
@@ -21908,7 +21896,7 @@
               "FsusUI.Avalonia.Controls.FsusImageViewer.ActiveIndex",
               "FsusUI.Avalonia.Controls.FsusImageViewer.Sources"
             ],
-            "sourceMember": "FsusUI.Avalonia.Controls.FsusImageViewer.SyncStateCore"
+            "sourceMember": "FsusUI.Avalonia.Controls.FsusImageViewer.SyncTransformAutomationCore"
           }
         ]
       },

@@ -36,18 +36,54 @@ public class FsusTreeV2 : FsusTree
     FsusComponentClasses.Ensure(this, "fsus-tree-v2", true);
   }
 
-  internal override bool SupportsIncrementalExpansion => !IsVirtualized && GetType() == typeof(FsusTreeV2);
+  internal override bool SupportsIncrementalExpansion => GetType() == typeof(FsusTreeV2);
+
+  internal override bool UsesRowWindow => IsVirtualized;
 
   internal override IReadOnlyList<FsusTreeNodeView> RowNodes => IsVirtualized ? visibleNodes : base.RowNodes;
 
   internal override void PrepareRowNodes() => RebuildVisibleNodes();
 
-  internal override void OnIncrementalExpansionApplied()
+  internal override void OnIncrementalExpansionApplied(
+    int spliceIndex,
+    bool wasWindowed,
+    string previousFocusedKey,
+    string toggledKey)
   {
-    RebuildVisibleNodes();
-    if (IsVirtualized)
+    var nowVirtualized = IsVirtualized;
+    if (nowVirtualized)
     {
-      RefreshRows();
+      var maxStart = Math.Max(0, FlattenedNodes.Count - Math.Max(1, VisibleRowLimit));
+      var clampedStart = Math.Clamp(virtualizedStartIndex, 0, maxStart);
+      var windowEnd = clampedStart + Math.Max(1, VisibleRowLimit);
+      var windowChanged = !wasWindowed ||
+        clampedStart != virtualizedStartIndex ||
+        spliceIndex < windowEnd ||
+        visibleNodes.Count != Math.Min(FlattenedNodes.Count - clampedStart, Math.Max(1, VisibleRowLimit));
+      virtualizedStartIndex = clampedStart;
+
+      if (windowChanged)
+      {
+        RebuildVisibleNodes();
+        RefreshRows(preferRecycle: true);
+      }
+      else
+      {
+        // Splice occurred strictly after the visible viewport slice: only refresh focused/toggled rows if realized.
+        if (previousFocusedKey != toggledKey)
+        {
+          RefreshNodePresentation(previousFocusedKey);
+        }
+        RefreshNodePresentation(toggledKey);
+      }
+    }
+    else
+    {
+      RebuildVisibleNodes();
+      if (wasWindowed)
+      {
+        RefreshRows(preferRecycle: true);
+      }
     }
   }
 
@@ -72,7 +108,7 @@ public class FsusTreeV2 : FsusTree
     RebuildVisibleNodes();
     if (IsVirtualized)
     {
-      RefreshRows();
+      RefreshRows(preferRecycle: true);
     }
     SyncState();
   }

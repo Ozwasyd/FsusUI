@@ -65,8 +65,9 @@ public class FsusForm : StackPanel
 
   private readonly List<FsusFormItem> fields = [];
   private readonly Dictionary<string, List<FsusFormItem>> fieldsByName = new(StringComparer.Ordinal);
+  private readonly List<Panel> observedNestedPanels = [];
+  private readonly List<Control> observedNestedSingleChildHosts = [];
   private bool fieldsDirty;
-  private bool hasNestedContainers;
 
   public FsusForm()
   {
@@ -106,7 +107,7 @@ public class FsusForm : StackPanel
         {
           if (ctrl is not FsusFormItem)
           {
-            hasNestedContainers = true;
+            ObserveNestedContainer(ctrl);
           }
           CollectFieldsInto(ctrl, added);
         }
@@ -162,7 +163,7 @@ public class FsusForm : StackPanel
   {
     if (!validateAll && !string.IsNullOrWhiteSpace(fieldName))
     {
-      if (fieldsDirty || hasNestedContainers || !fieldsByName.TryGetValue(fieldName, out var bucket))
+      if (fieldsDirty || !fieldsByName.TryGetValue(fieldName, out var bucket))
       {
         RefreshFormState();
         fieldsByName.TryGetValue(fieldName, out bucket);
@@ -189,7 +190,7 @@ public class FsusForm : StackPanel
         : new FsusFormValidationResult(false, singleErrors);
     }
 
-    if (fieldsDirty || hasNestedContainers)
+    if (fieldsDirty)
     {
       RefreshFormState();
     }
@@ -255,14 +256,14 @@ public class FsusForm : StackPanel
   public void RefreshFormState()
   {
     fieldsDirty = false;
-    hasNestedContainers = false;
+    ClearNestedContainerObservers();
     SyncClasses();
     var nextFields = new List<FsusFormItem>(Children.Count);
     for (var i = 0; i < Children.Count; i += 1)
     {
       if (Children[i] is not FsusFormItem)
       {
-        hasNestedContainers = true;
+        ObserveNestedContainer(Children[i]);
       }
       CollectFieldsInto(Children[i], nextFields);
     }
@@ -327,7 +328,7 @@ public class FsusForm : StackPanel
 
   private IEnumerable<FsusFormItem> FilterFields(IEnumerable<string>? fieldNames)
   {
-    if (fieldsDirty || hasNestedContainers)
+    if (fieldsDirty)
     {
       RefreshFormState();
     }
@@ -349,6 +350,72 @@ public class FsusForm : StackPanel
       }
     }
     return matched;
+  }
+
+  private void ClearNestedContainerObservers()
+  {
+    for (var i = 0; i < observedNestedPanels.Count; i += 1)
+    {
+      observedNestedPanels[i].Children.CollectionChanged -= OnNestedChildrenChanged;
+    }
+    observedNestedPanels.Clear();
+    for (var i = 0; i < observedNestedSingleChildHosts.Count; i += 1)
+    {
+      observedNestedSingleChildHosts[i].PropertyChanged -= OnNestedHostPropertyChanged;
+    }
+    observedNestedSingleChildHosts.Clear();
+  }
+
+  private void ObserveNestedContainer(Control control)
+  {
+    if (control is FsusFormItem)
+    {
+      return;
+    }
+
+    if (control is Panel panel)
+    {
+      panel.Children.CollectionChanged += OnNestedChildrenChanged;
+      observedNestedPanels.Add(panel);
+      for (var i = 0; i < panel.Children.Count; i += 1)
+      {
+        ObserveNestedContainer(panel.Children[i]);
+      }
+    }
+
+    if (control is ContentControl contentControl)
+    {
+      contentControl.PropertyChanged += OnNestedHostPropertyChanged;
+      observedNestedSingleChildHosts.Add(contentControl);
+      if (contentControl.Content is Control contentChild)
+      {
+        ObserveNestedContainer(contentChild);
+      }
+    }
+    else if (control is Decorator decorator)
+    {
+      decorator.PropertyChanged += OnNestedHostPropertyChanged;
+      observedNestedSingleChildHosts.Add(decorator);
+      if (decorator.Child is not null)
+      {
+        ObserveNestedContainer(decorator.Child);
+      }
+    }
+  }
+
+  private void OnNestedChildrenChanged(
+    object? sender,
+    System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+  {
+    fieldsDirty = true;
+  }
+
+  private void OnNestedHostPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+  {
+    if (e.Property == ContentControl.ContentProperty || e.Property == Decorator.ChildProperty)
+    {
+      fieldsDirty = true;
+    }
   }
 
   private static void CollectFieldsInto(Control control, List<FsusFormItem> destination)
@@ -936,23 +1003,31 @@ public class FsusFormItem : ContentControl
     }
   }
 
-  private static async ValueTask<T> OnUiThreadAsync<T>(Func<T> action)
+  private static ValueTask<T> OnUiThreadAsync<T>(Func<T> action)
+  {
+    if (!ShouldInvokeOnDispatcher())
+    {
+      return ValueTask.FromResult(action());
+    }
+
+    return InvokeOnDispatcherAsync(action);
+  }
+
+  private static async ValueTask<T> InvokeOnDispatcherAsync<T>(Func<T> action) =>
+    await Dispatcher.UIThread.InvokeAsync(action);
+
+  private static ValueTask<T> OnUiThreadAsync<T>(Func<ValueTask<T>> action)
   {
     if (!ShouldInvokeOnDispatcher())
     {
       return action();
     }
 
-    return await Dispatcher.UIThread.InvokeAsync(action);
+    return PostOnDispatcherAsync(action);
   }
 
-  private static async ValueTask<T> OnUiThreadAsync<T>(Func<ValueTask<T>> action)
+  private static async ValueTask<T> PostOnDispatcherAsync<T>(Func<ValueTask<T>> action)
   {
-    if (!ShouldInvokeOnDispatcher())
-    {
-      return await action();
-    }
-
     var completion = new TaskCompletionSource<T>(
       TaskCreationOptions.RunContinuationsAsynchronously);
     Dispatcher.UIThread.Post(async () =>
@@ -970,16 +1045,19 @@ public class FsusFormItem : ContentControl
     return await completion.Task;
   }
 
-  private static async ValueTask OnUiThreadAsync(Action action)
+  private static ValueTask OnUiThreadAsync(Action action)
   {
     if (!ShouldInvokeOnDispatcher())
     {
       action();
-      return;
+      return ValueTask.CompletedTask;
     }
 
-    await Dispatcher.UIThread.InvokeAsync(action);
+    return InvokeOnDispatcherAsync(action);
   }
+
+  private static async ValueTask InvokeOnDispatcherAsync(Action action) =>
+    await Dispatcher.UIThread.InvokeAsync(action);
 
   private static bool ShouldInvokeOnDispatcher() =>
     !Dispatcher.UIThread.CheckAccess() &&

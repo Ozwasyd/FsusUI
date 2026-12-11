@@ -1,4 +1,4 @@
-import { defineComponent, h, shallowRef, type PropType } from 'vue'
+import { defineComponent, h, shallowRef, type FunctionalComponent, type PropType } from 'vue'
 import {
   FSUS_ICON_PATHS,
   ICON_PATH_SEARCH,
@@ -210,6 +210,22 @@ const renderIconVNode = (
   )
 }
 
+export interface FsusStaticIconProps {
+  size?: number | string
+  color?: string
+  spin?: boolean
+  label?: string
+  decorative?: boolean
+}
+
+const STATIC_ICON_PROPS = {
+  size: { type: [Number, String] as PropType<number | string>, default: undefined },
+  color: { type: String, default: undefined },
+  spin: { type: Boolean, default: false },
+  label: { type: String, default: undefined },
+  decorative: { type: Boolean, default: undefined },
+} as const
+
 export const FsusIcon = /*#__PURE__*/ defineComponent({
   name: 'FsusIcon',
   props: {
@@ -247,38 +263,30 @@ const createStaticFsusIcon = (
   iconName: FsusIconName,
   displayName: string | undefined,
   staticPath: string | undefined,
-) =>
-  /*#__PURE__*/ defineComponent({
-    name: displayName ?? `FsusIcon_${iconName}`,
-    props: {
-      size: { type: [Number, String] as PropType<number | string>, default: undefined },
-      color: { type: String, default: undefined },
-      spin: { type: Boolean, default: false },
-      label: { type: String, default: undefined },
-      decorative: { type: Boolean, default: undefined },
-    },
-    setup(props) {
-      return () => {
-        let resolvedPath: string | undefined
-        if (customIconRegistry.size > 0 && customIconVersion.value >= 0) {
-          resolvedPath = customIconRegistry.get(iconName)
-        }
-        if (resolvedPath === undefined) {
-          resolvedPath = staticPath
-        }
-        return renderIconVNode(
-          resolvedPath,
-          props.size,
-          props.color,
-          props.spin,
-          props.label,
-          props.decorative,
-          undefined,
-          '0 0 1024 1024',
-        )
-      }
-    },
-  })
+): FunctionalComponent<FsusStaticIconProps> => {
+  const Icon: FunctionalComponent<FsusStaticIconProps> = (props) => {
+    let resolvedPath: string | undefined
+    if (customIconRegistry.size > 0 && customIconVersion.value >= 0) {
+      resolvedPath = customIconRegistry.get(iconName)
+    }
+    if (resolvedPath === undefined) {
+      resolvedPath = staticPath
+    }
+    return renderIconVNode(
+      resolvedPath,
+      props.size,
+      props.color,
+      Boolean(props.spin),
+      props.label,
+      props.decorative,
+      undefined,
+      '0 0 1024 1024',
+    )
+  }
+  Icon.displayName = displayName ?? `FsusIcon_${iconName}`
+  Icon.props = STATIC_ICON_PROPS
+  return Icon
+}
 
 export const createFsusIcon = (
   iconName: FsusIconName,

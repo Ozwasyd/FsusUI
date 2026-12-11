@@ -1,4 +1,7 @@
+using System.Buffers;
+using System.Collections;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using static FsusUI.Avalonia.Controls.FsusMarkdownInputHelpers;
 
 namespace FsusUI.Avalonia.Controls;
@@ -24,6 +27,15 @@ public sealed record FsusMarkdownBlockInputPlan(
   FsusMarkdownEditorTransaction? Transaction,
   string? Rejected);
 
+internal sealed class FsusMarkdownSortedBlockInputNodes(IReadOnlyList<FsusMarkdownBlockInputNode> items)
+  : IReadOnlyList<FsusMarkdownBlockInputNode>
+{
+  public FsusMarkdownBlockInputNode this[int index] => items[index];
+  public int Count => items.Count;
+  public IEnumerator<FsusMarkdownBlockInputNode> GetEnumerator() => items.GetEnumerator();
+  IEnumerator IEnumerable.GetEnumerator() => items.GetEnumerator();
+}
+
 /// <summary>
 /// Native port of the Web markdown editor's block-input-intent resolver
 /// (vue/packages/components/markdown-editor/src/markdown-editor-input-intent.ts).
@@ -33,13 +45,18 @@ public sealed record FsusMarkdownBlockInputPlan(
 /// </summary>
 public static class FsusMarkdownEditorBlockInput
 {
-  private static readonly char[] JsWhiteSpace =
-  [
-    '\u0009', '\u000A', '\u000B', '\u000C', '\u000D', '\u0020', '\u00A0',
-    '\u1680', '\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005',
-    '\u2006', '\u2007', '\u2008', '\u2009', '\u200A', '\u2028', '\u2029',
-    '\u202F', '\u205F', '\u3000', '\uFEFF',
-  ];
+  private static readonly SearchValues<char> JsWhiteSpaceValues = SearchValues.Create(
+    "\u0009\u000A\u000B\u000C\u000D\u0020\u00A0" +
+    "\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A" +
+    "\u2028\u2029\u202F\u205F\u3000\uFEFF");
+
+  private sealed class BlockNodeIndex(FsusMarkdownBlockInputNode[] sortedNodes, int[] prefixMaxEnd)
+  {
+    public readonly FsusMarkdownBlockInputNode[] SortedNodes = sortedNodes;
+    public readonly int[] PrefixMaxEnd = prefixMaxEnd;
+  }
+
+  private static readonly ConditionalWeakTable<IReadOnlyList<FsusMarkdownBlockInputNode>, BlockNodeIndex> NodeIndexCache = new();
 
   public static FsusMarkdownBlockInputPlan Resolve(FsusMarkdownBlockInputContext context)
   {
@@ -59,11 +76,11 @@ public static class FsusMarkdownEditorBlockInput
     var empty = kind switch
     {
       "list" or "task" => ListMarkerOf(lineText, kind) is { } listMarker &&
-        TrimJs(Slice(lineText, listMarker.ContentStart, lineText.Length)).Length == 0,
+        IsJsWhiteSpaceOnly(SliceSpan(lineText, listMarker.ContentStart, lineText.Length)),
       "quote" => QuotePrefixOf(lineText) is { } quotePrefix &&
-        TrimJs(Slice(lineText, quotePrefix.ContentStart, lineText.Length)).Length == 0,
+        IsJsWhiteSpaceOnly(SliceSpan(lineText, quotePrefix.ContentStart, lineText.Length)),
       _ => node is not null &&
-        TrimJs(Slice(source, node.Start, node.End)).Length == 0,
+        IsJsWhiteSpaceOnly(SliceSpan(source, node.Start, node.End)),
     };
     var position = PositionOf(source, caret, node, kind, empty);
 
@@ -198,12 +215,137 @@ public static class FsusMarkdownEditorBlockInput
     IReadOnlyList<FsusMarkdownBlockInputNode> nodes,
     int offset)
   {
-    FsusMarkdownBlockInputNode? best = null;
-    var bestLength = int.MaxValue;
-    for (var i = 0; i < nodes.Count; i += 1)
+    var count = nodes.Count;
+    if (count == 0)
+    {
+      return null;
+    }
+
+    // Fast O(log S) path for strictly ordered, non-overlapping projection spans.
+    if (nodes is FsusMarkdownSortedBlockInputNodes)
+    {
+      var lo = 0;
+      var hi = count;
+      while (lo < hi)
+      {
+        var mid = lo + ((hi - lo) >> 1);
+        if (nodes[mid].Start <= offset)
+        {
+          lo = mid + 1;
+        }
+        else
+        {
+          hi = mid;
+        }
+      }
+      FsusMarkdownBlockInputNode? best = null;
+      var bestLength = int.MaxValue;
+      for (var i = lo - 1; i >= 0; i -= 1)
+      {
+        var node = nodes[i];
+        if (node.End < offset)
+        {
+          break;
+        }
+        if (node.Start <= offset && offset <= node.End)
+        {
+          var length = node.End - node.Start;
+          if (best is null ||
+            length < bestLength ||
+            (length == bestLength && StringComparer.Ordinal.Compare(node.Id, best.Id) < 0))
+          {
+            best = node;
+            bestLength = length;
+          }
+        }
+      }
+      return best;
+    }
+
+    if (count > 16)
+    {
+      var index = NodeIndexCache.GetValue(nodes, static list => BuildBlockNodeIndex(list));
+      return SearchBlockNodeIndex(index, offset);
+    }
+
+    FsusMarkdownBlockInputNode? bestSmall = null;
+    var bestSmallLength = int.MaxValue;
+    for (var i = 0; i < count; i += 1)
     {
       var node = nodes[i];
       if (node.Start > offset || offset > node.End)
+      {
+        continue;
+      }
+      var length = node.End - node.Start;
+      if (bestSmall is null ||
+        length < bestSmallLength ||
+        (length == bestSmallLength && StringComparer.Ordinal.Compare(node.Id, bestSmall.Id) < 0))
+      {
+        bestSmall = node;
+        bestSmallLength = length;
+      }
+    }
+    return bestSmall;
+  }
+
+  private static BlockNodeIndex BuildBlockNodeIndex(IReadOnlyList<FsusMarkdownBlockInputNode> nodes)
+  {
+    var count = nodes.Count;
+    var arr = new FsusMarkdownBlockInputNode[count];
+    var alreadySorted = true;
+    var prevStart = int.MinValue;
+    for (var i = 0; i < count; i += 1)
+    {
+      var node = nodes[i];
+      arr[i] = node;
+      if (node.Start < prevStart)
+      {
+        alreadySorted = false;
+      }
+      prevStart = node.Start;
+    }
+    if (!alreadySorted)
+    {
+      Array.Sort(arr, static (a, b) => a.Start.CompareTo(b.Start));
+    }
+    var prefixMaxEnd = new int[count];
+    var runningMax = int.MinValue;
+    for (var i = 0; i < count; i += 1)
+    {
+      if (arr[i].End > runningMax)
+      {
+        runningMax = arr[i].End;
+      }
+      prefixMaxEnd[i] = runningMax;
+    }
+    return new BlockNodeIndex(arr, prefixMaxEnd);
+  }
+
+  private static FsusMarkdownBlockInputNode? SearchBlockNodeIndex(BlockNodeIndex index, int offset)
+  {
+    var arr = index.SortedNodes;
+    var prefixMaxEnd = index.PrefixMaxEnd;
+    var lo = 0;
+    var hi = arr.Length;
+    while (lo < hi)
+    {
+      var mid = lo + ((hi - lo) >> 1);
+      if (arr[mid].Start <= offset)
+      {
+        lo = mid + 1;
+      }
+      else
+      {
+        hi = mid;
+      }
+    }
+    FsusMarkdownBlockInputNode? best = null;
+    var bestLength = int.MaxValue;
+    for (var i = lo - 1; i >= 0 && prefixMaxEnd[i] >= offset; i -= 1)
+    {
+      var node = arr[i];
+      if (offset > node.End)
       {
         continue;
       }
@@ -463,49 +605,89 @@ public static class FsusMarkdownEditorBlockInput
     var (blockStart, _) = LineBoundsAt(source, selection.Start);
     var last = LineBoundsAt(source, Math.Max(selection.Start, selection.End));
     var blockEnd = last.End;
-    var block = Slice(source, blockStart, blockEnd);
-    var lines = block.Split('\n');
+    var blockLen = Math.Max(0, blockEnd - blockStart);
+    var blockSpan = source.AsSpan(blockStart, blockLen);
+
     var deltaStart = 0;
     var deltaEnd = 0;
-    var walked = 0;
-    var next = new string[lines.Length];
-    for (var index = 0; index < lines.Length; index += 1)
+    var outputLength = 0;
+    var pos = 0;
+    while (true)
     {
-      var line = lines[index];
+      var remaining = blockSpan[pos..];
+      var relNl = remaining.IndexOf('\n');
+      var hasNewline = relNl >= 0;
+      var lineSpan = hasNewline ? remaining[..relNl] : remaining;
       if (!outdent)
       {
-        if (blockStart + walked < selection.Start)
-        {
-          deltaStart += 2;
-        }
-        if (blockStart + walked < selection.End)
-        {
-          deltaEnd += 2;
-        }
-        walked += line.Length + 1;
-        next[index] = $"  {line}";
-        continue;
+        if (blockStart + pos < selection.Start) deltaStart += 2;
+        if (blockStart + pos < selection.End) deltaEnd += 2;
+        outputLength += lineSpan.Length + 2;
       }
-      var removable = line.StartsWith("  ", StringComparison.Ordinal)
-        ? 2
-        : line.StartsWith(' ') || line.StartsWith('\t')
-          ? 1
-          : 0;
-      if (blockStart + walked < selection.Start)
+      else
       {
-        deltaStart -= removable;
+        var removable = lineSpan.Length >= 2 && lineSpan[0] == ' ' && lineSpan[1] == ' '
+          ? 2
+          : lineSpan.Length >= 1 && (lineSpan[0] == ' ' || lineSpan[0] == '\t')
+            ? 1
+            : 0;
+        if (blockStart + pos < selection.Start) deltaStart -= removable;
+        if (blockStart + pos < selection.End) deltaEnd -= removable;
+        outputLength += lineSpan.Length - removable;
       }
-      if (blockStart + walked < selection.End)
+      if (!hasNewline)
       {
-        deltaEnd -= removable;
+        break;
       }
-      walked += line.Length + 1;
-      next[index] = removable > 0 ? line[removable..] : line;
+      outputLength += 1;
+      pos += relNl + 1;
     }
+
+    var replacement = string.Create(
+      outputLength,
+      (source, blockStart, blockLen, outdent),
+      static (dest, state) =>
+      {
+        var span = state.source.AsSpan(state.blockStart, state.blockLen);
+        var readPos = 0;
+        var writePos = 0;
+        while (true)
+        {
+          var remaining = span[readPos..];
+          var relNl = remaining.IndexOf('\n');
+          var hasNewline = relNl >= 0;
+          var line = hasNewline ? remaining[..relNl] : remaining;
+          if (!state.outdent)
+          {
+            dest[writePos++] = ' ';
+            dest[writePos++] = ' ';
+            line.CopyTo(dest[writePos..]);
+            writePos += line.Length;
+          }
+          else
+          {
+            var removable = line.Length >= 2 && line[0] == ' ' && line[1] == ' '
+              ? 2
+              : line.Length >= 1 && (line[0] == ' ' || line[0] == '\t')
+                ? 1
+                : 0;
+            var kept = line[removable..];
+            kept.CopyTo(dest[writePos..]);
+            writePos += kept.Length;
+          }
+          if (!hasNewline)
+          {
+            break;
+          }
+          dest[writePos++] = '\n';
+          readPos += relNl + 1;
+        }
+      });
+
     return TransactionOf(
       blockStart,
       blockEnd,
-      string.Join('\n', next),
+      replacement,
       Math.Max(blockStart, selection.Start + deltaStart),
       Math.Max(blockStart, selection.End + deltaEnd),
       selection.Direction);
@@ -523,8 +705,7 @@ public static class FsusMarkdownEditorBlockInput
     {
       return TransactionOf(caret, caret, "\n", caret + 1);
     }
-    var content = Slice(text, marker.ContentStart, text.Length);
-    if (TrimJs(content).Length == 0)
+    if (IsJsWhiteSpaceOnly(SliceSpan(text, marker.ContentStart, text.Length)))
     {
       return TransactionOf(
         line.Start,
@@ -553,8 +734,7 @@ public static class FsusMarkdownEditorBlockInput
     {
       return TransactionOf(caret, caret, "\n", caret + 1);
     }
-    var content = Slice(text, quote.Value.ContentStart, text.Length);
-    if (TrimJs(content).Length == 0)
+    if (IsJsWhiteSpaceOnly(SliceSpan(text, quote.Value.ContentStart, text.Length)))
     {
       return TransactionOf(line.Start, caret, string.Empty, line.Start);
     }
@@ -607,5 +787,13 @@ public static class FsusMarkdownEditorBlockInput
     return value[from..to];
   }
 
-  private static string TrimJs(string value) => value.Trim(JsWhiteSpace);
+  private static ReadOnlySpan<char> SliceSpan(string value, int start, int end)
+  {
+    var from = Math.Clamp(start, 0, value.Length);
+    var to = Math.Clamp(end, from, value.Length);
+    return value.AsSpan(from, to - from);
+  }
+
+  private static bool IsJsWhiteSpaceOnly(ReadOnlySpan<char> span) =>
+    span.IndexOfAnyExcept(JsWhiteSpaceValues) < 0;
 }

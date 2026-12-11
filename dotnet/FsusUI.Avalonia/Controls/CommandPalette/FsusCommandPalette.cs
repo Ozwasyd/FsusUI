@@ -269,6 +269,7 @@ public partial class FsusCommandPalette : ContentControl, IFsusOverlayLifecycle
       ViewportBounds = ViewportBounds,
       Placement = FsusOverlayPlacement.Center,
     });
+    SubscribeCommandTree();
     _ = RefreshAsync();
     return entry;
   }
@@ -744,8 +745,10 @@ public partial class FsusCommandPalette : ContentControl, IFsusOverlayLifecycle
       change.Property == ProvidersProperty)
     {
       navigationPath.Clear();
+      DetachCommandSubscriptions();
       if (IsOpen)
       {
+        SubscribeCommandTree();
         _ = RefreshAsync();
       }
     }

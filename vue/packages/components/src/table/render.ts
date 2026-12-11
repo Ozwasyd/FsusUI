@@ -315,7 +315,7 @@ export const renderTableBody = (
     const fixedAttrs = getFixedDataAttrs(col, ctx.fixedOffsets)
     const propKey = col.prop || col.key
     const cellSlot = ctx.getCellSlot(col.key)
-    if (cellSlot || col.slotRender || col.formatter) hasCustomCellRender = true
+    if (cellSlot || col.slotRender) hasCustomCellRender = true
     colMeta[c] = {
       col,
       style: getStickyStyleForColumn(col, ctx.columnWidths, ctx.fixedOffsets),
@@ -348,6 +348,7 @@ export const renderTableBody = (
       nextColSig.push(
         m.col.key,
         m.col.label,
+        m.col.formatter,
         m.style.width,
         m.style.minWidth,
         m.style.textAlign,

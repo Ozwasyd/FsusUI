@@ -213,29 +213,72 @@ struct parsed_node_token final {
 
   graph.nodes.reserve(statements.size() * 2);
   graph.edges.reserve(statements.size());
-  std::unordered_map<std::string_view, std::size_t> node_index;
-  node_index.reserve(statements.size() * 2);
+
+  // Reusable flat open-addressed lookup table (eliminates per-node std::unordered_map mallocs)
+  struct flat_slot {
+    std::string_view key;
+    std::size_t index{0};
+    std::uint32_t hash{0};
+    std::uint32_t epoch{0};
+  };
+  static thread_local std::vector<flat_slot> slot_table;
+  static thread_local std::uint32_t table_epoch = 0;
+  std::size_t desired_cap = 32;
+  const std::size_t min_cap = statements.size() * 4 + 16;
+  while (desired_cap < min_cap) desired_cap <<= 1;
+  if (slot_table.size() < desired_cap) {
+    slot_table.assign(desired_cap, flat_slot{});
+    table_epoch = 1;
+  } else {
+    ++table_epoch;
+    if (table_epoch == 0) {
+      std::fill(slot_table.begin(), slot_table.end(), flat_slot{});
+      table_epoch = 1;
+    }
+  }
+  const std::size_t slot_mask = slot_table.size() - 1;
+  const std::uint32_t cur_epoch = table_epoch;
+
+  auto hash_sv = [](std::string_view sv) noexcept -> std::uint32_t {
+    std::uint32_t h = 0x811c9dc5u;
+    for (const char ch : sv) {
+      h ^= static_cast<unsigned char>(ch);
+      h *= 0x01000193u;
+    }
+    return h;
+  };
 
   auto ensure_node = [&](const parsed_node_token& parsed, std::size_t& out_idx) -> bool {
     if (parsed.key.empty()) {
       return false;
     }
-    const auto [it, inserted] = node_index.emplace(parsed.key, graph.nodes.size());
-    if (!inserted) {
-      out_idx = it->second;
-      if (parsed.has_explicit_label || !graph.nodes[out_idx].has_explicit_label) {
-        graph.nodes[out_idx].label = parsed.label.empty() ? parsed.key : parsed.label;
-        graph.nodes[out_idx].has_explicit_label = parsed.has_explicit_label;
+    const std::uint32_t h = hash_sv(parsed.key);
+    std::size_t pos = h & slot_mask;
+    while (true) {
+      auto& slot = slot_table[pos];
+      if (slot.epoch != cur_epoch) {
+        out_idx = graph.nodes.size();
+        slot.key = parsed.key;
+        slot.index = out_idx;
+        slot.hash = h;
+        slot.epoch = cur_epoch;
+        graph.nodes.push_back({
+          .key = parsed.key,
+          .label = parsed.label.empty() ? parsed.key : parsed.label,
+          .has_explicit_label = parsed.has_explicit_label
+        });
+        return true;
       }
-      return true;
+      if (slot.hash == h && slot.key == parsed.key) {
+        out_idx = slot.index;
+        if (parsed.has_explicit_label || !graph.nodes[out_idx].has_explicit_label) {
+          graph.nodes[out_idx].label = parsed.label.empty() ? parsed.key : parsed.label;
+          graph.nodes[out_idx].has_explicit_label = parsed.has_explicit_label;
+        }
+        return true;
+      }
+      pos = (pos + 1) & slot_mask;
     }
-    out_idx = graph.nodes.size();
-    graph.nodes.push_back({
-      .key = parsed.key,
-      .label = parsed.label.empty() ? parsed.key : parsed.label,
-      .has_explicit_label = parsed.has_explicit_label
-    });
-    return true;
   };
 
   for (std::size_t index = 1; index < statements.size(); ++index) {

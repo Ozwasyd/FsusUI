@@ -23,6 +23,7 @@ public class FsusInfiniteScroll
   private readonly bool disabled;
 
   private bool armed = true;
+  private ScrollViewer? cachedScrollViewer;
 
   public FsusInfiniteScroll(
     Control target,
@@ -42,6 +43,7 @@ public class FsusInfiniteScroll
 
   public void Attach()
   {
+    cachedScrollViewer = FindScrollViewer();
     target.PropertyChanged += OnPropertyChanged;
     CheckBottom();
   }
@@ -49,11 +51,25 @@ public class FsusInfiniteScroll
   public void Detach()
   {
     target.PropertyChanged -= OnPropertyChanged;
+    cachedScrollViewer = null;
   }
 
   private void OnPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
   {
-    CheckBottom();
+    var prop = e.Property;
+    if (prop == StyledElement.ParentProperty)
+    {
+      cachedScrollViewer = FindScrollViewer();
+      CheckBottom();
+      return;
+    }
+    if (prop == ScrollViewer.OffsetProperty ||
+      prop == ScrollViewer.ViewportProperty ||
+      prop == ScrollViewer.ExtentProperty ||
+      prop == Visual.BoundsProperty)
+    {
+      CheckBottom();
+    }
   }
 
   private void CheckBottom()
@@ -63,7 +79,7 @@ public class FsusInfiniteScroll
       return;
     }
 
-    var sv = FindScrollViewer();
+    var sv = cachedScrollViewer ??= FindScrollViewer();
     if (sv is null)
     {
       return;

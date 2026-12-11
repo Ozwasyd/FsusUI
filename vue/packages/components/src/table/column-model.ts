@@ -14,17 +14,15 @@ export const parseColumnsFromVNodes = (vnodes: VNode[]): FsusTableColumnDef[] =>
     if (!v || (v.type as { name?: string })?.name !== 'FsusTableColumn') continue
     const childSlot = (v.children as { default?: (scope?: any) => VNode[] } | null)?.default
     let nestedCols: FsusTableColumnDef[] = []
-    if (childSlot) {
-      try {
-        const probe = childSlot({ row: {}, column: {}, value: undefined, index: 0 })
-        if (
-          Array.isArray(probe) &&
-          probe.some((c) => (c?.type as { name?: string })?.name === 'FsusTableColumn')
-        ) {
-          nestedCols = parseColumnsFromVNodes(probe)
-        }
-      } catch {
-        // Scoped cell slot that accesses row properties directly
+    // Scoped cell slots declare a parameter (childSlot.length > 0) and expect a live row;
+    // nested column groups are parameterless container slots (childSlot.length === 0).
+    if (childSlot && childSlot.length === 0) {
+      const probe = childSlot()
+      if (
+        Array.isArray(probe) &&
+        probe.some((c) => (c?.type as { name?: string })?.name === 'FsusTableColumn')
+      ) {
+        nestedCols = parseColumnsFromVNodes(probe)
       }
     }
     const p = v.props ?? {}

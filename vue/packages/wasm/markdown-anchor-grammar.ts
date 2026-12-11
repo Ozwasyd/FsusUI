@@ -1,5 +1,6 @@
 import { normalizeMarkdownSource } from './markdown'
 import { readMarkdownAnchorOwnerBlocks } from './markdown-anchor-owners'
+import { collectMarkdownAnchorOwnersFromParser } from './markdown-syntax-collect'
 
 export const MARKDOWN_ANCHOR_ID = /^[a-z][a-z0-9-]{0,63}$/
 
@@ -277,36 +278,58 @@ const hasPossibleBlockAnchorCandidate = (source: string): boolean => {
 
 export const collectMarkdownAnchorNodes = (
   source: string,
+  precomputedOwners?: readonly { kind: string; start: number; end: number }[],
 ): readonly MarkdownAnchorNode[] => {
   if (!hasPossibleBlockAnchorCandidate(source)) return EMPTY_ANCHOR_NODES
   const lines = splitLines(source)
   const insideAtomic = markAtomicRegionLines(lines)
   const byteOffsets = new Uint32Array(lines.length + 1)
   let runningBytes = 0
-  for (let index = 0; index < lines.length; index += 1) {
-    const rawLine = lines[index]!.text
-    const text =
-      index === 0 && rawLine.charCodeAt(0) === 0xfeff
-        ? rawLine.slice(1)
-        : rawLine
-    runningBytes += utf8ByteLengthOf(text) + 1
-    byteOffsets[index + 1] = runningBytes
+  let isAscii = true
+  for (let index = 0; index < source.length; index += 1) {
+    if (source.charCodeAt(index) > 0x7f) {
+      isAscii = false
+      break
+    }
   }
-  const ownerNodes = readMarkdownAnchorOwnerBlocks(
-    normalizeMarkdownSource(source),
-  )
-  const finalLineOwners = ownerNodes.filter(
-    (node) => node.kind === 'paragraph' || node.kind === 'quote',
-  )
-  const unboundListStarts = new Set(
-    ownerNodes
-      .filter((node) => node.kind === 'unbound-list')
-      .map((node) => node.start),
-  )
-  const code = ownerNodes.filter((node) => node.kind === 'code')
-  const tableEnds = new Set(
-    ownerNodes.filter((node) => node.kind === 'table').map((node) => node.end),
-  )
+  if (isAscii) {
+    for (let index = 0; index < lines.length; index += 1) {
+      runningBytes += lines[index]!.text.length + 1
+      byteOffsets[index + 1] = runningBytes
+    }
+  } else {
+    for (let index = 0; index < lines.length; index += 1) {
+      const rawLine = lines[index]!.text
+      const text =
+        index === 0 && rawLine.charCodeAt(0) === 0xfeff
+          ? rawLine.slice(1)
+          : rawLine
+      runningBytes += utf8ByteLengthOf(text) + 1
+      byteOffsets[index + 1] = runningBytes
+    }
+  }
+  const normalizedForOwners = normalizeMarkdownSource(source)
+  const ownerNodes =
+    precomputedOwners ??
+    collectMarkdownAnchorOwnersFromParser(normalizedForOwners) ??
+    readMarkdownAnchorOwnerBlocks(normalizedForOwners)
+  const finalLineOwners: Array<{ kind: string; start: number; end: number }> = []
+  const unboundListStarts = new Set<number>()
+  const code: Array<{ kind: string; start: number; end: number }> = []
+  const tableEnds = new Set<number>()
+  for (let i = 0; i < ownerNodes.length; i += 1) {
+    const node = ownerNodes[i]!
+    const k = node.kind
+    if (k === 'paragraph' || k === 'quote') {
+      finalLineOwners.push(node)
+    } else if (k === 'unbound-list') {
+      unboundListStarts.add(node.start)
+    } else if (k === 'code') {
+      code.push(node)
+    } else if (k === 'table') {
+      tableEnds.add(node.end)
+    }
+  }
   let finalLineIndex = 0
   let codeIndex = 0
   const hasLineEndOwner = (index: number) => {

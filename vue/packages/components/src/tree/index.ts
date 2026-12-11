@@ -721,27 +721,26 @@ export const FsusTree = defineComponent({
           cached.el != null &&
           (cached.el as Node).isConnected &&
           cached.memo !== undefined &&
-          Object.is(cached.memo[0], row) &&
-          Object.is(cached.memo[1], row.node) &&
-          Object.is(cached.memo[2], id) &&
-          cached.memo[3] === label &&
-          cached.memo[4] === disabled &&
-          cached.memo[5] === row.depth &&
-          cached.memo[6] === row.hasChildren &&
-          cached.memo[7] === row.expanded &&
-          cached.memo[8] === isSelected &&
-          cached.memo[9] === isChecked &&
-          cached.memo[10] === isIndeterminate &&
-          cached.memo[11] === isLoading &&
-          cached.memo[12] === isFocused &&
-          cached.memo[13] === hasDataFocused &&
-          cached.memo[14] === isDragging &&
-          cached.memo[15] === rowDropPos &&
-          cached.memo[16] === snap.checkable &&
-          cached.memo[17] === snap.draggable &&
-          cached.memo[18] === snap.virtualized &&
-          cached.memo[19] === virtIdx &&
-          cached.memo[20] === virtHeight
+          Object.is(cached.memo[0], row.node) &&
+          Object.is(cached.memo[1], id) &&
+          cached.memo[2] === label &&
+          cached.memo[3] === disabled &&
+          cached.memo[4] === row.depth &&
+          cached.memo[5] === row.hasChildren &&
+          cached.memo[6] === row.expanded &&
+          cached.memo[7] === isSelected &&
+          cached.memo[8] === isChecked &&
+          cached.memo[9] === isIndeterminate &&
+          cached.memo[10] === isLoading &&
+          cached.memo[11] === isFocused &&
+          cached.memo[12] === hasDataFocused &&
+          cached.memo[13] === isDragging &&
+          cached.memo[14] === rowDropPos &&
+          cached.memo[15] === snap.checkable &&
+          cached.memo[16] === snap.draggable &&
+          cached.memo[17] === snap.virtualized &&
+          cached.memo[18] === virtIdx &&
+          cached.memo[19] === virtHeight
         ) {
           const newlyTouched = cached.cacheIndex !== gen
           cached.cacheIndex = gen
@@ -840,7 +839,6 @@ export const FsusTree = defineComponent({
         const prev = rowMemoCache.get(keyStr)
         newlyTouched = prev === undefined || prev.cacheIndex !== gen
         vnode.memo = [
-          row,
           row.node,
           id,
           label,
@@ -999,17 +997,30 @@ export const FsusTreeSelect = defineComponent({
                 h(FsusIconArrowDown, { size: 14, class: 'fsus-select__chevron' }),
               ],
             ),
-          default: () =>
-            h(FsusTree, {
+          default: () => {
+            let count = 0
+            const stack: FsusTreeNode[] = props.data.slice()
+            while (stack.length > 0 && count <= 120) {
+              const cur = stack.pop()!
+              count += 1
+              if (cur.children?.length) {
+                for (let i = 0; i < cur.children.length; i += 1) {
+                  stack.push(cur.children[i]!)
+                }
+              }
+            }
+            return h(FsusTree, {
               data: props.data,
               selectedKey: props.modelValue,
               defaultExpandAll: true,
+              height: count > 120 ? 260 : undefined,
               'onUpdate:selectedKey': (id: string | number) => {
                 emit('update:modelValue', id)
                 emit('change', id)
                 open.value = false
               },
-            }),
+            })
+          },
         },
       )
   },

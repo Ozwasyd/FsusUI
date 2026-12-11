@@ -55,15 +55,20 @@ thread_local std::string g_last_renderer_version;
 
 // Compact binary side-channel buffers (zero JSON round-trip in markdown-wasm-engine.ts)
 thread_local std::uint32_t g_last_features_mask = 0;
+thread_local std::uint32_t g_last_source_hash = 0;
 // [mode, allow_latex, allow_mermaid, source_length, source_line_count, normalized_source_length, feature_count, placeholder_count]
 thread_local std::uint32_t g_last_meta_ints[8] = {};
 // Flat quads: [kindCode, estimatedSize, htmlStartOffset, htmlEndOffset] per chunk
 thread_local std::vector<std::uint32_t> g_last_chunks_meta;
 // Flat pairs: [utf16StartOffset, utf16EndOffset] per chunk (eliminates 2nd UTF-8 decode on Unicode docs)
 thread_local std::vector<std::uint32_t> g_last_chunks_utf16;
+// Flat 9-tuples per placeholder: [kind, line, col, endLine, endCol, startOff, endOff, srcByteStart, srcByteLen]
+thread_local std::vector<std::uint32_t> g_last_placeholders_meta;
+thread_local std::vector<fsusblog::wasm::markdown::placeholder> g_last_placeholders;
 thread_local bool g_chunks_json_built = false;
 thread_local bool g_metadata_json_built = true;
 thread_local bool g_features_json_built = true;
+thread_local bool g_placeholders_json_built = true;
 
 const char* to_error_string(ErrorCode code) noexcept {
   switch (code) {
@@ -663,8 +668,131 @@ void ensure_chunks_json_built() {
   g_last_chunks_payload.push_back(']');
 }
 
+[[gnu::always_inline]] inline bool is_pure_ascii_bytes(const char* data, std::size_t len) noexcept {
+  std::size_t i = 0;
+#ifdef __wasm_simd128__
+  while (i + 64 <= len) {
+    const v128_t v0 = wasm_v128_load(data + i);
+    const v128_t v1 = wasm_v128_load(data + i + 16);
+    const v128_t v2 = wasm_v128_load(data + i + 32);
+    const v128_t v3 = wasm_v128_load(data + i + 48);
+    const v128_t ored = wasm_v128_or(wasm_v128_or(v0, v1), wasm_v128_or(v2, v3));
+    if (wasm_i8x16_bitmask(ored) != 0) {
+      return false;
+    }
+    i += 64;
+  }
+  while (i + 16 <= len) {
+    if (wasm_i8x16_bitmask(wasm_v128_load(data + i)) != 0) {
+      return false;
+    }
+    i += 16;
+  }
+#endif
+  for (; i < len; ++i) {
+    if ((static_cast<unsigned char>(data[i]) & 0x80u) != 0u) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void build_chunks_meta_from_spans(
+  std::string_view html,
+  const std::vector<fsusblog::wasm::markdown::rendered_chunk_span>& spans
+) {
+  g_last_chunks_meta.clear();
+  g_last_chunks_utf16.clear();
+  g_chunks_json_built = false;
+  g_last_chunks_payload.clear();
+
+  const std::size_t n = spans.size();
+  if (n == 0) {
+    return;
+  }
+
+  g_last_chunks_meta.reserve(n * 4);
+  const bool pure_ascii = is_pure_ascii_bytes(html.data(), html.size());
+  if (!pure_ascii) {
+    g_last_chunks_utf16.reserve(n * 2);
+  }
+
+  std::size_t prev_end = 0;
+  std::size_t utf16_pos = 0;
+  const char* data = html.data();
+
+  for (std::size_t i = 0; i < n; ++i) {
+    const auto& s = spans[i];
+    const std::size_t start = s.start;
+    const std::size_t end = s.end;
+    if (end <= start || end > html.size()) {
+      continue;
+    }
+    const ChunkKindCode kind = static_cast<ChunkKindCode>(s.kind);
+    const std::string_view chunk = html.substr(start, end - start);
+    const std::size_t est = estimate_chunk_size(chunk, kind);
+
+    g_last_chunks_meta.push_back(s.kind);
+    g_last_chunks_meta.push_back(static_cast<std::uint32_t>(est));
+    g_last_chunks_meta.push_back(s.start);
+    g_last_chunks_meta.push_back(s.end);
+
+    if (!pure_ascii) {
+      if (start > prev_end) {
+        utf16_pos += count_utf16_units(data + prev_end, start - prev_end);
+      }
+      const std::size_t chunk_utf16_start = utf16_pos;
+      utf16_pos += count_utf16_units(data + start, end - start);
+      const std::size_t chunk_utf16_end = utf16_pos;
+      g_last_chunks_utf16.push_back(static_cast<std::uint32_t>(chunk_utf16_start));
+      g_last_chunks_utf16.push_back(static_cast<std::uint32_t>(chunk_utf16_end));
+      prev_end = end;
+    }
+  }
+}
+
+void ensure_placeholders_json_built() {
+  if (g_placeholders_json_built) {
+    return;
+  }
+  g_placeholders_json_built = true;
+  g_last_placeholders_payload.clear();
+  g_last_placeholders_payload.reserve(g_last_placeholders.size() * 192 + 4);
+  g_last_placeholders_payload.push_back('[');
+  bool first = true;
+  for (const auto& placeholder : g_last_placeholders) {
+    if (!first) {
+      g_last_placeholders_payload.push_back(',');
+    }
+    first = false;
+    g_last_placeholders_payload.append("{\"kind\":");
+    append_payload_string(g_last_placeholders_payload, placeholder_kind_name(placeholder.kind));
+    g_last_placeholders_payload.append(",\"token\":");
+    append_payload_string(g_last_placeholders_payload, placeholder.token);
+    g_last_placeholders_payload.append(",\"label\":");
+    append_payload_string(g_last_placeholders_payload, placeholder.label);
+    g_last_placeholders_payload.append(",\"source\":");
+    append_payload_string(g_last_placeholders_payload, placeholder.source);
+    g_last_placeholders_payload.append(",\"line\":");
+    append_uint(g_last_placeholders_payload, placeholder.line);
+    g_last_placeholders_payload.append(",\"column\":");
+    append_uint(g_last_placeholders_payload, placeholder.column);
+    g_last_placeholders_payload.append(",\"endLine\":");
+    append_uint(g_last_placeholders_payload, placeholder.end_line);
+    g_last_placeholders_payload.append(",\"endColumn\":");
+    append_uint(g_last_placeholders_payload, placeholder.end_column);
+    g_last_placeholders_payload.append(",\"startOffset\":");
+    append_uint(g_last_placeholders_payload, placeholder.start_offset);
+    g_last_placeholders_payload.append(",\"endOffset\":");
+    append_uint(g_last_placeholders_payload, placeholder.end_offset);
+    g_last_placeholders_payload.push_back('}');
+  }
+  g_last_placeholders_payload.push_back(']');
+}
+
 void set_success(fsusblog::wasm::markdown::render_result&& result, PayloadMode mode) {
   g_last_html = std::move(result.html);
+  g_last_source_hash = result.source_fnv1a_hash;
 
   std::uint32_t fmask = 0;
   for (const auto feat : result.features) {
@@ -680,17 +808,22 @@ void set_success(fsusblog::wasm::markdown::render_result&& result, PayloadMode m
   g_last_meta_ints[6] = static_cast<std::uint32_t>(result.metadata.feature_count);
   g_last_meta_ints[7] = static_cast<std::uint32_t>(result.metadata.placeholder_count);
 
-  g_last_renderer_version.assign(
-    fsusblog::wasm::markdown::renderer_version.data(),
-    fsusblog::wasm::markdown::renderer_version.size()
-  );
+  if (g_last_renderer_version.empty()) {
+    g_last_renderer_version.assign(
+      fsusblog::wasm::markdown::renderer_version.data(),
+      fsusblog::wasm::markdown::renderer_version.size()
+    );
+  }
 
   if (mode == PayloadMode::HtmlOnly) {
     g_last_metadata_payload.clear();
     g_last_features_payload.clear();
     g_metadata_json_built = true;
     g_features_json_built = true;
+    g_last_placeholders.clear();
+    g_last_placeholders_meta.clear();
     g_last_placeholders_payload.clear();
+    g_placeholders_json_built = true;
     g_last_chunks_meta.clear();
     g_last_chunks_utf16.clear();
     g_last_chunks_payload.clear();
@@ -701,12 +834,34 @@ void set_success(fsusblog::wasm::markdown::render_result&& result, PayloadMode m
     g_metadata_json_built = false;
     g_features_json_built = false;
     if (mode == PayloadMode::Full) {
-      build_placeholders_payload_into(g_last_placeholders_payload, result);
-    } else {
+      g_last_placeholders = std::move(result.placeholders);
+      g_last_placeholders_meta.clear();
+      g_last_placeholders_meta.reserve(g_last_placeholders.size() * 9);
+      for (const auto& ph : g_last_placeholders) {
+        g_last_placeholders_meta.push_back(static_cast<std::uint32_t>(ph.kind));
+        g_last_placeholders_meta.push_back(static_cast<std::uint32_t>(ph.line));
+        g_last_placeholders_meta.push_back(static_cast<std::uint32_t>(ph.column));
+        g_last_placeholders_meta.push_back(static_cast<std::uint32_t>(ph.end_line));
+        g_last_placeholders_meta.push_back(static_cast<std::uint32_t>(ph.end_column));
+        g_last_placeholders_meta.push_back(static_cast<std::uint32_t>(ph.start_offset));
+        g_last_placeholders_meta.push_back(static_cast<std::uint32_t>(ph.end_offset));
+        g_last_placeholders_meta.push_back(static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(ph.source.data())));
+        g_last_placeholders_meta.push_back(static_cast<std::uint32_t>(ph.source.size()));
+      }
       g_last_placeholders_payload.clear();
+      g_placeholders_json_built = false;
+    } else {
+      g_last_placeholders.clear();
+      g_last_placeholders_meta.clear();
+      g_last_placeholders_payload.clear();
+      g_placeholders_json_built = true;
     }
     if (mode == PayloadMode::Chunks) {
-      build_chunks_meta(g_last_html);
+      if (!result.chunk_spans.empty() || g_last_html.empty()) {
+        build_chunks_meta_from_spans(g_last_html, result.chunk_spans);
+      } else {
+        build_chunks_meta(g_last_html);
+      }
     } else {
       g_last_chunks_meta.clear();
       g_last_chunks_utf16.clear();
@@ -719,34 +874,44 @@ void set_success(fsusblog::wasm::markdown::render_result&& result, PayloadMode m
   g_last_error_code = ErrorCode::None;
 }
 
-void set_success_html(std::string&& html) {
+void set_success_html(std::string&& html, std::uint32_t source_hash) {
   g_last_html = std::move(html);
+  g_last_source_hash = source_hash;
   g_last_features_mask = 0;
   g_last_metadata_payload.clear();
   g_last_features_payload.clear();
   g_metadata_json_built = true;
   g_features_json_built = true;
+  g_last_placeholders.clear();
+  g_last_placeholders_meta.clear();
   g_last_placeholders_payload.clear();
+  g_placeholders_json_built = true;
   g_last_chunks_meta.clear();
   g_last_chunks_utf16.clear();
   g_last_chunks_payload.clear();
   g_chunks_json_built = true;
-  g_last_renderer_version.assign(
-    fsusblog::wasm::markdown::renderer_version.data(),
-    fsusblog::wasm::markdown::renderer_version.size()
-  );
+  if (g_last_renderer_version.empty()) {
+    g_last_renderer_version.assign(
+      fsusblog::wasm::markdown::renderer_version.data(),
+      fsusblog::wasm::markdown::renderer_version.size()
+    );
+  }
   g_last_error.clear();
   g_last_error_code = ErrorCode::None;
 }
 
 void set_error(ErrorCode code, std::string_view error) {
   g_last_html.clear();
+  g_last_source_hash = 0;
   g_last_features_mask = 0;
   g_last_metadata_payload.clear();
   g_last_features_payload.clear();
   g_metadata_json_built = true;
   g_features_json_built = true;
+  g_last_placeholders.clear();
+  g_last_placeholders_meta.clear();
   g_last_placeholders_payload.clear();
+  g_placeholders_json_built = true;
   g_last_chunks_meta.clear();
   g_last_chunks_utf16.clear();
   g_last_chunks_payload.clear();
@@ -785,7 +950,14 @@ void free_buffer(void* ptr) {
   markdown_free_buffer(ptr);
 }
 
-int render_with_payload_mode(const char* source_ptr, int source_len, int allow_latex, int allow_mermaid, PayloadMode mode) {
+int render_with_payload_mode(
+  const char* source_ptr,
+  int source_len,
+  int allow_latex,
+  int allow_mermaid,
+  PayloadMode mode,
+  bool already_normalized = false
+) {
   if (source_ptr == nullptr || source_len < 0) {
     set_error(ErrorCode::InvalidInput, to_error_string(ErrorCode::InvalidInput));
     return 0;
@@ -796,7 +968,13 @@ int render_with_payload_mode(const char* source_ptr, int source_len, int allow_l
   const bool mermaid = allow_mermaid != 0;
 
   if (mode == PayloadMode::HtmlOnly) {
-    set_success_html(fsusblog::wasm::markdown::render_html_view(source, latex, mermaid));
+    const std::uint32_t src_hash = already_normalized
+      ? fsusblog::wasm::markdown::compute_source_fnv1a_utf16(source)
+      : 0u;
+    set_success_html(
+      fsusblog::wasm::markdown::render_html_view(source, latex, mermaid, already_normalized),
+      src_hash
+    );
     return 1;
   }
 
@@ -804,7 +982,9 @@ int render_with_payload_mode(const char* source_ptr, int source_len, int allow_l
     source,
     latex,
     mermaid,
-    mode == PayloadMode::Full
+    mode == PayloadMode::Full,
+    mode == PayloadMode::Chunks,
+    already_normalized
   );
   set_success(std::move(result), mode);
   return 1;
@@ -816,7 +996,7 @@ int markdown_render(const char* source_ptr, int source_len, int allow_latex, int
     set_error(ErrorCode::InvalidArgumentCount, to_error_string(ErrorCode::InvalidArgumentCount));
     return 0;
   }
-  return render_with_payload_mode(source_ptr, source_len, allow_latex, allow_mermaid, PayloadMode::Full);
+  return render_with_payload_mode(source_ptr, source_len, allow_latex, allow_mermaid, PayloadMode::Full, false);
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -825,14 +1005,16 @@ int markdown_render_profile(const char* source_ptr, int source_len, int allow_la
     set_error(ErrorCode::InvalidArgumentCount, to_error_string(ErrorCode::InvalidArgumentCount));
     return 0;
   }
-  const auto mode = payload_mode == 3
+  const bool already_normalized = (payload_mode & 0x100) != 0;
+  const int base_mode = payload_mode & 0xFF;
+  const auto mode = base_mode == 3
     ? PayloadMode::Chunks
-    : payload_mode == 2
+    : base_mode == 2
     ? PayloadMode::HtmlOnly
-    : payload_mode == 1
+    : base_mode == 1
       ? PayloadMode::Summary
       : PayloadMode::Full;
-  return render_with_payload_mode(source_ptr, source_len, allow_latex, allow_mermaid, mode);
+  return render_with_payload_mode(source_ptr, source_len, allow_latex, allow_mermaid, mode, already_normalized);
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -936,6 +1118,7 @@ int get_last_features_len() {
 
 EMSCRIPTEN_KEEPALIVE
 const char* markdown_get_last_placeholders_ptr() {
+  ensure_placeholders_json_built();
   return ptr_or_empty(g_last_placeholders_payload);
 }
 
@@ -946,6 +1129,7 @@ const char* get_last_placeholders_ptr() {
 
 EMSCRIPTEN_KEEPALIVE
 int markdown_get_last_placeholders_len() {
+  ensure_placeholders_json_built();
   return static_cast<int>(g_last_placeholders_payload.size());
 }
 
@@ -1021,6 +1205,21 @@ int markdown_get_last_chunks_meta_len() {
 EMSCRIPTEN_KEEPALIVE
 const std::uint32_t* markdown_get_last_chunks_utf16_ptr() {
   return g_last_chunks_utf16.empty() ? nullptr : g_last_chunks_utf16.data();
+}
+
+EMSCRIPTEN_KEEPALIVE
+std::uint32_t markdown_get_last_source_hash() {
+  return g_last_source_hash;
+}
+
+EMSCRIPTEN_KEEPALIVE
+const std::uint32_t* markdown_get_last_placeholders_meta_ptr() {
+  return g_last_placeholders_meta.empty() ? nullptr : g_last_placeholders_meta.data();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int markdown_get_last_placeholders_meta_len() {
+  return static_cast<int>(g_last_placeholders_meta.size());
 }
 
 } // extern "C"

@@ -12,6 +12,7 @@ namespace {
 std::string g_syntax_json;
 std::string g_syntax_kinds_json;
 std::vector<std::uint32_t> g_syntax_tape;
+std::vector<std::uint32_t> g_anchor_owners_rows;
 std::vector<fsusblog::wasm::markdown::syntax_node> g_last_nodes;
 bool g_syntax_json_built = true;
 
@@ -364,6 +365,31 @@ const char* markdown_syntax_json_ptr() {
 int markdown_syntax_json_len() {
   ensure_syntax_json_built();
   return static_cast<int>(g_syntax_json.size());
+}
+
+int markdown_anchor_owners_collect(const char* source_ptr, int source_len) {
+  if (source_ptr == nullptr || source_len < 0) {
+    g_anchor_owners_rows.clear();
+    return -1;
+  }
+  const auto owners = fsusblog::wasm::markdown::collect_anchor_owner_blocks(
+    std::string_view(source_ptr, static_cast<std::size_t>(source_len)));
+  g_anchor_owners_rows.clear();
+  g_anchor_owners_rows.reserve(owners.size() * 3);
+  for (const auto& owner : owners) {
+    g_anchor_owners_rows.push_back(static_cast<std::uint32_t>(owner.kind));
+    g_anchor_owners_rows.push_back(static_cast<std::uint32_t>(owner.range.start_offset));
+    g_anchor_owners_rows.push_back(static_cast<std::uint32_t>(owner.range.end_offset));
+  }
+  return static_cast<int>(owners.size());
+}
+
+const std::uint32_t* markdown_anchor_owners_ptr() {
+  return g_anchor_owners_rows.empty() ? nullptr : g_anchor_owners_rows.data();
+}
+
+int markdown_anchor_owners_len() {
+  return static_cast<int>(g_anchor_owners_rows.size());
 }
 
 }

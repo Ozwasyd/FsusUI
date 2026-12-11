@@ -50,13 +50,6 @@ export const useTableState = (
     treeExpandedKeys.value = collectTreeParentKeys(props.data, props.rowKey, props.childrenKey)
   }
 
-  watch(
-    () => props.expandedRowKeys,
-    (keys) => {
-      if (keys) internalExpanded.value = new Set(keys)
-    },
-  )
-
   const expandedSet = computed(() =>
     props.expandedRowKeys ? new Set(props.expandedRowKeys) : internalExpanded.value,
   )

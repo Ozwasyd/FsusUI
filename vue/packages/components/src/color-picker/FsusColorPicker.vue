@@ -134,14 +134,38 @@ const bindDrag = (el: HTMLElement | null, update: (rx: number, ry: number) => vo
   const top = rect.top
   const w = rect.width || 1
   const h = rect.height || 1
-  const compute = (ev: PointerEvent) => {
-    const rx = Math.min(1, Math.max(0, (ev.clientX - left) / w))
-    const ry = Math.min(1, Math.max(0, (ev.clientY - top) / h))
+  const compute = (clientX: number, clientY: number) => {
+    const rx = Math.min(1, Math.max(0, (clientX - left) / w))
+    const ry = Math.min(1, Math.max(0, (clientY - top) / h))
     update(rx, ry)
   }
-  compute(e)
-  const onMove = (ev: PointerEvent) => compute(ev)
+  compute(e.clientX, e.clientY)
+  let rafId = 0
+  let pendingX = e.clientX
+  let pendingY = e.clientY
+  let hasPending = false
+  const flushDrag = () => {
+    rafId = 0
+    if (!hasPending) return
+    hasPending = false
+    compute(pendingX, pendingY)
+  }
+  const onMove = (ev: PointerEvent) => {
+    pendingX = ev.clientX
+    pendingY = ev.clientY
+    hasPending = true
+    if (typeof requestAnimationFrame === 'function') {
+      if (rafId === 0) rafId = requestAnimationFrame(flushDrag)
+    } else {
+      flushDrag()
+    }
+  }
   const cleanup = () => {
+    if (rafId !== 0 && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId)
+      rafId = 0
+    }
+    flushDrag()
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', cleanup)
     window.removeEventListener('pointercancel', cleanup)

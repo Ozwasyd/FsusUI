@@ -125,9 +125,27 @@ export const searchMarkdownStableProjection = (
   const normalizedQuery = queryAscii ? query : query.normalize('NFC')
   const qLen = normalizedQuery.length
 
-  // Fast path: when source is pure ASCII (already in NFC), perform a single
-  // indexOf sweep over source instead of slicing + calling .normalize('NFC') per node!
-  if (queryAscii && isPureAscii(source)) {
+  // Unicode UAX #15 guaranteed NFC-invariant fast check: ASCII (<= 0x7F),
+  // CJK punctuation (0x3000..0x303F), and CJK Unified Ideographs (0x4E00..0x9FFF)
+  // all have NFC_QC=Yes and Canonical_Combining_Class=0.
+  const isNfcSafe = (value: string): boolean => {
+    for (let i = 0; i < value.length; i += 1) {
+      const c = value.charCodeAt(i)
+      if (
+        c <= 0x7f ||
+        (c >= 0x4e00 && c <= 0x9fff) ||
+        (c >= 0x3000 && c <= 0x303f)
+      ) {
+        continue
+      }
+      return false
+    }
+    return true
+  }
+
+  // Fast path: when source and query are NFC-invariant (ASCII or CJK Unified Ideographs),
+  // perform a single indexOf sweep over source instead of slicing + calling .normalize('NFC') per node!
+  if ((queryAscii || isNfcSafe(normalizedQuery)) && isNfcSafe(source)) {
     const firstHit = source.indexOf(normalizedQuery)
     if (firstHit === -1) return Object.freeze([])
     const hits: MarkdownSearchHit[] = []
@@ -157,7 +175,7 @@ export const searchMarkdownStableProjection = (
   for (let i = 0; i < nodes.length; i += 1) {
     const node = nodes[i]!
     const slice = source.slice(node.normalizedRange.start, node.normalizedRange.end)
-    const matched = isPureAscii(slice)
+    const matched = isNfcSafe(slice)
       ? slice.includes(normalizedQuery)
       : slice.normalize('NFC').includes(normalizedQuery)
     if (matched) {

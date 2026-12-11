@@ -13,25 +13,26 @@ endif()
 
 add_executable(ep_wasm src/ep_wasm.cpp)
 
-# ── Emscripten 链接选项 ──────────────────────────────────
+# ── Emscripten 链接选项（纯 C ABI，零 embind/RTTI/文件系统开销）────────
 target_link_options(ep_wasm PRIVATE
-
-  # 使用 embind，支持 ES Module 输出
-  "-lembind"
+  "--no-entry"
 
   # 输出为 ES Module（.mjs）
   "-sENVIRONMENT=web,worker"
   "-sEXPORT_ES6=1"
   "-sMODULARIZE=1"
   "-sEXPORT_NAME=createEpWasm"
-  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_sort_numbers_buffer','_sort_number_indices_buffer','_sort_ascii_indices_buffer','_estimate_row_heights_buffer','_filter_ascii_indices_buffer','_filter_ascii_candidate_indices_buffer']"
+  "-sFILESYSTEM=0"
+  "-sEXIT_RUNTIME=0"
+  "-sMALLOC=emmalloc"
+  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_ep_wasm_version_ptr','_ep_wasm_version_len','_sort_numbers_buffer','_sort_number_indices_buffer','_sort_ascii_indices_buffer','_estimate_row_heights_buffer','_filter_ascii_indices_buffer','_filter_ascii_indices_monotonic_buffer','_filter_ascii_candidate_indices_buffer','_search_raw_ascii_buffer']"
   "-sEXPORTED_RUNTIME_METHODS=['HEAPU8','HEAP32','HEAPU32','HEAPF64']"
 
-  # 内存配置：初始 4 MB，最大 256 MB，允许增长
-  "-sINITIAL_MEMORY=4MB"
+  # 内存配置：初始 1 MB（按需增长至 256 MB），栈 64 KB
+  "-sINITIAL_MEMORY=1MB"
   "-sMAXIMUM_MEMORY=256MB"
   "-sALLOW_MEMORY_GROWTH=1"
-  "-sTOTAL_STACK=1MB"
+  "-sSTACK_SIZE=65536"
 
   # 优化：O3 + LTO + SIMD128（ES2022 目标浏览器均支持）
   "-O3"
@@ -47,6 +48,8 @@ target_compile_options(ep_wasm PRIVATE
   "-flto"
   "-msimd128"
   "-fno-exceptions"
+  "-fno-rtti"
+  "-fvisibility=hidden"
 
   # 严格模式编译
   "-Wall"

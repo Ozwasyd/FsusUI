@@ -72,23 +72,34 @@ public class FsusAvatar : ContentControl
 
   protected override Size ArrangeOverride(Size finalSize)
   {
-    foreach (var child in this.GetVisualChildren().OfType<Control>())
+    var size = Size;
+    var rect = new Rect(0, 0, size, size);
+    var children = VisualChildren;
+    for (var i = 0; i < children.Count; i += 1)
     {
-      child.Measure(new Size(Size, Size));
-      child.Arrange(new Rect(0, 0, Size, Size));
+      if (children[i] is Control child)
+      {
+        child.Arrange(rect);
+      }
     }
 
-    return new Size(Size, Size);
+    return new Size(size, size);
   }
 
   protected override Size MeasureOverride(Size availableSize)
   {
-    foreach (var child in this.GetVisualChildren().OfType<Control>())
+    var size = Size;
+    var measureSize = new Size(size, size);
+    var children = VisualChildren;
+    for (var i = 0; i < children.Count; i += 1)
     {
-      child.Measure(new Size(Size, Size));
+      if (children[i] is Control child)
+      {
+        child.Measure(measureSize);
+      }
     }
 
-    return new Size(Size, Size);
+    return measureSize;
   }
 
   protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
