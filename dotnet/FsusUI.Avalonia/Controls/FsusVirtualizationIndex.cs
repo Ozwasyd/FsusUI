@@ -5,7 +5,7 @@ namespace FsusUI.Avalonia.Controls;
 
 internal sealed class FsusVariableSizeIndex
 {
-  private double[] tree = [0d];
+  private double[]? tree;
   private int count;
   private double estimatedSize = 1d;
   private double totalDeviation;
@@ -25,21 +25,25 @@ internal sealed class FsusVariableSizeIndex
     count = itemCount;
     estimatedSize = estimate;
     totalDeviation = 0d;
-    var required = count + 1;
-    if (tree.Length < required)
-    {
-      tree = new double[required];
-    }
-    else
-    {
-      Array.Clear(tree, 0, required);
-    }
+    // Estimated rows have zero deviation, so they need no backing tree.
+    var previousTree = tree;
+    tree = null;
 
     foreach (var (index, size) in measurements)
     {
       if (index >= 0 && index < count)
       {
-        Add(index, Math.Max(1d, size) - estimatedSize);
+        var delta = Math.Max(1d, size) - estimatedSize;
+        if (delta == 0d)
+        {
+          continue;
+        }
+        if (tree is null && previousTree is not null && previousTree.Length > count)
+        {
+          Array.Clear(previousTree, 0, count + 1);
+          tree = previousTree;
+        }
+        Add(index, delta);
       }
     }
   }
@@ -51,41 +55,54 @@ internal sealed class FsusVariableSizeIndex
       return;
     }
 
-    Add(index, Math.Max(1d, nextSize) - Math.Max(1d, previousSize));
+    var delta = Math.Max(1d, nextSize) - Math.Max(1d, previousSize);
+    if (delta != 0d)
+    {
+      Add(index, delta);
+    }
   }
 
   public double PrefixSize(int exclusiveIndex)
   {
     var bounded = Math.Clamp(exclusiveIndex, 0, count);
-    var deviation = 0d;
-    var steps = 0;
+    LastLookupSteps = BitOperations.PopCount((uint)bounded);
     var localTree = tree;
-    for (var cursor = bounded; cursor > 0; cursor -= cursor & -cursor)
+    if (localTree is null)
     {
-      deviation += localTree[cursor];
-      steps++;
+      return bounded * estimatedSize;
     }
 
-    LastLookupSteps = steps;
+    var deviation = 0d;
+    for (var cursor = bounded; cursor > 0; cursor &= cursor - 1)
+    {
+      deviation += localTree[cursor];
+    }
+
     return bounded * estimatedSize + deviation;
   }
 
   public int FindIndex(double offset)
   {
-    if (count == 0)
+    var localCount = count;
+    if (localCount == 0)
     {
       LastLookupSteps = 0;
       return 0;
     }
 
     var target = Math.Max(0d, offset);
+    var depth = BitOperations.Log2((uint)localCount);
+    LastLookupSteps = depth + 1;
+    var localTree = tree;
+    if (localTree is null)
+    {
+      return FindEstimatedIndex(target);
+    }
+
     var index = 0;
     var deviation = 0d;
-    var bit = 1 << BitOperations.Log2((uint)count);
-    var steps = 0;
-    var localTree = tree;
+    var bit = 1 << depth;
     var est = estimatedSize;
-    var localCount = count;
     while (bit != 0)
     {
       var candidate = index + bit;
@@ -101,11 +118,30 @@ internal sealed class FsusVariableSizeIndex
       }
 
       bit >>= 1;
-      steps++;
     }
 
-    LastLookupSteps = steps;
-    return Math.Clamp(index, 0, localCount - 1);
+    return Math.Min(index, localCount - 1);
+  }
+
+  private int FindEstimatedIndex(double target)
+  {
+    if (!(target >= estimatedSize))
+    {
+      return 0;
+    }
+    if (target >= count * estimatedSize)
+    {
+      return count - 1;
+    }
+
+    var index = (int)(target / estimatedSize);
+    // Division can round across a row boundary. Compare with the same rounded
+    // prefix products as the measured lookup to resolve the adjacent row.
+    if (index * estimatedSize > target)
+    {
+      return index - 1;
+    }
+    return (index + 1) * estimatedSize <= target ? index + 1 : index;
   }
 
   public double TotalSize => count * estimatedSize + totalDeviation;
@@ -114,7 +150,7 @@ internal sealed class FsusVariableSizeIndex
   private void Add(int index, double delta)
   {
     totalDeviation += delta;
-    var localTree = tree;
+    var localTree = tree ??= new double[count + 1];
     var localCount = count;
     for (var cursor = index + 1; cursor <= localCount; cursor += cursor & -cursor)
     {

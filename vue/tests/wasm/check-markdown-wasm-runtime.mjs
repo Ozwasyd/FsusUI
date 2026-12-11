@@ -47,6 +47,9 @@ async function renderWithKind(kind) {
   const alloc = pickExport(raw, 'markdown_alloc_buffer')
   const free = pickExport(raw, 'markdown_free_buffer')
 
+  const missingReference = `${'!['.repeat(128)}text][${'missing label '.repeat(128)}]`
+  const spacedReference = `\t GUIDE${' '.repeat(200)}PART \t`
+  const bracketReference = '[[inside'
   const source = [
     '# Markdown Wasm',
     '',
@@ -75,6 +78,10 @@ async function renderWithKind(kind) {
       .map((id) => getMarkdownXssSource(xssCorpus, id))
       .join(' '),
     'Reference [link][docs], collapsed [docs][], autolink <https://example.com/auto>, ~~removed~~, and ``code ` tick``.',
+    `Keep ${missingReference} literal, then resolve [later][ DOCS ] and [outer [DOCS][].`,
+    'Resolve a collapsed image inside ![outer ![ASSET][].',
+    `Normalize a collapsed label inside ${'['.repeat(128)}[${spacedReference}][].`,
+    `Resolve a bracketed label inside ${'['.repeat(160)}[${bracketReference}][].`,
     '',
     'Setext Heading',
     '--------------',
@@ -103,6 +110,9 @@ async function renderWithKind(kind) {
     '[^fn2]: This is the second footnote.',
     '[docs]: https://example.com/docs',
     '[asset]: /images/example.png',
+    '[guide part]: /guide',
+    `[${'unrelated'.repeat(64)}]: /unused`,
+    `[${bracketReference}]: /brackets`,
     '![Reference image][asset]',
     '',
     '| 编号 | 语言         | 示例                          |  方向 | 备注              |',
@@ -238,6 +248,32 @@ async function renderWithKind(kind) {
     assert(
       html.includes('<a href="https://example.com/docs"'),
       `[markdown-wasm-runtime] missing reference link: ${kind}`,
+    )
+    const referenceLink =
+      '<a href="https://example.com/docs" rel="noopener noreferrer" target="_blank">'
+    assert(
+      html.includes(
+        `Keep ${missingReference} literal, then resolve ${referenceLink}later</a> and [outer ${referenceLink}DOCS</a>.`,
+      ),
+      `[markdown-wasm-runtime] unresolved reference changed later link resolution: ${kind}`,
+    )
+    assert(
+      html.includes(
+        'inside ![outer <img loading="lazy" decoding="async" referrerpolicy="no-referrer" src="/images/example.png" alt="ASSET" />.',
+      ),
+      `[markdown-wasm-runtime] unresolved collapsed label hid a valid image: ${kind}`,
+    )
+    assert(
+      html.includes(
+        `inside ${'['.repeat(128)}<a href="/guide" rel="noopener noreferrer" target="_blank">${spacedReference}</a>.`,
+      ),
+      `[markdown-wasm-runtime] collapsed label bound changed whitespace normalization: ${kind}`,
+    )
+    assert(
+      html.includes(
+        `inside ${'['.repeat(160)}<a href="/brackets" rel="noopener noreferrer" target="_blank">${bracketReference}</a>.`,
+      ),
+      `[markdown-wasm-runtime] collapsed label bound skipped a valid bracketed label: ${kind}`,
     )
     assert(
       html.includes('<a href="https://example.com/auto"'),

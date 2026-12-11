@@ -24,6 +24,7 @@ import type { MarkdownEditorSelection } from '../markdown-editor-transaction'
 import {
   calculateMarkdownSourceAnchorY,
   type MarkdownEditorFocusState,
+  type MarkdownEditorSourceAnchorPrefix,
   type MarkdownEditorWritingAidsController,
   type MarkdownEditorWritingAidsOptions,
   type MarkdownEditorWritingAidsState,
@@ -142,6 +143,8 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
     | null
     | undefined
   let typewriterMeasureFont = ''
+  let typewriterFontReady: Promise<FontFaceSet> | undefined
+  let typewriterLinePrefix: MarkdownEditorSourceAnchorPrefix | undefined
   const typewriterWidthCache = new Map<string, number>()
   let viewportHeightNext: number | null = null
   let viewportTrigger: MarkdownLiveLayoutTrigger | null = null
@@ -334,6 +337,17 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
     if (typewriterMeasureFont !== font) {
       typewriterMeasureFont = font
       typewriterWidthCache.clear()
+      typewriterLinePrefix = undefined
+    }
+    const fonts = textarea.ownerDocument.fonts
+    const fontReady = fonts?.ready
+    const fontsLoading = fonts?.status === 'loading'
+    if (typewriterFontReady !== fontReady || fontsLoading) {
+      typewriterFontReady = fontReady
+      typewriterLinePrefix = undefined
+    }
+    if (!fontsLoading) {
+      typewriterLinePrefix ??= { source: '', inlineSize: 0, visualLine: 0 }
     }
     typewriterTextContext.font = font
     const inlineSize =
@@ -350,14 +364,17 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
       typewriterWidthCache.set(text, width)
       return width
     }
-    return calculateMarkdownSourceAnchorY({
-      caretSourceOffset: getSelection().end,
-      inlineSize,
-      lineHeight,
-      measureTextWidth,
-      paddingBlockStart: parseCssLength(style, 'padding-block-start'),
-      source: getSource(),
-    })
+    return calculateMarkdownSourceAnchorY(
+      {
+        caretSourceOffset: getSelection().end,
+        inlineSize,
+        lineHeight,
+        measureTextWidth,
+        paddingBlockStart: parseCssLength(style, 'padding-block-start'),
+        source: getSource(),
+      },
+      typewriterLinePrefix,
+    )
   }
 
   const applyTypewriterScroll = (
@@ -574,6 +591,7 @@ export function useEditorLiveViewport(options: UseEditorLiveViewportOptions) {
   const refreshTypewriterResizeObserver = () => {
     typewriterResizeObserver?.disconnect()
     typewriterResizeObserver = null
+    typewriterLinePrefix = undefined
     const textarea = textareaRef.value
     if (
       !resolvedWritingAids.value.typewriter ||

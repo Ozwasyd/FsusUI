@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { defineComponent, h, nextTick, ref } from 'vue'
+import { defineComponent, h, nextTick, reactive, ref } from 'vue'
 import {
   FsusCarousel,
   FsusCarouselItem,
@@ -325,6 +325,52 @@ describe('FsusUI 2.0 Advanced Component Upgrades', () => {
       expect(wrapper.text()).not.toContain('Child 3')
     })
 
+    it('preserves checked and half-checked event ordering across nested branches', async () => {
+      const wrapper = mount(FsusTree, {
+        props: {
+          checkable: true,
+          defaultExpandAll: true,
+          data: [
+            {
+              id: 'root',
+              label: 'Root',
+              children: [
+                {
+                  id: 'left',
+                  label: 'Left',
+                  children: [
+                    { id: 'a', label: 'A' },
+                    { id: 'b', label: 'B' },
+                    { id: 'disabled', label: 'Disabled', disabled: true },
+                  ],
+                },
+                { id: 'right', label: 'Right' },
+              ],
+            },
+          ],
+        },
+      })
+      const boxes = wrapper.findAll('.fsus-tree__checkbox')
+      const toggle = async (index: number, checked: string[], indeterminate: string[]) => {
+        await boxes[index]!.trigger('change')
+        expect(wrapper.emitted('check')?.at(-1)?.[1]).toEqual({
+          checkedKeys: checked,
+          halfCheckedKeys: indeterminate,
+        })
+        const keys = wrapper.emitted<[string[]]>('update:checkedKeys')?.at(-1)?.[0]
+        await wrapper.setProps({ checkedKeys: keys })
+      }
+
+      await toggle(2, ['a'], ['left', 'root'])
+      await toggle(3, ['a', 'b', 'left'], ['root'])
+      await toggle(5, ['a', 'b', 'left', 'right', 'root'], [])
+      await toggle(2, ['b', 'right'], ['left', 'root'])
+      await toggle(3, ['right'], ['root'])
+      await toggle(5, [], [])
+      expect(boxes[4]!.attributes('disabled')).toBeDefined()
+      wrapper.unmount()
+    })
+
     it('supports async lazy loading and drag-and-drop reordering', async () => {
       const loadFn = vi.fn(async (node: FsusTreeNode) => [{ id: `${node.id}-sub`, label: 'Loaded Child', isLeaf: true }])
       const lazyTree = mount(FsusTree, {
@@ -355,6 +401,42 @@ describe('FsusUI 2.0 Advanced Component Upgrades', () => {
   })
 
   describe('FsusSelect allowCreate, remote debounce + stale guard, collapseTags', () => {
+    it('refines local search while preserving order, exact values, and reactive option edits', async () => {
+      const options = reactive([
+        { value: 'first', label: 'Alpha north' },
+        { value: 'middle', label: 'Beta' },
+        { value: 'last', label: 'Alpha south' },
+        { value: 'alphaZ', label: 'Gamma' },
+        ...Array.from({ length: 28 }, (_, i) => ({ value: `other-${i}`, label: `Other ${i}` })),
+      ])
+      const wrapper = mount(FsusSelect, {
+        props: { options, filterable: true, allowCreate: true, teleported: false },
+      })
+      await wrapper.get('[role="combobox"]').trigger('click')
+      const search = wrapper.get('input[type="search"]')
+      const labels = () =>
+        wrapper.findAll('[role="option"]:not([data-created])').map((entry) => entry.text())
+
+      await search.setValue(' Alpha ')
+      expect(labels()).toEqual(['Alpha north', 'Alpha south'])
+      await search.setValue('alpha n')
+      expect(labels()).toEqual(['Alpha north'])
+      await search.setValue('alpha')
+      expect(labels()).toEqual(['Alpha north', 'Alpha south'])
+      await search.setValue('AlphaZ')
+      expect(labels()).toEqual([])
+      expect(wrapper.find('[data-created]').exists()).toBe(false)
+
+      options[1]!.label = 'AlphaZ line'
+      await nextTick()
+      expect(labels()).toEqual(['AlphaZ line'])
+      await search.setValue('AlphaZ line')
+      expect(wrapper.find('[data-created]').exists()).toBe(false)
+      await search.setValue('AlphaZ new')
+      expect(wrapper.find('[data-created]').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
     it('creates new option on allowCreate and collapses multi-select tags', async () => {
       const selected = ref<string[]>(['a', 'b'])
       const wrapper = mount(FsusSelect, {

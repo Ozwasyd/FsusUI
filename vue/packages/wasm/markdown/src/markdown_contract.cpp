@@ -110,6 +110,9 @@ struct document_tables {
   flat_sv_index footnote_def_index;
   std::vector<reference_def> reference_defs;
   flat_sv_index reference_def_index;
+  std::size_t max_reference_label_length = 0;
+  std::size_t counted_reference_defs = 0;
+  std::size_t max_reference_label_openers = 0;
   std::size_t block_depth = 0;
   std::size_t inline_depth = 0;
 
@@ -172,6 +175,17 @@ struct document_tables {
     const arena_slice u = intern(url);
     reference_defs.push_back({lbl, u});
     reference_def_index.insert_new(idx, view(lbl), key_at);
+    max_reference_label_length = std::max(max_reference_label_length, normalized_label.size());
+  }
+
+  std::size_t reference_label_opener_limit() {
+    // New definitions append to this list. A duplicate only changes the URL.
+    while (counted_reference_defs < reference_defs.size()) {
+      const auto label = view(reference_defs[counted_reference_defs++].label);
+      const auto openers = static_cast<std::size_t>(std::count(label.begin(), label.end(), '['));
+      max_reference_label_openers = std::max(max_reference_label_openers, openers);
+    }
+    return max_reference_label_openers;
   }
 
   bool find_reference_url(std::string_view normalized_label, std::string_view& out_url) const noexcept {
@@ -445,14 +459,48 @@ std::size_t normalize_reference_label_into(std::string_view input, char* dest) n
   return out_len;
 }
 
+std::size_t earliest_reference_label_suffix(std::string_view label, std::size_t max_length) {
+  if (label.size() <= max_length) {
+    return 0;
+  }
+  std::size_t offset = trim_right(label).size();
+  std::size_t length = 0;
+  while (offset > 0) {
+    if (is_space(label[offset - 1])) {
+      do {
+        --offset;
+      } while (offset > 0 && is_space(label[offset - 1]));
+      if (offset == 0) {
+        break;
+      }
+      ++length;
+    }
+    if (++length > max_length) {
+      return offset;
+    }
+    --offset;
+  }
+  return 0;
+}
+
+[[gnu::cold, gnu::noinline]]
+std::size_t earliest_reference_opener_suffix(std::string_view label, document_tables& tables) {
+  const std::size_t limit = tables.reference_label_opener_limit();
+  std::size_t openers = 0;
+  // Label normalization never removes a literal opening bracket.
+  for (std::size_t offset = label.size(); offset > 0; --offset) {
+    if (label[offset - 1] == '[' && ++openers > limit) {
+      return offset;
+    }
+  }
+  return 0;
+}
+
 bool find_reference_url(
   const document_tables& tables,
   std::string_view label,
   std::string_view& url_out
 ) {
-  if (tables.reference_defs.empty()) {
-    return false;
-  }
   if (label.size() <= 128) {
     char stack_buf[128];
     const std::size_t n = normalize_reference_label_into(label, stack_buf);
@@ -873,6 +921,18 @@ void render_inline_into(
   document_tables& tables,
   std::string& out
 ) {
+  if (text.empty()) return;
+  // Small unformatted spans are common in link labels and emphasis bodies.
+  if (text.size() <= 24) {
+    std::size_t plain = 0;
+    while (plain < text.size() && !kInlineSpecialLut[static_cast<unsigned char>(text[plain])]) {
+      ++plain;
+    }
+    if (plain == text.size()) {
+      out.append(text);
+      return;
+    }
+  }
   if (tables.inline_depth >= kMaxMarkdownInlineDepth) {
     append_escaped_html(out, text);
     return;
@@ -883,7 +943,7 @@ void render_inline_into(
   std::size_t index = 0;
   std::size_t segment_start = 0;
 
-  // Monotone forward cursors & watermarks guarantee strict O(N) time on all unmatched delimiters.
+  // Monotone forward cursors and watermarks avoid rescanning distant delimiters.
   std::size_t next_latex_paren = 0;
   std::size_t next_latex_bracket = 0;
   std::size_t next_double_tilde = 0;
@@ -895,6 +955,8 @@ void render_inline_into(
   std::size_t next_rparen = 0;
   std::size_t cached_ref_label_end = std::string_view::npos;
   std::size_t cached_ref_end = std::string_view::npos;
+  std::size_t cached_collapsed_label_start = 0;
+  bool cached_collapsed_opener_bound = false;
   std::size_t star_fail_until[4] = {0, 0, 0, 0};
   std::size_t under_fail_until[4] = {0, 0, 0, 0};
   backtick_scan_state backtick_state;
@@ -910,6 +972,46 @@ void render_inline_into(
       cursor = text.find(target, from);
     }
     return cursor;
+  };
+
+  auto find_inline_reference = [&](std::size_t label_end, std::string_view label, std::string_view& ref_url) {
+    const bool reused_closer = cached_ref_label_end == label_end;
+    if (!reused_closer) {
+      cached_ref_label_end = label_end;
+      const std::size_t ref_start = label_end + 2;
+      cached_ref_end = text.find(']', ref_start);
+      if (cached_ref_end == std::string_view::npos) {
+        return false;
+      }
+      if (cached_ref_end != ref_start) {
+        if (find_reference_url(tables, text.substr(ref_start, cached_ref_end - ref_start), ref_url)) {
+          // The caller consumes the closer on a hit.
+          return true;
+        }
+        // Other openings with this closer use the same explicit reference label.
+        cached_ref_end = std::string_view::npos;
+        return false;
+      }
+      // Subsequent openings only shorten this collapsed reference's normalized suffix.
+      cached_collapsed_label_start = static_cast<std::size_t>(label.data() - data) +
+        earliest_reference_label_suffix(label, tables.max_reference_label_length);
+      cached_collapsed_opener_bound = false;
+    } else if (cached_ref_end == std::string_view::npos) {
+      return false;
+    }
+    const auto label_start = static_cast<std::size_t>(label.data() - data);
+    if (label_start < cached_collapsed_label_start) {
+      return false;
+    }
+    if (reused_closer && !cached_collapsed_opener_bound && label.size() > 128) {
+      cached_collapsed_opener_bound = true;
+      const std::size_t skip = earliest_reference_opener_suffix(label, tables);
+      if (skip != 0) {
+        cached_collapsed_label_start = label_start + skip;
+        return false;
+      }
+    }
+    return find_reference_url(tables, label, ref_url);
   };
 
 #ifdef __wasm_simd128__
@@ -1112,25 +1214,14 @@ void render_inline_into(
             continue;
           }
         } else if (label_end + 1 < len && data[label_end + 1] == '[' && !tables.reference_defs.empty()) {
-          if (cached_ref_label_end != label_end) {
-            cached_ref_label_end = label_end;
-            cached_ref_end = text.find(']', label_end + 2);
-          }
-          if (cached_ref_end != std::string_view::npos) {
-            const std::size_t ref_end = cached_ref_end;
-            const std::string_view alt = text.substr(index + 2, label_end - index - 2);
-            std::string_view ref_label = text.substr(label_end + 2, ref_end - label_end - 2);
-            if (ref_label.empty()) {
-              ref_label = alt;
-            }
-            std::string_view ref_url;
-            if (find_reference_url(tables, ref_label, ref_url)) {
-              flush_segment(index);
-              append_image(out, alt, ref_url, request.base_url);
-              index = ref_end + 1;
-              segment_start = index;
-              continue;
-            }
+          const std::string_view alt = text.substr(index + 2, label_end - index - 2);
+          std::string_view ref_url;
+          if (find_inline_reference(label_end, alt, ref_url)) {
+            flush_segment(index);
+            append_image(out, alt, ref_url, request.base_url);
+            index = cached_ref_end + 1;
+            segment_start = index;
+            continue;
           }
         }
       }
@@ -1149,29 +1240,18 @@ void render_inline_into(
             continue;
           }
         } else if (label_end + 1 < len && data[label_end + 1] == '[' && !tables.reference_defs.empty()) {
-          if (cached_ref_label_end != label_end) {
-            cached_ref_label_end = label_end;
-            cached_ref_end = text.find(']', label_end + 2);
-          }
-          if (cached_ref_end != std::string_view::npos) {
-            const std::size_t ref_end = cached_ref_end;
-            const std::string_view label = text.substr(index + 1, label_end - index - 1);
-            std::string_view ref_label = text.substr(label_end + 2, ref_end - label_end - 2);
-            if (ref_label.empty()) {
-              ref_label = label;
-            }
-            std::string_view ref_url;
-            if (find_reference_url(tables, ref_label, ref_url)) {
-              flush_segment(index);
-              out.append("<a href=\"");
-              append_resolved_url(out, request.base_url, ref_url);
-              out.append("\" rel=\"noopener noreferrer\" target=\"_blank\">");
-              render_inline_into(label, request, tables, out);
-              out.append("</a>");
-              index = ref_end + 1;
-              segment_start = index;
-              continue;
-            }
+          const std::string_view label = text.substr(index + 1, label_end - index - 1);
+          std::string_view ref_url;
+          if (find_inline_reference(label_end, label, ref_url)) {
+            flush_segment(index);
+            out.append("<a href=\"");
+            append_resolved_url(out, request.base_url, ref_url);
+            out.append("\" rel=\"noopener noreferrer\" target=\"_blank\">");
+            render_inline_into(label, request, tables, out);
+            out.append("</a>");
+            index = cached_ref_end + 1;
+            segment_start = index;
+            continue;
           }
         }
       }

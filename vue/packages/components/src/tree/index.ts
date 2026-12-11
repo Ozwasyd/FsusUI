@@ -429,33 +429,47 @@ export const FsusTree = defineComponent({
       }
       applySubtree(node)
 
-      // O(depth) upward propagation along ancestors only (instead of full-tree rescan)
       const { nodeMap, parentMap } = treeIndex.value
+      let child = nodeMap.get(node.id) ?? node
       let parentId = parentMap.get(node.id) ?? null
-      while (parentId !== null) {
+      while (parentId !== null && (next.size > 0 || halfChecked.size > 0)) {
         const parent = nodeMap.get(parentId)
         if (!parent) break
-        const kids = getNodeChildren(parent)
-        let activeCount = 0
-        let checkedCount = 0
-        let hasIndeterminate = false
-        for (let i = 0; i < kids.length; i += 1) {
-          const k = kids[i]!
-          if (k.disabled) continue
-          activeCount += 1
-          if (next.has(k.id)) checkedCount += 1
-          else if (halfChecked.has(k.id)) hasIndeterminate = true
+        let someChecked = false
+        let someUnchecked = false
+        if (!child.disabled) {
+          const checked = next.has(child.id)
+          someChecked = checked || halfChecked.has(child.id)
+          someUnchecked = !checked
         }
-        if (activeCount > 0) {
-          if (checkedCount === activeCount) {
+
+        // Seed from the changed child, then stop once the parent is known to be mixed.
+        if (!someChecked || !someUnchecked) {
+          const siblings = getNodeChildren(parent)
+          for (let i = 0; i < siblings.length; i += 1) {
+            const sibling = siblings[i]!
+            if (sibling === child || sibling.disabled) continue
+            if (next.has(sibling.id)) {
+              someChecked = true
+            } else {
+              someUnchecked = true
+              someChecked ||= halfChecked.has(sibling.id)
+            }
+            if (someChecked && someUnchecked) break
+          }
+        }
+
+        if (someChecked || someUnchecked) {
+          if (!someUnchecked) {
             next.add(parent.id)
             halfChecked.delete(parent.id)
           } else {
             next.delete(parent.id)
-            if (checkedCount > 0 || hasIndeterminate) halfChecked.add(parent.id)
+            if (someChecked) halfChecked.add(parent.id)
             else halfChecked.delete(parent.id)
           }
         }
+        child = parent
         parentId = parentMap.get(parentId) ?? null
       }
 

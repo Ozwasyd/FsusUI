@@ -13,6 +13,41 @@ namespace FsusUI.Avalonia.HeadlessTests;
 
 public class FsusVirtualizationHeadlessTests
 {
+  [Fact]
+  public void VariableSizeIndexGrowsWithEstimatesAndAppliesTheFirstDeviation()
+  {
+    const double estimate = 32.1;
+    const int row = 50_000;
+    const int itemCount = 1_000_000;
+    var index = new FsusVariableSizeIndex();
+    var measurements = new Dictionary<int, double> { [row] = estimate };
+    index.Ensure(100, estimate, measurements);
+
+    var startBytes = GC.GetAllocatedBytesForCurrentThread();
+    index.Ensure(itemCount, estimate, measurements);
+    index.Update(row, estimate, estimate);
+    var allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - startBytes;
+
+    Assert.InRange(allocatedBytes, 0, 32 * 1024);
+    Assert.Equal(itemCount * estimate, index.TotalSize);
+    Assert.Equal(2, index.FindIndex(Math.BitDecrement(3 * estimate)));
+    Assert.Equal(1021, index.FindIndex(1021 * estimate));
+    Assert.Equal(0, index.FindIndex(double.NaN));
+    Assert.Equal(itemCount - 1, index.FindIndex(double.PositiveInfinity));
+    var rowTop = index.PrefixSize(row);
+    Assert.Equal(row - 1, index.FindIndex(Math.BitDecrement(rowTop)));
+    Assert.Equal(row, index.FindIndex(rowTop));
+
+    index.Update(row, estimate, estimate + 8);
+    Assert.Equal((row + 1) * estimate + 8, index.PrefixSize(row + 1));
+    Assert.Equal(row, index.FindIndex(rowTop + estimate + 4));
+    Assert.Equal(itemCount * estimate + 8, index.TotalSize);
+
+    index.Ensure(row, estimate, measurements);
+    Assert.Equal(rowTop, index.TotalSize);
+    Assert.Equal(row - 1, index.FindIndex(rowTop));
+  }
+
   [AvaloniaFact]
   public void VirtualListRealizesFixedAndVariableWindowsWithMeasurementCacheAndRecycling()
   {

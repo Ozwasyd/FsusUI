@@ -47,6 +47,11 @@ export interface FsusSelectOption {
   created?: boolean
 }
 
+interface SearchableOption {
+  opt: FsusSelectOption
+  lowerLabel: string
+}
+
 interface SelectSlotContext {
   registerOption: (opt: FsusSelectOption) => void
   isSelected: (val: FsusSelectPrimitive) => boolean
@@ -280,22 +285,21 @@ export const FsusSelect = defineComponent({
     })
 
     const searchableOptions = computed(() => {
-      if (props.remote || !(props.filterable || props.allowCreate)) return null
+      const allowCreate = props.allowCreate
+      if (props.remote || !(props.filterable || allowCreate)) return null
       const all = allOptions.value
-      const indexed: Array<{
-        opt: FsusSelectOption
-        lowerLabel: string
-        lowerValue: string
-      }> = new Array(all.length)
+      const indexed = new Array<SearchableOption>(all.length)
+      const exactValues = allowCreate ? new Set<string>() : null
       for (let i = 0; i < all.length; i += 1) {
         const opt = all[i]!
-        indexed[i] = {
-          opt,
-          lowerLabel: opt.label.toLowerCase(),
-          lowerValue: props.allowCreate ? String(opt.value).toLowerCase() : '',
-        }
+        indexed[i] = { opt, lowerLabel: opt.label.toLowerCase() }
+        if (exactValues) exactValues.add(String(opt.value).toLowerCase())
       }
-      return indexed
+      return {
+        indexed,
+        exactValues,
+        previous: null as { query: string; matches: SearchableOption[] } | null,
+      }
     })
 
     const filteredOptions = computed<FsusSelectOption[]>(() => {
@@ -319,23 +323,30 @@ export const FsusSelect = defineComponent({
         return all
       }
 
-      const indexed = searchableOptions.value
+      const index = searchableOptions.value
       const matched: FsusSelectOption[] = []
-      let hasExact = false
-      const checkCreate = props.allowCreate
-      if (indexed) {
-        for (let i = 0; i < indexed.length; i += 1) {
-          const entry = indexed[i]!
+      let hasExact = index?.exactValues?.has(q) ?? false
+      if (index) {
+        // A substring refinement can only match labels from the previous result.
+        const previous = index.previous
+        const candidates = previous && q.includes(previous.query) ? previous.matches : index.indexed
+        // Keep a second list only when it makes the next scan substantially smaller.
+        const matchLimit = Math.floor(index.indexed.length / 8)
+        let matches: SearchableOption[] | null = matchLimit > 0 ? [] : null
+        for (let i = 0; i < candidates.length; i += 1) {
+          const entry = candidates[i]!
           if (entry.lowerLabel.includes(q)) {
             matched.push(entry.opt)
-            if (checkCreate && !hasExact && entry.lowerLabel === q) hasExact = true
-          }
-          if (checkCreate && !hasExact && entry.lowerValue === q) {
-            hasExact = true
+            if (matches) {
+              if (matches.length < matchLimit) matches.push(entry)
+              else matches = null
+            }
+            if (!hasExact && index.exactValues && entry.lowerLabel === q) hasExact = true
           }
         }
+        index.previous = matches ? { query: q, matches } : null
       }
-      if (checkCreate && !hasExact) {
+      if (props.allowCreate && !hasExact) {
         matched.unshift({ value: rawQuery, label: rawQuery, created: true })
       }
       return matched

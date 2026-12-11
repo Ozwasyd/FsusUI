@@ -595,6 +595,12 @@ export interface MarkdownEditorSourceAnchorLayoutInput {
   readonly source: string
 }
 
+export interface MarkdownEditorSourceAnchorPrefix {
+  source: string
+  inlineSize: number
+  visualLine: number
+}
+
 const writingAidsWordSegmenter = /*#__PURE__*/ (() =>
   typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
     ? new Intl.Segmenter(undefined, { granularity: 'word' })
@@ -648,11 +654,17 @@ const wrappedSourceLineCount = (
 
 export const calculateMarkdownSourceAnchorY = (
   input: MarkdownEditorSourceAnchorLayoutInput,
+  prefix?: MarkdownEditorSourceAnchorPrefix,
 ) => {
   const inlineSize = Math.max(1, input.inlineSize)
   const caretEnd = Math.max(0, Math.min(input.caretSourceOffset, input.source.length))
-  let visualLine = 0
-  let lineStart = 0
+  const reusePrefix =
+    prefix &&
+    prefix.inlineSize === inlineSize &&
+    prefix.source.length <= caretEnd &&
+    input.source.startsWith(prefix.source)
+  let visualLine = reusePrefix ? prefix.visualLine : 0
+  let lineStart = reusePrefix ? prefix.source.length : 0
   while (lineStart <= caretEnd) {
     const nl = input.source.indexOf('\n', lineStart)
     const isLast = nl === -1 || nl >= caretEnd
@@ -663,8 +675,17 @@ export const calculateMarkdownSourceAnchorY = (
       inlineSize,
       input.measureTextWidth,
     )
-    visualLine += isLast ? wrapped - 1 : wrapped
-    if (isLast) break
+    if (isLast) {
+      // Only complete lines can be reused across edits on the caret line.
+      if (prefix && (!reusePrefix || lineStart !== prefix.source.length)) {
+        prefix.source = input.source.slice(0, lineStart)
+        prefix.inlineSize = inlineSize
+        prefix.visualLine = visualLine
+      }
+      visualLine += wrapped - 1
+      break
+    }
+    visualLine += wrapped
     lineStart = nl + 1
   }
   return (input.paddingBlockStart ?? 0) + visualLine * input.lineHeight
