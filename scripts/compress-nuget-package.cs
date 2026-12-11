@@ -1,3 +1,5 @@
+#:property PublishAot=false
+
 using System.IO.Compression;
 
 if (args.Length != 1)
