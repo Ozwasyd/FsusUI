@@ -573,8 +573,8 @@ const cases = [
     ],
     [
       'table-v2-fixed-column-mutated',
-      'entry.column.Fixed != FsusDataTableFixedColumn.None',
-      'entry.column.Fixed == FsusDataTableFixedColumn.None',
+      'Columns[colIndex].Fixed != FsusDataTableFixedColumn.None',
+      'Columns[colIndex].Fixed == FsusDataTableFixedColumn.None',
       'TableV2BindsTypedRowsFixedColumnsAndRealKeyboardScroll',
     ],
     [
@@ -603,8 +603,8 @@ const cases = [
     ],
     [
       'table-v2-fixed-data-mutated',
-      'Enumerable.Range(0, FixedData.Count)',
-      'Enumerable.Empty<int>()',
+      '      FrozenRowCount,\n      fixedDataList.Count,',
+      '      FrozenRowCount,\n      0,',
       'TableV2UsesFixedDataGetterAndExpandedRowCallbacks',
     ],
     [
@@ -615,8 +615,8 @@ const cases = [
     ],
     [
       'table-v2-expanded-callback-mutated',
-      'OnExpandedRowsChange?.Invoke(ExpandedRowKeys.ToArray());',
-      '_ = ExpandedRowKeys.Count;',
+      '      onExpandedRowsChange(expandedRowKeys.ToSnapshotArray());\n    }\n    return true;',
+      '      _ = expandedRowKeys.Count;\n    }\n    return true;',
       'TableV2UsesFixedDataGetterAndExpandedRowCallbacks',
     ],
     [
@@ -627,8 +627,8 @@ const cases = [
     ],
     [
       'table-v2-sort-direction-mutated',
-      'FsusSortDirection.Ascending => Data\n        .OrderBy(',
-      'FsusSortDirection.Ascending => Data\n        .OrderByDescending(',
+      'FsusTableRowSorter.SortStable(dataList, columnKey, direction)',
+      'FsusTableRowSorter.SortStable(dataList, columnKey, direction == FsusSortDirection.Ascending ? FsusSortDirection.Descending : direction)',
       'TableV2SortsTypedRowsAndReportsColumnSort',
     ],
     [
@@ -651,20 +651,20 @@ const cases = [
     ],
     [
       'table-v2-header-array-mutated',
-      'var headerHeights = (HeaderHeights.Count > 0 ? HeaderHeights : [HeaderHeight])',
-      'var headerHeights = new[] { HeaderHeight }',
+      '      if (headerHeights.Count > 0)\n      {\n        resolvedHeaderHeights',
+      '      if (headerHeights.Count > int.MaxValue)\n      {\n        resolvedHeaderHeights',
       'TableV2ContentRegionsReceiveScopedPayloads',
     ],
     [
       'table-v2-row-region-bounds-mutated',
-      'foreach (var rowIndex in realizedRows)',
-      'foreach (var rowIndex in Enumerable.Range(0, rowCount))',
+      'for (var ri = 0; ri < realizedRows.Count; ri += 1)\n      {\n        var rowIndex = realizedRows[ri];',
+      'for (var ri = 0; ri < rowCount; ri += 1)\n      {\n        var rowIndex = ri;',
       'TableV2RendersBoundedContentRegions',
     ],
     [
       'table-v2-empty-region-mutated',
-      'emptyHost.IsVisible = rowCount == 0 && EmptyContent is not null;',
-      'emptyHost.IsVisible = false;',
+      'var emptyVisible = rowCount == 0 && EmptyContent is not null;',
+      'var emptyVisible = false;',
       'TableV2RendersBoundedContentRegions',
     ],
   ].map(([id, from, to, test]) => ({
