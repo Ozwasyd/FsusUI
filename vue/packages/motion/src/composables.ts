@@ -102,7 +102,11 @@ export const playFlipMotion = (
       easing: options.easing ?? 'cubic-bezier(0.2, 0, 0, 1)',
       fill: 'both',
     })
-    return { cancel: () => anim.cancel(), finish: () => anim.finish() }
+    return {
+      cancel: () => anim.cancel(),
+      finish: () => anim.finish(),
+      _anim: anim,
+    } as MotionRuntimeControls & { _anim?: Animation }
   }
   return noop
 }
@@ -120,7 +124,9 @@ export const useFsusFlipMotion = (options: FlipMotionOptions = {}) => {
 
   const play = (target: FsusMotionTarget, from?: FlipMotionState) => {
     const el = toHtmlElement(target)
-    const rawCtrl = playFlipMotion(el, from ?? (el ? states.get(el) : undefined), options)
+    const rawCtrl = playFlipMotion(el, from ?? (el ? states.get(el) : undefined), options) as MotionRuntimeControls & {
+      _anim?: Animation
+    }
     const ctrl: MotionRuntimeControls = {
       cancel: () => {
         active.delete(ctrl)
@@ -131,7 +137,14 @@ export const useFsusFlipMotion = (options: FlipMotionOptions = {}) => {
         rawCtrl.finish()
       },
     }
-    active.add(ctrl)
+    if (rawCtrl._anim) {
+      active.add(ctrl)
+      const release = () => {
+        active.delete(ctrl)
+      }
+      rawCtrl._anim.addEventListener('finish', release, { once: true })
+      rawCtrl._anim.addEventListener('cancel', release, { once: true })
+    }
     return ctrl
   }
 

@@ -20,6 +20,15 @@
 #include <wasm_simd128.h>
 #endif
 
+// Strip musl vfprintf/WASI stdio pulled in by libc++'s default -fno-exceptions abort handler.
+#ifdef __EMSCRIPTEN__
+_LIBCPP_BEGIN_NAMESPACE_STD
+[[noreturn]] _LIBCPP_OVERRIDABLE_FUNC_VIS void __libcpp_verbose_abort(char const*, ...) noexcept {
+  __builtin_trap();
+}
+_LIBCPP_END_NAMESPACE_STD
+#endif
+
 namespace fsusblog::wasm::markdown {
 namespace {
 
@@ -223,7 +232,8 @@ std::string render_document_v2(
   document_tables& tables,
   bool is_top_level,
   const std::vector<std::size_t>* column_origins = nullptr,
-  const std::vector<std::string_view>* inherited_line_anchors = nullptr
+  const std::vector<std::string_view>* inherited_line_anchors = nullptr,
+  std::vector<rendered_chunk_span>* out_chunks = nullptr
 );
 
 std::size_t count_lines(std::string_view text) {
@@ -693,9 +703,7 @@ bool find_emphasis_match(
   return false;
 }
 
-std::string escape_and_wrap_code(std::string_view code, std::string_view language = {}) {
-  std::string out;
-  out.reserve(code.size() + 64);
+void escape_and_wrap_code_into(std::string& out, std::string_view code, std::string_view language = {}) {
   out.append("<pre class=\"");
   out.append(kCodeClass);
   out.append("\"><code");
@@ -707,6 +715,12 @@ std::string escape_and_wrap_code(std::string_view code, std::string_view languag
   out.push_back('>');
   append_escaped_html(out, code);
   out.append("</code></pre>");
+}
+
+std::string escape_and_wrap_code(std::string_view code, std::string_view language = {}) {
+  std::string out;
+  out.reserve(code.size() + 64);
+  escape_and_wrap_code_into(out, code, language);
   return out;
 }
 
@@ -857,10 +871,14 @@ void append_code_span_known(
 }
 
 bool contains_code_span(std::string_view text) {
-  std::size_t index = 0;
+  const std::size_t first = text.find('`');
+  if (first == std::string_view::npos) {
+    return false;
+  }
+  std::size_t index = first;
   backtick_scan_state bt;
   while (index < text.size() && !bt.no_more_backtick) {
-    const std::size_t code_index = text.find('`', index);
+    const std::size_t code_index = index == first ? first : text.find('`', index);
     if (code_index == std::string_view::npos) {
       return false;
     }
@@ -1305,7 +1323,8 @@ std::string render_inline(
   return out;
 }
 
-std::string render_heading(
+bool render_heading_into(
+  std::string& out,
   std::string_view line,
   const render_request& request,
   document_tables& tables,
@@ -1317,15 +1336,13 @@ std::string render_heading(
     ++level;
   }
   if (level == 0 || level > 6 || (level < trimmed.size() && trimmed[level] != ' ')) {
-    return {};
+    return false;
   }
 
   std::string_view content = trim(trimmed.substr(std::min(level + 1, trimmed.size())));
   while (content.size() > 1 && content.back() == '#') {
     content = trim_right(content.substr(0, content.size() - 1));
   }
-  std::string out;
-  out.reserve(content.size() + anchor_id.size() + 40);
   out.append("<h");
   out.push_back(static_cast<char>('0' + level));
   if (!anchor_id.empty()) {
@@ -1333,11 +1350,25 @@ std::string render_heading(
     out.append(anchor_id);
     out.push_back('"');
   }
-  out.append(">");
+  out.push_back('>');
   render_inline_into(content, request, tables, out);
   out.append("</h");
   out.push_back(static_cast<char>('0' + level));
-  out.append(">");
+  out.push_back('>');
+  return true;
+}
+
+std::string render_heading(
+  std::string_view line,
+  const render_request& request,
+  document_tables& tables,
+  std::string_view anchor_id = {}
+) {
+  std::string out;
+  out.reserve(line.size() + anchor_id.size() + 40);
+  if (!render_heading_into(out, line, request, tables, anchor_id)) {
+    return {};
+  }
   return out;
 }
 
@@ -1524,7 +1555,8 @@ bool parse_task_list_marker(std::string_view item, bool& checked, std::string_vi
   return true;
 }
 
-std::string render_list(
+void render_list_into(
+  std::string& out,
   const std::vector<std::string>& items,
   bool ordered,
   const render_request& request,
@@ -1533,11 +1565,9 @@ std::string render_list(
   const std::vector<std::vector<std::string_view>>* child_line_anchors = nullptr
 ) {
   if (items.empty()) {
-    return {};
+    return;
   }
 
-  std::string out;
-  out.reserve(128 + items.size() * 64);
   out.append(ordered ? "<ol>" : "<ul>");
   for (std::size_t item_index = 0; item_index < items.size(); ++item_index) {
     const auto& item = items[item_index];
@@ -1580,7 +1610,6 @@ std::string render_list(
     out.append("</li>");
   }
   out.append(ordered ? "</ol>" : "</ul>");
-  return out;
 }
 
 std::vector<std::string_view> split_lines(std::string_view source) {
@@ -1638,11 +1667,12 @@ struct table_cell_source_range final {
   std::size_t end{0};
 };
 
-std::vector<table_cell_source_range> table_cell_source_ranges(
+void fill_table_cell_source_ranges(
   std::string_view row,
+  std::vector<table_cell_source_range>& ranges,
   std::vector<std::size_t>* delimiters = nullptr
 ) {
-  std::vector<table_cell_source_range> ranges;
+  ranges.clear();
   const std::size_t begin = row.starts_with('|') ? 1 : 0;
   std::size_t cell_start = begin;
   bool escaped = false;
@@ -1658,6 +1688,30 @@ std::vector<table_cell_source_range> table_cell_source_ranges(
     }
     ranges.push_back({start, end});
   };
+
+  // Fast path: rows without backslash or backtick can jump directly via memchr('|').
+  if (row.find('\\') == std::string_view::npos && row.find('`') == std::string_view::npos) {
+    const std::size_t len = row.size();
+    std::size_t pos = begin;
+    while (pos < len) {
+      const std::size_t pipe = row.find('|', pos);
+      if (pipe == std::string_view::npos) {
+        append_range(cell_start, len);
+        return;
+      }
+      if (delimiters != nullptr) {
+        delimiters->push_back(pipe);
+      }
+      append_range(cell_start, pipe);
+      cell_start = pipe + 1;
+      pos = cell_start;
+      trailing_delimiter = cell_start == len;
+    }
+    if (!trailing_delimiter) {
+      append_range(cell_start, len);
+    }
+    return;
+  }
 
   backtick_scan_state bt_state;
 
@@ -1706,6 +1760,14 @@ std::vector<table_cell_source_range> table_cell_source_ranges(
   if (!trailing_delimiter) {
     append_range(cell_start, row.size());
   }
+}
+
+std::vector<table_cell_source_range> table_cell_source_ranges(
+  std::string_view row,
+  std::vector<std::size_t>* delimiters = nullptr
+) {
+  std::vector<table_cell_source_range> ranges;
+  fill_table_cell_source_ranges(row, ranges, delimiters);
   return ranges;
 }
 
@@ -1905,6 +1967,7 @@ void append_table_row_views(
   const std::vector<table_alignment>& alignments,
   const render_request& request,
   document_tables& tables,
+  std::vector<table_cell_source_range>& scratch_ranges,
   std::string_view anchor_id = {}
 ) {
   if (row.find('\\') != std::string_view::npos) {
@@ -1912,7 +1975,7 @@ void append_table_row_views(
     return;
   }
 
-  const auto ranges = table_cell_source_ranges(row);
+  fill_table_cell_source_ranges(row, scratch_ranges);
   if (anchor_id.empty()) {
     out.append("<tr>");
   } else {
@@ -1921,11 +1984,11 @@ void append_table_row_views(
     out.append("\">");
   }
 
-  const std::size_t column_count = std::max(ranges.size(), alignments.size());
+  const std::size_t column_count = std::max(scratch_ranges.size(), alignments.size());
   for (std::size_t index = 0; index < column_count; ++index) {
-    const bool has_cell = index < ranges.size();
+    const bool has_cell = index < scratch_ranges.size();
     const std::string_view cell = has_cell
-      ? trim(row.substr(ranges[index].start, ranges[index].end - ranges[index].start))
+      ? trim(row.substr(scratch_ranges[index].start, scratch_ranges[index].end - scratch_ranges[index].start))
       : std::string_view{};
     const table_alignment alignment = index < alignments.size() ? alignments[index] : table_alignment::none;
     out.append(header ? "<th" : "<td");
@@ -1942,7 +2005,8 @@ void append_table_row_views(
 
 std::size_t find_next_table_body_row(
   const std::vector<std::string_view>& lines,
-  std::size_t cursor
+  std::size_t cursor,
+  std::vector<table_alignment>& scratch_align
 ) {
   if (cursor >= lines.size()) {
     return std::string_view::npos;
@@ -1957,49 +2021,51 @@ std::size_t find_next_table_body_row(
   if (row.find('|') == std::string_view::npos) {
     return std::string_view::npos;
   }
-  std::vector<table_alignment> ignored;
-  return parse_table_separator_row(row, ignored) ? std::string_view::npos : cursor;
+  return parse_table_separator_row(row, scratch_align) ? std::string_view::npos : cursor;
 }
 
-std::string render_table_block(
+[[gnu::noinline]] bool render_table_block_into(
+  std::string& html,
   const std::vector<std::string_view>& lines,
   std::size_t& index,
   const render_request& request,
   document_tables& tables,
-  const std::vector<std::string_view>* line_end_anchors = nullptr
+  const std::vector<std::string_view>* line_end_anchors = nullptr,
+  std::string_view following_anchor = {}
 ) {
   if (index + 1 >= lines.size()) {
-    return {};
+    return false;
   }
 
   const std::size_t separator_index = find_next_non_empty_line(lines, index + 1);
   if (separator_index == std::string_view::npos) {
-    return {};
+    return false;
   }
 
   const std::string_view header_row = trim(lines[index]);
   const std::string_view separator_row = trim(lines[separator_index]);
-  std::vector<table_alignment> alignments;
+  static thread_local std::vector<table_alignment> alignments;
+  static thread_local std::vector<table_alignment> scratch_align;
+  static thread_local std::vector<table_cell_source_range> scratch_ranges;
   if (!parse_table_separator_row(separator_row, alignments)) {
-    return {};
+    return false;
   }
 
-  const auto header_ranges = table_cell_source_ranges(header_row);
-  if (header_ranges.empty()) {
-    return {};
+  fill_table_cell_source_ranges(header_row, scratch_ranges);
+  if (scratch_ranges.empty()) {
+    return false;
   }
 
-  std::string html;
-  html.reserve(256 + header_row.size() * 2);
+  const std::size_t table_open_pos = html.size();
   const std::string_view header_anchor =
     line_end_anchors && index < line_end_anchors->size() ? (*line_end_anchors)[index] : std::string_view{};
   html.append("<table><thead>");
-  append_table_row_views(html, header_row, true, alignments, request, tables, header_anchor);
+  append_table_row_views(html, header_row, true, alignments, request, tables, scratch_ranges, header_anchor);
   html.append("</thead><tbody>");
 
   std::size_t cursor = separator_index + 1;
   while (cursor < lines.size()) {
-    const auto row_index = find_next_table_body_row(lines, cursor);
+    const auto row_index = find_next_table_body_row(lines, cursor, scratch_align);
     if (row_index == std::string_view::npos) {
       break;
     }
@@ -2008,13 +2074,17 @@ std::string render_table_block(
 
     const std::string_view row_anchor =
       line_end_anchors && cursor < line_end_anchors->size() ? (*line_end_anchors)[cursor] : std::string_view{};
-    append_table_row_views(html, row, false, alignments, request, tables, row_anchor);
+    append_table_row_views(html, row, false, alignments, request, tables, scratch_ranges, row_anchor);
     ++cursor;
   }
 
   html.append("</tbody></table>");
   index = cursor > 0 ? cursor - 1 : index;
-  return html;
+  if (!following_anchor.empty()) {
+    // Inject id onto the opening <table> tag at table_open_pos
+    html.insert(table_open_pos + 6, " id=\"" + std::string(following_anchor) + "\"");
+  }
+  return true;
 }
 
 std::pair<std::string_view, std::size_t> strip_blockquote_prefix_view(
@@ -2409,7 +2479,8 @@ std::string render_document_v2(
   document_tables& tables,
   bool is_top_level,
   const std::vector<std::size_t>* column_origins,
-  const std::vector<std::string_view>* inherited_line_anchors
+  const std::vector<std::string_view>* inherited_line_anchors,
+  std::vector<rendered_chunk_span>* out_chunks
 ) {
   if (source.empty()) {
     return {};
@@ -2487,8 +2558,8 @@ std::string render_document_v2(
     line_columns.push_back(column_origins ? (*column_origins)[raw_index] : 0);
   }
 
-  std::vector<std::string_view> following_anchors(lines.size());
-  std::vector<std::uint8_t> consumed_anchor_lines(lines.size(), 0);
+  std::vector<std::string_view> following_anchors;
+  std::vector<std::uint8_t> consumed_anchor_lines;
   if (is_top_level && !lines.empty() && source.find('^') != std::string_view::npos) {
     // Fast pre-check: skip full second parse (collect_anchor_owner_blocks) unless at least one line
     // actually has a syntactically valid trailing/exclusive ^id block anchor candidate.
@@ -2508,6 +2579,8 @@ std::string render_document_v2(
       }
     }
     if (has_block_anchor_candidate) {
+    following_anchors.resize(lines.size());
+    consumed_anchor_lines.assign(lines.size(), 0);
     const std::vector<std::uint8_t> inside_atomic = mark_atomic_anchor_regions(lines);
     const auto syntax = collect_anchor_owner_blocks(source);
     std::vector<syntax_range> final_line_owners;
@@ -2616,6 +2689,18 @@ std::string render_document_v2(
   std::string html;
   html.reserve(source.size() + (source.size() >> 2) + 256);
 
+  // Top-level chunk codes match markdown_exports.cpp ChunkKindCode enum exactly:
+  // 0=Heading, 1=Code, 2=Paragraph, 3=List, 4=Table, 5=Blockquote, 6=Footnotes, 7=Rule, 8=Mermaid, 9=Latex, 10=Generated
+  auto record_chunk = [&](std::uint32_t kind, std::size_t start_pos) {
+    if (out_chunks != nullptr && html.size() > start_pos) {
+      out_chunks->push_back({
+        kind,
+        static_cast<std::uint32_t>(start_pos),
+        static_cast<std::uint32_t>(html.size())
+      });
+    }
+  };
+
   std::string paragraph;
   std::string_view paragraph_anchor;
   std::vector<std::string> list_items;
@@ -2627,6 +2712,9 @@ std::string render_document_v2(
   char fence_char = '`';
   std::string_view fence_lang;
   std::string code_buffer;
+  const char* code_slice_ptr = nullptr;
+  std::size_t code_slice_len = 0;
+  bool code_slice_contiguous = false;
   std::string latex_buffer;
 
   auto attach_following_anchor = [&](std::size_t owner_line, std::string& block_html) {
@@ -2643,6 +2731,7 @@ std::string render_document_v2(
   auto flush_paragraph = [&]() {
     const std::string_view trimmed = paragraph.empty() ? single_para_line : trim(paragraph);
     if (!trimmed.empty()) {
+      const std::size_t chunk_start = html.size();
       html.append("<p");
       if (!paragraph_anchor.empty()) {
         html.append(" id=\"");
@@ -2657,6 +2746,7 @@ std::string render_document_v2(
       html.push_back('>');
       render_inline_into(trimmed, request, tables, html);
       html.append("</p>");
+      record_chunk(2u, chunk_start);
     }
     paragraph.clear();
     single_para_line = {};
@@ -2667,7 +2757,9 @@ std::string render_document_v2(
     if (list_items.empty()) {
       return;
     }
-    html.append(render_list(list_items, list_ordered, request, tables, &list_item_anchors, &child_line_anchors));
+    const std::size_t chunk_start = html.size();
+    render_list_into(html, list_items, list_ordered, request, tables, &list_item_anchors, &child_line_anchors);
+    record_chunk(3u, chunk_start);
     list_items.clear();
     list_item_anchors.clear();
     child_line_anchors.clear();
@@ -2680,18 +2772,44 @@ std::string render_document_v2(
   std::size_t mermaid_diagram_index = 0;
 
   auto flush_code = [&](std::size_t closing_line) {
-    if (code_buffer.empty()) {
+    const std::string_view code_view = code_slice_contiguous
+      ? std::string_view(code_slice_ptr, code_slice_len)
+      : std::string_view(code_buffer);
+    if (code_view.empty()) {
+      code_slice_ptr = nullptr;
+      code_slice_len = 0;
+      code_slice_contiguous = false;
+      code_buffer.clear();
+      fence_lang = {};
       return;
     }
 
     const std::string_view language = trim(fence_lang);
-    const std::string_view code_view = code_buffer;
     const bool is_mermaid = language == "mermaid";
-    std::string block_html = (is_mermaid && request.allow_mermaid)
-      ? mermaid::render_block(code_view, mermaid_diagram_index++)
-      : escape_and_wrap_code(code_view, language);
-    attach_following_anchor(closing_line, block_html);
-    html.append(block_html);
+    const bool has_follow =
+      closing_line < following_anchors.size() && !following_anchors[closing_line].empty();
+    const std::size_t chunk_start = html.size();
+    if (!is_mermaid || !request.allow_mermaid) {
+      if (!has_follow) {
+        escape_and_wrap_code_into(html, code_view, language);
+      } else {
+        std::string block_html = escape_and_wrap_code(code_view, language);
+        attach_following_anchor(closing_line, block_html);
+        html.append(block_html);
+      }
+      record_chunk(1u, chunk_start);
+    } else {
+      std::string block_html = mermaid::render_block(code_view, mermaid_diagram_index++);
+      attach_following_anchor(closing_line, block_html);
+      const std::uint32_t kind =
+        (block_html.size() >= 4 && block_html[0] == '<' && block_html[1] == 'p' && block_html[2] == 'r' && block_html[3] == 'e')
+          ? 1u : 8u;
+      html.append(block_html);
+      record_chunk(kind, chunk_start);
+    }
+    code_slice_ptr = nullptr;
+    code_slice_len = 0;
+    code_slice_contiguous = false;
     code_buffer.clear();
     fence_lang = {};
   };
@@ -2701,6 +2819,7 @@ std::string render_document_v2(
       return;
     }
 
+    const std::size_t chunk_start = html.size();
     std::string block_html = request.allow_latex
       ? latex::render_fragment({
           latex_buffer,
@@ -2708,7 +2827,11 @@ std::string render_document_v2(
         })
       : escape_and_wrap_code(latex_buffer, "latex");
     attach_following_anchor(closing_line, block_html);
+    const std::uint32_t kind =
+      (block_html.size() >= 4 && block_html[0] == '<' && block_html[1] == 'p' && block_html[2] == 'r' && block_html[3] == 'e')
+        ? 1u : 9u;
     html.append(block_html);
+    record_chunk(kind, chunk_start);
     latex_buffer.clear();
   };
 
@@ -2723,8 +2846,25 @@ std::string render_document_v2(
         in_code_block = false;
         flush_code(index);
       } else {
-        code_buffer.append(line.data(), line.size());
-        code_buffer.push_back('\n');
+        const char* src_end = source.data() + source.size();
+        const bool line_has_following_nl =
+          line.data() >= source.data() &&
+          line.data() + line.size() < src_end &&
+          line.data()[line.size()] == '\n';
+        if (code_slice_ptr == nullptr && code_buffer.empty() && line_has_following_nl) {
+          code_slice_ptr = line.data();
+          code_slice_len = line.size() + 1;
+          code_slice_contiguous = true;
+        } else if (code_slice_contiguous && line_has_following_nl && line.data() == code_slice_ptr + code_slice_len) {
+          code_slice_len += line.size() + 1;
+        } else {
+          if (code_slice_contiguous) {
+            code_buffer.assign(code_slice_ptr, code_slice_len);
+            code_slice_contiguous = false;
+          }
+          code_buffer.append(line.data(), line.size());
+          code_buffer.push_back('\n');
+        }
       }
       continue;
     }
@@ -2740,7 +2880,7 @@ std::string render_document_v2(
       continue;
     }
 
-    if (consumed_anchor_lines[index]) {
+    if (!consumed_anchor_lines.empty() && consumed_anchor_lines[index]) {
       continue;
     }
 
@@ -2786,7 +2926,17 @@ std::string render_document_v2(
         }
       }
       if (const auto it = pg_match.find(index); it != pg_match.end()) {
-        html.append(render_paragraph_group_known(lines, index, it->second, request, tables, pg_match));
+        const std::size_t chunk_start = html.size();
+        const std::string pg_html = render_paragraph_group_known(lines, index, it->second, request, tables, pg_match);
+        html.append(pg_html);
+        if (out_chunks != nullptr && html.size() > chunk_start) {
+          const std::string_view pg_view(html.data() + chunk_start, html.size() - chunk_start);
+          const std::uint32_t kind =
+            pg_view.find("markdown-renderer__mermaid") != std::string_view::npos ? 8u
+            : pg_view.find("markdown-renderer__latex") != std::string_view::npos ? 9u
+            : 10u;
+          record_chunk(kind, chunk_start);
+        }
         index = it->second;
         continue;
       }
@@ -2801,7 +2951,9 @@ std::string render_document_v2(
         if (quote_index > index) {
           inject_block_anchor_id(quote_html, line_end_anchors[quote_index - 1]);
         }
+        const std::size_t chunk_start = html.size();
         html.append(quote_html);
+        record_chunk(5u, chunk_start);
         index = quote_index;
       }
       continue;
@@ -2810,7 +2962,9 @@ std::string render_document_v2(
     if (is_horizontal_rule(line)) {
       flush_paragraph();
       flush_list();
+      const std::size_t chunk_start = html.size();
       html.append("<hr />");
+      record_chunk(7u, chunk_start);
       continue;
     }
 
@@ -2821,6 +2975,7 @@ std::string render_document_v2(
       if (setext_level > 0 && !trimmed.empty() && trimmed.front() != '>' && !is_indented_code_line(line, line_columns[index]) && !parse_fence_start(line, setext_fence_char, setext_fence_lang)) {
         flush_paragraph();
         flush_list();
+        const std::size_t chunk_start = html.size();
         html.append(setext_level == 1 ? "<h1" : "<h2");
         if (!line_end_anchors[index].empty()) {
           html.append(" id=\"");
@@ -2830,17 +2985,23 @@ std::string render_document_v2(
         html.push_back('>');
         render_inline_into(trimmed, request, tables, html);
         html.append(setext_level == 1 ? "</h1>" : "</h2>");
+        record_chunk(0u, chunk_start);
         ++index;
         continue;
       }
     }
 
     if (trimmed.front() == '#' && !is_indented_code_line(line, line_columns[index])) {
-      const std::string heading_html = render_heading(line, request, tables, line_end_anchors[index]);
-      if (!heading_html.empty()) {
+      std::size_t h_level = 0;
+      while (h_level < trimmed.size() && trimmed[h_level] == '#') {
+        ++h_level;
+      }
+      if (h_level > 0 && h_level <= 6 && (h_level == trimmed.size() || trimmed[h_level] == ' ')) {
         flush_paragraph();
         flush_list();
-        html.append(heading_html);
+        const std::size_t chunk_start = html.size();
+        render_heading_into(html, line, request, tables, line_end_anchors[index]);
+        record_chunk(0u, chunk_start);
       } else {
         if (!paragraph.empty()) {
           paragraph.push_back(' ');
@@ -2857,6 +3018,9 @@ std::string render_document_v2(
       flush_paragraph();
       flush_list();
       in_code_block = true;
+      code_slice_ptr = nullptr;
+      code_slice_len = 0;
+      code_slice_contiguous = false;
       code_buffer.clear();
       continue;
     }
@@ -2890,7 +3054,9 @@ std::string render_document_v2(
         indented_code.push_back('\n');
         ++code_index;
       }
-      html.append(escape_and_wrap_code(indented_code));
+      const std::size_t chunk_start = html.size();
+      escape_and_wrap_code_into(html, indented_code);
+      record_chunk(1u, chunk_start);
       index = code_index > 0 ? code_index - 1 : index;
       continue;
     }
@@ -2910,11 +3076,16 @@ std::string render_document_v2(
         ++mermaid_index;
       }
 
+      const std::size_t chunk_start = html.size();
       std::string mermaid_html = request.allow_mermaid
         ? mermaid::render_block(mermaid_buffer, mermaid_diagram_index++)
         : escape_and_wrap_code(mermaid_buffer, "mermaid");
       attach_following_anchor(mermaid_index, mermaid_html);
+      const std::uint32_t kind =
+        (mermaid_html.size() >= 4 && mermaid_html[0] == '<' && mermaid_html[1] == 'p' && mermaid_html[2] == 'r' && mermaid_html[3] == 'e')
+          ? 1u : 8u;
       html.append(mermaid_html);
+      record_chunk(kind, chunk_start);
 
       index = mermaid_index;
       continue;
@@ -2924,6 +3095,7 @@ std::string render_document_v2(
       flush_paragraph();
       flush_list();
       if (trimmed.size() > 4 && trimmed.ends_with("$$")) {
+        const std::size_t chunk_start = html.size();
         std::string latex_html = request.allow_latex
           ? latex::render_fragment({
               trimmed.substr(2, trimmed.size() - 4),
@@ -2931,7 +3103,11 @@ std::string render_document_v2(
             })
           : escape_and_wrap_code(trimmed.substr(2, trimmed.size() - 4), "latex");
         attach_following_anchor(index, latex_html);
+        const std::uint32_t kind =
+          (latex_html.size() >= 4 && latex_html[0] == '<' && latex_html[1] == 'p' && latex_html[2] == 'r' && latex_html[3] == 'e')
+            ? 1u : 9u;
         html.append(latex_html);
+        record_chunk(kind, chunk_start);
       } else {
         in_latex_block = true;
         latex_buffer.clear();
@@ -2947,10 +3123,17 @@ std::string render_document_v2(
       flush_paragraph();
       flush_list();
       std::size_t table_index = index;
-      std::string table_html = render_table_block(lines, table_index, request, tables, &line_end_anchors);
-      if (!table_html.empty()) {
-        attach_following_anchor(table_index, table_html);
-        html.append(table_html);
+      const std::size_t chunk_start = html.size();
+      if (render_table_block_into(html, lines, table_index, request, tables, &line_end_anchors)) {
+        if (table_index < following_anchors.size() && !following_anchors[table_index].empty()) {
+          // Inject anchor id on opening <table> tag
+          const std::string_view fid = following_anchors[table_index];
+          html.insert(chunk_start + 6, " id=\"" + std::string(fid) + "\"");
+          if (table_index + 1 < consumed_anchor_lines.size()) {
+            consumed_anchor_lines[table_index + 1] = 1;
+          }
+        }
+        record_chunk(4u, chunk_start);
         index = table_index;
         continue;
       }
@@ -2961,10 +3144,7 @@ std::string render_document_v2(
     if (parse_unordered_list_item(line, list_item)) {
       flush_paragraph();
       if (!list_items.empty() && list_ordered) {
-        html.append(render_list(list_items, list_ordered, request, tables, &list_item_anchors, &child_line_anchors));
-        list_items.clear();
-        list_item_anchors.clear();
-        child_line_anchors.clear();
+        flush_list();
       }
       list_ordered = false;
       list_items.emplace_back(list_item);
@@ -2976,10 +3156,7 @@ std::string render_document_v2(
     if (parse_ordered_list_item(line, list_item)) {
       flush_paragraph();
       if (!list_items.empty() && !list_ordered) {
-        html.append(render_list(list_items, list_ordered, request, tables, &list_item_anchors, &child_line_anchors));
-        list_items.clear();
-        list_item_anchors.clear();
-        child_line_anchors.clear();
+        flush_list();
       }
       list_ordered = true;
       list_items.emplace_back(list_item);
@@ -3017,6 +3194,7 @@ std::string render_document_v2(
 
   // Final section: render used footnotes
   if (is_top_level && !tables.footnote_refs.empty()) {
+    const std::size_t chunk_start = html.size();
     html.append("<section class=\"footnotes\"><hr /><ol>");
     for (std::size_t i = 0; i < tables.footnote_refs.size(); ++i) {
       // arena_slice stays valid even if nested footnotes grow tables.arena
@@ -3042,14 +3220,19 @@ std::string render_document_v2(
       html.append("\" class=\"footnote-backref\">↩</a></li>");
     }
     html.append("</ol></section>");
+    record_chunk(6u, chunk_start);
   }
 
   return html;
 }
 
-std::string render_document(std::string_view source, const render_request& request) {
+std::string render_document(
+  std::string_view source,
+  const render_request& request,
+  std::vector<rendered_chunk_span>* out_chunks = nullptr
+) {
   document_tables tables;
-  return render_document_v2(source, request, tables, true);
+  return render_document_v2(source, request, tables, true, nullptr, nullptr, out_chunks);
 }
 
 struct SourceLine {
@@ -4234,7 +4417,7 @@ std::vector<syntax_node> collect_syntax_nodes_impl(std::string_view source) {
     if (left.end_offset != right.end_offset) {
       return left.end_offset > right.end_offset;
     }
-    return static_cast<int>(left.kind) < static_cast<int>(right.kind);
+    return syntax_kind_name(left.kind) < syntax_kind_name(right.kind);
   });
 
   assign_syntax_parents(nodes);
@@ -4274,25 +4457,60 @@ void append_escaped_html(std::string& out, std::string_view input) {
   };
 
 #ifdef __wasm_simd128__
-  const v128_t v_amp = wasm_i8x16_splat('&');
-  const v128_t v_lt = wasm_i8x16_splat('<');
-  const v128_t v_gt = wasm_i8x16_splat('>');
-  const v128_t v_quot = wasm_i8x16_splat('"');
-  const v128_t v_apos = wasm_i8x16_splat('\'');
+  // Zero-false-positive 2-swizzle nibble classifier for {'"', '&', '\'', '<', '>'}
+  // High nibbles: 0x2 -> 0x01 (" & '), 0x3 -> 0x02 (< >)
+  // Low nibbles: 0x2 -> 0x01 ("), 0x6 -> 0x01 (&), 0x7 -> 0x01 ('), 0xC -> 0x02 (<), 0xE -> 0x02 (>)
+  const v128_t kMask0F = wasm_i8x16_const_splat(0x0F);
+  const v128_t kZero = wasm_i8x16_const_splat(0);
+  const v128_t kHiLut = wasm_i8x16_const(
+    0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
+  const v128_t kLoLut = wasm_i8x16_const(
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00);
+
+  auto classify16 = [&](const char* p) noexcept -> v128_t {
+    const v128_t v = wasm_v128_load(p);
+    return wasm_v128_and(
+      wasm_i8x16_swizzle(kLoLut, wasm_v128_and(v, kMask0F)),
+      wasm_i8x16_swizzle(kHiLut, wasm_u8x16_shr(v, 4)));
+  };
+
+  while (cursor + 64 <= len) {
+    const v128_t h0 = classify16(data + cursor);
+    const v128_t h1 = classify16(data + cursor + 16);
+    const v128_t h2 = classify16(data + cursor + 32);
+    const v128_t h3 = classify16(data + cursor + 48);
+    const v128_t any = wasm_v128_or(wasm_v128_or(h0, h1), wasm_v128_or(h2, h3));
+    if (!wasm_v128_any_true(any)) {
+      cursor += 64;
+      continue;
+    }
+    const v128_t hs[4] = {h0, h1, h2, h3};
+    for (int lane = 0; lane < 4; ++lane) {
+      if (wasm_v128_any_true(hs[lane])) {
+        std::uint32_t mask =
+          static_cast<std::uint32_t>(~wasm_i8x16_bitmask(wasm_i8x16_eq(hs[lane], kZero))) & 0xFFFFu;
+        const std::size_t base = cursor + static_cast<std::size_t>(lane << 4);
+        while (mask != 0u) {
+          emit_escape(base + static_cast<std::size_t>(__builtin_ctz(mask)));
+          mask &= (mask - 1u);
+        }
+      }
+    }
+    cursor += 64;
+  }
 
   while (cursor + 16 <= len) {
-    const v128_t v = wasm_v128_load(data + cursor);
-    const v128_t m0 = wasm_v128_or(wasm_i8x16_eq(v, v_amp), wasm_i8x16_eq(v, v_lt));
-    const v128_t m1 = wasm_v128_or(wasm_i8x16_eq(v, v_gt), wasm_i8x16_eq(v, v_quot));
-    const v128_t any = wasm_v128_or(wasm_v128_or(m0, m1), wasm_i8x16_eq(v, v_apos));
-    std::uint32_t mask = static_cast<std::uint32_t>(wasm_i8x16_bitmask(any));
-    if (mask == 0u) {
+    const v128_t hit = classify16(data + cursor);
+    if (!wasm_v128_any_true(hit)) {
       cursor += 16;
       continue;
     }
+    std::uint32_t mask =
+      static_cast<std::uint32_t>(~wasm_i8x16_bitmask(wasm_i8x16_eq(hit, kZero))) & 0xFFFFu;
     while (mask != 0u) {
-      const std::size_t bit = static_cast<std::size_t>(__builtin_ctz(mask));
-      emit_escape(cursor + bit);
+      emit_escape(cursor + static_cast<std::size_t>(__builtin_ctz(mask)));
       mask &= (mask - 1u);
     }
     cursor += 16;
@@ -4856,11 +5074,86 @@ std::string render_html(const render_request& request) {
   return render_document(normalized, request);
 }
 
-std::string render_html_view(std::string_view source, bool allow_latex, bool allow_mermaid) {
+std::uint32_t compute_source_fnv1a_utf16(std::string_view normalized_utf8) noexcept {
+  // Precompute FNV-1a(renderer_version + '\0') identically to JS resolveMarkdownSourceIdentityFromNormalized
+  constexpr std::uint32_t kSeed = []() consteval -> std::uint32_t {
+    std::uint32_t h = 0x811c9dc5u;
+    for (const char ch : renderer_version) {
+      h ^= static_cast<unsigned char>(ch);
+      h *= 0x01000193u;
+    }
+    h ^= 0u;
+    h *= 0x01000193u;
+    return h;
+  }();
+
+  std::uint32_t h = kSeed;
+  const unsigned char* data = reinterpret_cast<const unsigned char*>(normalized_utf8.data());
+  const std::size_t len = normalized_utf8.size();
+  std::size_t i = 0;
+
+  while (i < len) {
+#ifdef __wasm_simd128__
+    // Fast-verify 16-byte ASCII spans (no UTF-8 decoding needed!)
+    while (i + 16 <= len && wasm_i8x16_bitmask(wasm_v128_load(data + i)) == 0) {
+      for (int k = 0; k < 16; ++k) {
+        h ^= data[i + static_cast<std::size_t>(k)];
+        h *= 0x01000193u;
+      }
+      i += 16;
+    }
+    if (i >= len) break;
+#endif
+    const unsigned char b0 = data[i];
+    if (b0 < 0x80u) {
+      h ^= b0;
+      h *= 0x01000193u;
+      ++i;
+    } else if ((b0 & 0xE0u) == 0xC0u && i + 1 < len) {
+      const std::uint32_t cp = ((b0 & 0x1Fu) << 6) | (data[i + 1] & 0x3Fu);
+      h ^= cp;
+      h *= 0x01000193u;
+      i += 2;
+    } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < len) {
+      const std::uint32_t cp =
+        ((b0 & 0x0Fu) << 12) | ((data[i + 1] & 0x3Fu) << 6) | (data[i + 2] & 0x3Fu);
+      h ^= cp;
+      h *= 0x01000193u;
+      i += 3;
+    } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < len) {
+      const std::uint32_t cp =
+        ((b0 & 0x07u) << 18) | ((data[i + 1] & 0x3Fu) << 12) |
+        ((data[i + 2] & 0x3Fu) << 6) | (data[i + 3] & 0x3Fu);
+      const std::uint32_t adj = cp - 0x10000u;
+      const std::uint32_t hi = 0xD800u | (adj >> 10);
+      const std::uint32_t lo = 0xDC00u | (adj & 0x3FFu);
+      h ^= hi;
+      h *= 0x01000193u;
+      h ^= lo;
+      h *= 0x01000193u;
+      i += 4;
+    } else {
+      h ^= 0xFFFDu;
+      h *= 0x01000193u;
+      ++i;
+    }
+  }
+  return h;
+}
+
+std::string render_html_view(
+  std::string_view source,
+  bool allow_latex,
+  bool allow_mermaid,
+  bool already_normalized
+) {
   render_request request;
   request.allow_latex = allow_latex;
   request.allow_mermaid = allow_mermaid;
 
+  if (already_normalized) {
+    return render_document(source, request);
+  }
   const bool has_bom = source.size() >= 3 &&
     static_cast<unsigned char>(source[0]) == 0xEF &&
     static_cast<unsigned char>(source[1]) == 0xBB &&
@@ -4876,26 +5169,31 @@ render_result build_export_result(
   std::string_view source,
   bool allow_latex,
   bool allow_mermaid,
-  bool include_placeholders
+  bool include_placeholders,
+  bool include_chunks,
+  bool already_normalized
 ) {
   render_request request;
   request.allow_latex = allow_latex;
   request.allow_mermaid = allow_mermaid;
 
-  const bool has_bom = source.size() >= 3 &&
-    static_cast<unsigned char>(source[0]) == 0xEF &&
-    static_cast<unsigned char>(source[1]) == 0xBB &&
-    static_cast<unsigned char>(source[2]) == 0xBF;
   std::string normalized_storage;
   std::string_view normalized = source;
-  if (has_bom || source.find('\r') != std::string_view::npos) {
-    normalized_storage = normalize_source(source);
-    normalized = normalized_storage;
+  if (!already_normalized) {
+    const bool has_bom = source.size() >= 3 &&
+      static_cast<unsigned char>(source[0]) == 0xEF &&
+      static_cast<unsigned char>(source[1]) == 0xBB &&
+      static_cast<unsigned char>(source[2]) == 0xBF;
+    if (has_bom || source.find('\r') != std::string_view::npos) {
+      normalized_storage = normalize_source(source);
+      normalized = normalized_storage;
+    }
   }
 
   render_result result;
   std::size_t line_count = 0;
   scan_features_and_lines(normalized, result.features, line_count);
+  result.source_fnv1a_hash = compute_source_fnv1a_utf16(normalized);
 
   result.metadata.mode = request.mode;
   result.metadata.allow_latex = allow_latex;
@@ -4925,7 +5223,12 @@ render_result build_export_result(
   }
 
   // Export paths never read result.syntax_nodes or result.normalized_source.
-  result.html = render_document(normalized, request);
+  if (include_chunks) {
+    result.chunk_spans.reserve(line_count > 4 ? (line_count >> 1) + 4 : 8);
+    result.html = render_document(normalized, request, &result.chunk_spans);
+  } else {
+    result.html = render_document(normalized, request);
+  }
   return result;
 }
 

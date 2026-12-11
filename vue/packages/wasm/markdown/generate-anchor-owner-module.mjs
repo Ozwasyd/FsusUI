@@ -12,9 +12,6 @@ const imports = globalThis.WebAssembly.Module.imports(module)
   .sort()
 assert.deepEqual(imports, [
   'env.emscripten_notify_memory_growth:function',
-  'wasi_snapshot_preview1.fd_close:function',
-  'wasi_snapshot_preview1.fd_seek:function',
-  'wasi_snapshot_preview1.fd_write:function',
 ])
 const exports = globalThis.WebAssembly.Module.exports(module)
   .map(({ name, kind }) => `${name}:${kind}`)
@@ -32,11 +29,9 @@ assert.deepEqual(exports, [
 ])
 
 const translated = await readFile(translatedPath, 'utf8')
-const prefix =
-  "import * as env from 'env';\nimport * as wasi_snapshot_preview1 from 'wasi_snapshot_preview1';\n\n"
+const prefix = "import * as env from 'env';\n\n"
 const trailer = `var retasmFunc = asmFunc({
   "env": env,
-  "wasi_snapshot_preview1": wasi_snapshot_preview1,
 });
 ${[
   'memory',

@@ -19,6 +19,8 @@ public partial class FsusTree : ContentControl
   private readonly List<FsusTreeNodeView> flattenedNodes = [];
   private readonly ReadOnlyCollection<FsusTreeNodeView> flattenedNodesReadOnly;
   private readonly Dictionary<string, int> flattenedIndexByKey = new(StringComparer.Ordinal);
+  private int flattenedIndexDirtyFrom = int.MaxValue;
+  private bool hasDuplicateNodeKeys;
   private readonly Dictionary<string, FsusTreeNode> nodesByKey = new(StringComparer.Ordinal);
   private readonly HashSet<string> expandedKeys = new(StringComparer.Ordinal);
   private readonly HashSet<string> selectedKeys = new(StringComparer.Ordinal);
@@ -189,6 +191,7 @@ public partial class FsusTree : ContentControl
     RowChildren.Clear();
     renderedRows.Clear();
     rowNodeViews.Clear();
+    rowBoundStates.Clear();
     expansionRowContexts = null;
     usingViewport = eligible;
     if (eligible)
@@ -327,11 +330,7 @@ public partial class FsusTree : ContentControl
       AddFilteredNodes(Nodes, 1);
     }
 
-    flattenedIndexByKey.Clear();
-    for (var i = 0; i < flattenedNodes.Count; i += 1)
-    {
-      flattenedIndexByKey.TryAdd(flattenedNodes[i].Node.Key, i);
-    }
+    RebuildFlattenedIndex();
 
     if (
       flattenedNodes.Count > 0 &&
@@ -346,20 +345,73 @@ public partial class FsusTree : ContentControl
     SyncState();
   }
 
+  private void RebuildFlattenedIndex()
+  {
+    flattenedIndexByKey.Clear();
+    flattenedIndexByKey.EnsureCapacity(flattenedNodes.Count);
+    for (var i = 0; i < flattenedNodes.Count; i += 1)
+    {
+      flattenedIndexByKey.TryAdd(flattenedNodes[i].Node.Key, i);
+    }
+    flattenedIndexDirtyFrom = int.MaxValue;
+  }
+
+  private void MarkFlattenedIndexDirtyFrom(int startIndex)
+  {
+    if (startIndex < flattenedIndexDirtyFrom)
+    {
+      flattenedIndexDirtyFrom = startIndex;
+    }
+  }
+
+  private bool TryGetFlattenedIndex(string key, out int index)
+  {
+    if (string.IsNullOrEmpty(key))
+    {
+      index = -1;
+      return false;
+    }
+    if (flattenedIndexDirtyFrom == int.MaxValue)
+    {
+      return flattenedIndexByKey.TryGetValue(key, out index);
+    }
+    if (flattenedIndexByKey.TryGetValue(key, out index) &&
+      index >= 0 &&
+      index < flattenedIndexDirtyFrom &&
+      index < flattenedNodes.Count &&
+      flattenedNodes[index].Node.Key == key)
+    {
+      return true;
+    }
+    RebuildFlattenedIndex();
+    return flattenedIndexByKey.TryGetValue(key, out index);
+  }
+
   public bool RefreshNodePresentation(string key)
   {
-    if (string.IsNullOrEmpty(key) ||
-      !flattenedIndexByKey.TryGetValue(key, out var idx) ||
-      idx < 0 ||
-      idx >= flattenedNodes.Count ||
-      !renderedRows.TryGetValue(key, out var row))
+    if (string.IsNullOrEmpty(key) || !renderedRows.TryGetValue(key, out var row))
     {
       return false;
     }
 
-    var view = flattenedNodes[idx];
+    FsusTreeNodeView view;
+    if (rowNodeViews.TryGetValue(row, out var cachedView) && cachedView.Node.Key == key)
+    {
+      view = cachedView;
+    }
+    else if (TryGetFlattenedIndex(key, out var idx) && idx >= 0 && idx < flattenedNodes.Count)
+    {
+      view = flattenedNodes[idx];
+    }
+    else
+    {
+      return false;
+    }
+
     var context = CreateRowContext(view);
-    ApplyRowState(row, context);
+    var resolvedMinHeight = ResolveRowMinHeight();
+    var resolvedPadding = ResolveRowPadding();
+    ApplyRowState(row, context, resolvedMinHeight, resolvedPadding);
     if (
       ActiveInlineEdit is
       {
@@ -367,10 +419,12 @@ public partial class FsusTree : ContentControl
         Key: var editKey,
       } && editKey == key)
     {
+      rowBoundStates.Remove(row);
       return true;
     }
 
     UpdateNodeContentInPlace(row, view, context);
+    rowBoundStates[row] = new RowBoundState(context, view.Node.Label, resolvedMinHeight, resolvedPadding);
     return true;
   }
 
@@ -399,13 +453,19 @@ public partial class FsusTree : ContentControl
 
   internal virtual bool SupportsIncrementalExpansion => GetType() == typeof(FsusTree);
 
+  internal virtual bool UsesRowWindow => false;
+
   internal virtual IReadOnlyList<FsusTreeNodeView> RowNodes => flattenedNodes;
 
   internal virtual void PrepareRowNodes()
   {
   }
 
-  internal virtual void OnIncrementalExpansionApplied()
+  internal virtual void OnIncrementalExpansionApplied(
+    int spliceIndex,
+    bool wasWindowed,
+    string previousFocusedKey,
+    string toggledKey)
   {
   }
 
@@ -451,9 +511,17 @@ public partial class FsusTree : ContentControl
 
   private bool TryIncrementalExpansion(string key, bool expanded)
   {
-    if (renderedRows.Count != flattenedNodes.Count ||
-      RowChildren.Count != flattenedNodes.Count ||
-      !flattenedIndexByKey.TryGetValue(key, out var parentIdx) ||
+    var wasWindowed = UsesRowWindow;
+    if (hasDuplicateNodeKeys)
+    {
+      return false;
+    }
+    if (!wasWindowed &&
+      (renderedRows.Count != flattenedNodes.Count || RowChildren.Count != flattenedNodes.Count))
+    {
+      return false;
+    }
+    if (!TryGetFlattenedIndex(key, out var parentIdx) ||
       parentIdx < 0 ||
       parentIdx >= flattenedNodes.Count)
     {
@@ -482,20 +550,41 @@ public partial class FsusTree : ContentControl
       expandedKeys.Add(key);
       FocusedKey = key;
       var newViews = new List<FsusTreeNodeView>(parentNode.Children.Count);
-      CollectExpandedSubtreeViews(parentNode.Children, parentView.Level + 1, newViews);
-      for (var i = 0; i < newViews.Count; i += 1)
+      var duplicateDetected = CollectExpandedSubtreeViews(parentNode.Children, parentView.Level + 1, newViews);
+      if (!duplicateDetected)
       {
-        if (renderedRows.ContainsKey(newViews[i].Node.Key))
+        for (var i = 0; i < newViews.Count; i += 1)
         {
-          // Duplicate key: fall back to full RefreshView reconciliation.
-          expandedKeys.Remove(key);
-          FocusedKey = previousFocusedKey;
-          return false;
+          if (renderedRows.ContainsKey(newViews[i].Node.Key))
+          {
+            duplicateDetected = true;
+            break;
+          }
         }
+      }
+      if (duplicateDetected)
+      {
+        // Duplicate key: fall back to full RefreshView reconciliation.
+        hasDuplicateNodeKeys = true;
+        expandedKeys.Remove(key);
+        FocusedKey = previousFocusedKey;
+        return false;
+      }
+
+      if (wasWindowed)
+      {
+        if (newViews.Count > 0)
+        {
+          flattenedNodes.InsertRange(parentIdx + 1, newViews);
+          MarkFlattenedIndexDirtyFrom(parentIdx + 1);
+        }
+        OnIncrementalExpansionApplied(parentIdx + 1, wasWindowed: true, previousFocusedKey, key);
+        SyncState();
+        return true;
       }
 
       var prevFocusIdx = previousFocusedKey != key &&
-        flattenedIndexByKey.TryGetValue(previousFocusedKey, out var pfi)
+        TryGetFlattenedIndex(previousFocusedKey, out var pfi)
         ? pfi
         : -1;
       if (prevFocusIdx >= 0 && prevFocusIdx < parentIdx)
@@ -506,16 +595,19 @@ public partial class FsusTree : ContentControl
       if (newViews.Count > 0)
       {
         flattenedNodes.InsertRange(parentIdx + 1, newViews);
-        for (var i = parentIdx + 1; i < flattenedNodes.Count; i += 1)
+        MarkFlattenedIndexDirtyFrom(parentIdx + 1);
+        if (UsesRowWindow)
         {
-          flattenedIndexByKey[flattenedNodes[i].Node.Key] = i;
+          OnIncrementalExpansionApplied(parentIdx + 1, wasWindowed: false, previousFocusedKey, key);
+          SyncState();
+          return true;
         }
         var wasViewport = usingViewport;
         SelectRowHost();
         if (usingViewport != wasViewport)
         {
           RefreshRows();
-          OnIncrementalExpansionApplied();
+          OnIncrementalExpansionApplied(parentIdx + 1, wasWindowed: false, previousFocusedKey, key);
           SyncState();
           return true;
         }
@@ -533,6 +625,7 @@ public partial class FsusTree : ContentControl
           var row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
           renderedRows[view.Node.Key] = row;
           rowNodeViews[row] = view;
+          rowBoundStates[row] = new RowBoundState(context, view.Node.Label, resolvedMinHeight, resolvedPadding);
           newRows[i] = row;
         }
 
@@ -554,7 +647,7 @@ public partial class FsusTree : ContentControl
       {
         RefreshNodePresentation(previousFocusedKey);
       }
-      OnIncrementalExpansionApplied();
+      OnIncrementalExpansionApplied(parentIdx + 1, wasWindowed: false, previousFocusedKey, key);
       SyncState();
       return true;
     }
@@ -569,6 +662,18 @@ public partial class FsusTree : ContentControl
         removeEnd += 1;
       }
       var removeCount = removeEnd - (parentIdx + 1);
+      if (wasWindowed)
+      {
+        if (removeCount > 0)
+        {
+          flattenedNodes.RemoveRange(parentIdx + 1, removeCount);
+          MarkFlattenedIndexDirtyFrom(parentIdx + 1);
+        }
+        OnIncrementalExpansionApplied(parentIdx + 1, wasWindowed: true, previousFocusedKey, key);
+        SyncState();
+        return true;
+      }
+
       if (removeCount > 0)
       {
         for (var i = parentIdx + 1; i < removeEnd; i += 1)
@@ -577,20 +682,17 @@ public partial class FsusTree : ContentControl
           if (renderedRows.Remove(childKey, out var removedRow))
           {
             rowNodeViews.Remove(removedRow);
+            rowBoundStates.Remove(removedRow);
           }
-          flattenedIndexByKey.Remove(childKey);
         }
         flattenedNodes.RemoveRange(parentIdx + 1, removeCount);
-        for (var i = parentIdx + 1; i < flattenedNodes.Count; i += 1)
-        {
-          flattenedIndexByKey[flattenedNodes[i].Node.Key] = i;
-        }
+        MarkFlattenedIndexDirtyFrom(parentIdx + 1);
         var wasViewport = usingViewport;
         SelectRowHost();
         if (usingViewport != wasViewport)
         {
           RefreshRows();
-          OnIncrementalExpansionApplied();
+          OnIncrementalExpansionApplied(parentIdx + 1, wasWindowed: false, previousFocusedKey, key);
           SyncState();
           return true;
         }
@@ -610,17 +712,18 @@ public partial class FsusTree : ContentControl
         RefreshNodePresentation(previousFocusedKey);
       }
       RefreshNodePresentation(key);
-      OnIncrementalExpansionApplied();
+      OnIncrementalExpansionApplied(parentIdx + 1, wasWindowed: false, previousFocusedKey, key);
       SyncState();
       return true;
     }
   }
 
-  private void CollectExpandedSubtreeViews(
+  private bool CollectExpandedSubtreeViews(
     IReadOnlyList<FsusTreeNode> children,
     int level,
     List<FsusTreeNodeView> destination)
   {
+    var duplicateDetected = false;
     for (var i = 0; i < children.Count; i += 1)
     {
       var child = children[i];
@@ -628,13 +731,27 @@ public partial class FsusTree : ContentControl
       {
         child.PresentationInvalidated += nodePresentationHandler;
       }
-      nodesByKey[child.Key] = child;
+      if (nodesByKey.TryGetValue(child.Key, out var existing))
+      {
+        if (!ReferenceEquals(existing, child))
+        {
+          duplicateDetected = true;
+        }
+      }
+      else
+      {
+        nodesByKey[child.Key] = child;
+      }
       destination.Add(new FsusTreeNodeView(child, level, i + 1, children.Count));
       if (expandedKeys.Contains(child.Key) && child.Children.Count > 0)
       {
-        CollectExpandedSubtreeViews(child.Children, level + 1, destination);
+        if (CollectExpandedSubtreeViews(child.Children, level + 1, destination))
+        {
+          duplicateDetected = true;
+        }
       }
     }
+    return duplicateDetected;
   }
 
   public bool ToggleSelection(string key)
@@ -1004,7 +1121,7 @@ public partial class FsusTree : ContentControl
 
   public FsusTreeNodeState GetNodeState(string key)
   {
-    var view = flattenedIndexByKey.TryGetValue(key, out var idx) && idx < flattenedNodes.Count
+    var view = TryGetFlattenedIndex(key, out var idx) && idx >= 0 && idx < flattenedNodes.Count
       ? flattenedNodes[idx]
       : null;
     var node = view?.Node ?? FindNode(key);
@@ -1030,7 +1147,7 @@ public partial class FsusTree : ContentControl
       return ValueTask.FromResult(false);
     }
 
-    var index = flattenedIndexByKey.TryGetValue(FocusedKey, out var foundIndex) ? foundIndex : 0;
+    var index = TryGetFlattenedIndex(FocusedKey, out var foundIndex) ? foundIndex : 0;
     switch (key)
     {
       case Key.Down:
@@ -1092,6 +1209,7 @@ public partial class FsusTree : ContentControl
     }
     if (flattenedIndexByKey.TryGetValue(key, out var idx) &&
       idx >= 0 &&
+      idx < flattenedIndexDirtyFrom &&
       idx < flattenedNodes.Count &&
       flattenedNodes[idx].Node.Key == key)
     {

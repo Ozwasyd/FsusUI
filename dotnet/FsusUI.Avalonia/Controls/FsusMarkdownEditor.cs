@@ -522,7 +522,18 @@ public partial class FsusMarkdownEditor : TemplatedControl
     }
     if (result.Accepted)
     {
-      UpdateNativeSurface();
+      var editFrom = -1;
+      var editTo = -1;
+      var editInsertLen = -1;
+      if (!ReferenceEquals(result.Value, previousValue) &&
+        transaction.Changes is { Count: 1 } singleChanges)
+      {
+        var change = singleChanges[0];
+        editFrom = Math.Clamp(change.From, 0, previousValue.Length);
+        editTo = Math.Clamp(change.To, editFrom, previousValue.Length);
+        editInsertLen = change.Insert.Length;
+      }
+      UpdateNativeSurface(editFrom, editTo, editInsertLen);
       SyncAutomationState();
       InvalidateAutomationChildren();
     }
@@ -735,7 +746,7 @@ public partial class FsusMarkdownEditor : TemplatedControl
     }
   }
 
-  private void UpdateNativeSurface()
+  private void UpdateNativeSurface(int editFrom = -1, int editTo = -1, int editInsertLength = -1)
   {
     var sourceAnchor = CaptureViewportSourceAnchor();
     var preservedHorizontalOffset = scrollViewer?.Offset.X ?? 0;
@@ -787,9 +798,18 @@ public partial class FsusMarkdownEditor : TemplatedControl
       synchronizingInput = true;
       try
       {
-        inputOwner.Text = store.Value;
-        inputOwner.SelectionStart = store.Selection.Start;
-        inputOwner.SelectionEnd = store.Selection.End;
+        if (!string.Equals(inputOwner.Text ?? string.Empty, store.Value, StringComparison.Ordinal))
+        {
+          inputOwner.Text = store.Value;
+        }
+        if (inputOwner.SelectionStart != store.Selection.Start)
+        {
+          inputOwner.SelectionStart = store.Selection.Start;
+        }
+        if (inputOwner.SelectionEnd != store.Selection.End)
+        {
+          inputOwner.SelectionEnd = store.Selection.End;
+        }
       }
       finally
       {
@@ -829,11 +849,15 @@ public partial class FsusMarkdownEditor : TemplatedControl
       live && projection.Map is not null
         ? projection.Map
         : sourceProjectionMap;
+    var useSourceDelta = editFrom >= 0 && ReferenceEquals(presentationText, store.Value);
     projectionView.Update(
       presentationText,
       presentationMap,
       store.Selection,
-      live ? projection.Snapshot?.Spans : null);
+      live ? projection.Snapshot?.Spans : null,
+      useSourceDelta ? editFrom : -1,
+      useSourceDelta ? editTo : -1,
+      useSourceDelta ? editInsertLength : -1);
     projectionView.UpdateViewport(
       scrollViewer?.Offset.Y ?? 0,
       scrollViewer?.Viewport.Height ?? Bounds.Height);

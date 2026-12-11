@@ -50,6 +50,7 @@ public sealed record FsusMarkdownPairInputPlan(
 public static class FsusMarkdownEditorPairInput
 {
   private static readonly SearchValues<char> FenceChars = SearchValues.Create('`', '~');
+  private static readonly ConditionalWeakTable<string, DerivedPairCache> DerivedNodeCache = new();
   private static readonly FsusMarkdownPairInputPlan PassthroughPlan = new("passthrough", null);
   private static readonly FsusMarkdownPairInputPlan ComposingRejectedPlan = new("passthrough", null, "composition-active");
   private static readonly FsusMarkdownPairInputPlan ReadonlyRejectedPlan = new("passthrough", null, "readonly");
@@ -132,9 +133,11 @@ public static class FsusMarkdownEditorPairInput
       return PassthroughPlan;
     }
 
-    var nodes = context.Nodes ?? DeriveNodes(source, start);
+    var isDerived = context.Nodes is null;
+    var nodes = isDerived ? GetOrDeriveNodes(source, start) : context.Nodes!;
 
-    if (ContextDisablesPairing(nodes, start) || IsEscaped(source, start))
+    if ((isDerived ? ContextDisablesPairingSorted(nodes, start) : ContextDisablesPairing(nodes, start)) ||
+      IsEscaped(source, start))
     {
       return DisabledContextPlan;
     }
@@ -165,14 +168,14 @@ public static class FsusMarkdownEditorPairInput
 
     if (ch == '(' && collapsed && start > 0 && source[start - 1] == ']')
     {
-      if (InsideLinkDestination(nodes, source, start))
+      if (isDerived ? InsideLinkDestinationSorted(nodes, source, start) : InsideLinkDestination(nodes, source, start))
       {
         return DisabledContextPlan;
       }
       return new("insert-pair", TransactionOf(start, end, "()", start + 1));
     }
 
-    if (InsideLinkDestination(nodes, source, start))
+    if (isDerived ? InsideLinkDestinationSorted(nodes, source, start) : InsideLinkDestination(nodes, source, start))
     {
       return DisabledContextPlan;
     }
@@ -293,23 +296,123 @@ public static class FsusMarkdownEditorPairInput
     return false;
   }
 
+  private sealed class DerivedPairCache(int scannedThrough, FsusMarkdownPairInputNode[] nodes)
+  {
+    public readonly int ScannedThrough = scannedThrough;
+    public readonly FsusMarkdownPairInputNode[] Nodes = nodes;
+  }
+
+  private static IReadOnlyList<FsusMarkdownPairInputNode> GetOrDeriveNodes(string source, int targetOffset)
+  {
+    if (source.Length >= 256)
+    {
+      if (DerivedNodeCache.TryGetValue(source, out var cached) && targetOffset <= cached.ScannedThrough)
+      {
+        return cached.Nodes;
+      }
+      var derived = DeriveAllNodesThrough(source, targetOffset);
+      DerivedNodeCache.AddOrUpdate(source, new DerivedPairCache(targetOffset, derived));
+      return derived;
+    }
+    return DeriveAllNodesThrough(source, targetOffset);
+  }
+
   /// <summary>
-  /// Derives the projection nodes the Web resolver reads (kind + rawRange) when
-  /// no native projection is supplied. Stops once scanning passes <paramref name="targetOffset"/>
-  /// because no node starting after <paramref name="targetOffset"/> can cover it.
+  /// O(log N) lookup over sorted, non-overlapping derived nodes.
+  /// Checks the last node starting at or before <paramref name="offset"/> (and its immediate
+  /// predecessor in case two adjacent nodes touch at <paramref name="offset"/>).
   /// </summary>
-  private static IReadOnlyList<FsusMarkdownPairInputNode> DeriveNodes(string source, int targetOffset)
+  private static int LastNodeStartingAtOrBefore(IReadOnlyList<FsusMarkdownPairInputNode> nodes, int offset)
+  {
+    var lo = 0;
+    var hi = nodes.Count;
+    while (lo < hi)
+    {
+      var mid = lo + ((hi - lo) >> 1);
+      if (nodes[mid].RawRange.Start <= offset)
+      {
+        lo = mid + 1;
+      }
+      else
+      {
+        hi = mid;
+      }
+    }
+    return lo - 1;
+  }
+
+  private static bool ContextDisablesPairingSorted(
+    IReadOnlyList<FsusMarkdownPairInputNode> nodes,
+    int offset)
+  {
+    if (nodes.Count == 0)
+    {
+      return false;
+    }
+    var idx = LastNodeStartingAtOrBefore(nodes, offset);
+    for (var i = idx; i >= 0 && i >= idx - 1; i -= 1)
+    {
+      var node = nodes[i];
+      if (node.RawRange.End < offset)
+      {
+        break;
+      }
+      if (node.RawRange.Start <= offset &&
+        offset <= node.RawRange.End &&
+        (node.Kind == "code" || node.Kind == "malformed"))
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static bool InsideLinkDestinationSorted(
+    IReadOnlyList<FsusMarkdownPairInputNode> nodes,
+    string source,
+    int offset)
+  {
+    if (nodes.Count == 0)
+    {
+      return false;
+    }
+    var idx = LastNodeStartingAtOrBefore(nodes, offset);
+    for (var i = idx; i >= 0 && i >= idx - 1; i -= 1)
+    {
+      var node = nodes[i];
+      if (node.RawRange.End < offset)
+      {
+        break;
+      }
+      if ((node.Kind == "link" || node.Kind == "image") &&
+        offset >= node.RawRange.Start &&
+        offset <= node.RawRange.End)
+      {
+        var sliceStart = Math.Clamp(node.RawRange.Start, 0, source.Length);
+        var sliceEnd = Math.Clamp(offset, sliceStart, source.Length);
+        if (source.AsSpan(sliceStart, sliceEnd - sliceStart).Contains("](", StringComparison.Ordinal))
+        {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// <summary>
+  /// Derives all sorted, non-overlapping fence and link/image/malformed projection nodes
+  /// starting at or before <paramref name="targetOffset"/>.
+  /// </summary>
+  private static FsusMarkdownPairInputNode[] DeriveAllNodesThrough(string source, int targetOffset)
   {
     var fences = CollectFenceNodes(source, targetOffset);
     var firstBracket = source.IndexOf('[');
     if (firstBracket < 0 || firstBracket > targetOffset)
     {
-      return fences;
+      return fences.Count == 0 ? [] : [.. fences];
     }
 
-    var nodes = fences.Count == 0
-      ? new List<FsusMarkdownPairInputNode>()
-      : new List<FsusMarkdownPairInputNode>(fences);
+    var links = new List<FsusMarkdownPairInputNode>();
     var fenceCursor = 0;
     var index = firstBracket;
     var noMoreCloseParen = false;
@@ -358,75 +461,154 @@ public static class FsusMarkdownEditorPairInput
       var lineEnd = LineEndAt(source, labelEnd + 2);
       if (destinationEnd != -1 && destinationEnd < lineEnd)
       {
-        if (destinationEnd + 1 >= targetOffset)
-        {
-          nodes.Add(new FsusMarkdownPairInputNode(
-            start == index ? "link" : "image",
-            new FsusMarkdownSourceRange(start, destinationEnd + 1)));
-        }
+        links.Add(new FsusMarkdownPairInputNode(
+          start == index ? "link" : "image",
+          new FsusMarkdownSourceRange(start, destinationEnd + 1)));
         index = destinationEnd + 1 <= targetOffset && destinationEnd + 1 < source.Length
           ? source.IndexOf('[', destinationEnd + 1)
           : -1;
       }
       else
       {
-        if (lineEnd >= targetOffset)
-        {
-          nodes.Add(new FsusMarkdownPairInputNode(
-            "malformed",
-            new FsusMarkdownSourceRange(start, lineEnd)));
-        }
+        links.Add(new FsusMarkdownPairInputNode(
+          "malformed",
+          new FsusMarkdownSourceRange(start, lineEnd)));
         index = lineEnd + 1 <= targetOffset && lineEnd + 1 < source.Length
           ? source.IndexOf('[', lineEnd + 1)
           : -1;
       }
     }
-    return nodes;
+
+    if (links.Count == 0)
+    {
+      return fences.Count == 0 ? [] : [.. fences];
+    }
+    if (fences.Count == 0)
+    {
+      return [.. links];
+    }
+
+    // Merge two already-sorted, strictly non-overlapping lists in O(F + L).
+    var merged = new FsusMarkdownPairInputNode[fences.Count + links.Count];
+    var fi = 0;
+    var li = 0;
+    var mi = 0;
+    while (fi < fences.Count && li < links.Count)
+    {
+      if (fences[fi].RawRange.Start <= links[li].RawRange.Start)
+      {
+        merged[mi++] = fences[fi++];
+      }
+      else
+      {
+        merged[mi++] = links[li++];
+      }
+    }
+    while (fi < fences.Count) merged[mi++] = fences[fi++];
+    while (li < links.Count) merged[mi++] = links[li++];
+    return merged;
   }
 
   private static IReadOnlyList<FsusMarkdownPairInputNode> CollectFenceNodes(string source, int targetOffset)
   {
-    var searchLen = Math.Min(source.Length, targetOffset + 1);
-    if (searchLen <= 0 || source.AsSpan(0, searchLen).IndexOfAny(FenceChars) < 0)
+    if (source.Length == 0)
     {
       return Array.Empty<FsusMarkdownPairInputNode>();
     }
+    // Search through the end of the line containing targetOffset so leading whitespace
+    // before a fence marker on targetOffset's line is never missed.
+    var searchLimit = LineEndAt(source, targetOffset);
+    if (searchLimit <= 0)
+    {
+      return Array.Empty<FsusMarkdownPairInputNode>();
+    }
+    var span = source.AsSpan();
+    var firstHit = span[..searchLimit].IndexOfAny(FenceChars);
+    if (firstHit < 0)
+    {
+      return Array.Empty<FsusMarkdownPairInputNode>();
+    }
+
     var fences = new List<FsusMarkdownPairInputNode>();
     var lineStart = 0;
     var openChar = '\0';
     var openCount = 0;
     var openStart = 0;
-    while (lineStart <= source.Length)
+
+    while (lineStart < source.Length)
     {
-      if (openCount == 0 && lineStart > targetOffset)
-      {
-        break;
-      }
-      var newline = lineStart < source.Length ? source.IndexOf('\n', lineStart) : -1;
-      var lineEnd = newline == -1 ? source.Length : newline;
-      var trimmed = source.AsSpan(lineStart, lineEnd - lineStart).Trim();
       if (openCount == 0)
       {
-        if (TryReadFenceMarker(trimmed, out var markerChar, out var markerCount))
+        if (lineStart > targetOffset)
         {
-          openChar = markerChar;
-          openCount = markerCount;
-          openStart = lineStart;
+          break;
         }
+        var searchLen = searchLimit - lineStart;
+        if (searchLen <= 0)
+        {
+          break;
+        }
+        var rel = lineStart == 0 ? firstHit : span.Slice(lineStart, searchLen).IndexOfAny(FenceChars);
+        if (rel < 0)
+        {
+          break;
+        }
+        var hit = lineStart + rel;
+        var prevNl = hit > lineStart ? span.Slice(lineStart, hit - lineStart).LastIndexOf('\n') : -1;
+        var candidateLineStart = prevNl < 0 ? lineStart : lineStart + prevNl + 1;
+        if (candidateLineStart > targetOffset)
+        {
+          break;
+        }
+        var nextNl = source.IndexOf('\n', hit);
+        var candidateLineEnd = nextNl == -1 ? source.Length : nextNl;
+        if (span.Slice(candidateLineStart, hit - candidateLineStart).IsWhiteSpace())
+        {
+          var trimmed = span.Slice(candidateLineStart, candidateLineEnd - candidateLineStart).Trim();
+          if (TryReadFenceMarker(trimmed, out var markerChar, out var markerCount))
+          {
+            openChar = markerChar;
+            openCount = markerCount;
+            openStart = candidateLineStart;
+          }
+        }
+        if (nextNl == -1)
+        {
+          break;
+        }
+        lineStart = nextNl + 1;
       }
-      else if (IsFenceClose(trimmed, openChar, openCount))
+      else
       {
-        fences.Add(new FsusMarkdownPairInputNode(
-          "code",
-          new FsusMarkdownSourceRange(openStart, newline == -1 ? source.Length : newline + 1)));
-        openCount = 0;
+        var rel = span[lineStart..].IndexOf(openChar);
+        if (rel < 0)
+        {
+          break;
+        }
+        var hit = lineStart + rel;
+        var prevNl = hit > lineStart ? span.Slice(lineStart, hit - lineStart).LastIndexOf('\n') : -1;
+        var candidateLineStart = prevNl < 0 ? lineStart : lineStart + prevNl + 1;
+        var nextNl = source.IndexOf('\n', hit);
+        var candidateLineEnd = nextNl == -1 ? source.Length : nextNl;
+        if (span.Slice(candidateLineStart, hit - candidateLineStart).IsWhiteSpace())
+        {
+          var trimmed = span.Slice(candidateLineStart, candidateLineEnd - candidateLineStart).Trim();
+          if (IsFenceClose(trimmed, openChar, openCount))
+          {
+            fences.Add(new FsusMarkdownPairInputNode(
+              "code",
+              new FsusMarkdownSourceRange(openStart, nextNl == -1 ? source.Length : nextNl + 1)));
+            openCount = 0;
+          }
+        }
+        if (nextNl == -1)
+        {
+          break;
+        }
+        lineStart = nextNl + 1;
       }
-      if (newline == -1)
-      {
-        break;
-      }
-      lineStart = newline + 1;
     }
+
     if (openCount > 0)
     {
       fences.Add(new FsusMarkdownPairInputNode(

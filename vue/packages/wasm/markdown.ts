@@ -162,8 +162,14 @@ const fnv1aUpdate = (hash: number, value: string): number => {
   return h
 }
 
-export function resolveMarkdownSourceIdentityFromNormalized(
-  normalizedSource: string,
+const FNV1A_VERSION_SEED = /*#__PURE__*/ Math.imul(
+  fnv1aUpdate(0x811c9dc5, MARKDOWN_RENDERER_VERSION) ^ 0,
+  0x01000193,
+)
+
+export function resolveMarkdownSourceIdentityFromHash(
+  sourceHash: number,
+  normalizedLength: number,
   payload: Pick<
     MarkdownRenderRequest,
     'baseUrl' | 'mode' | 'allowLatex' | 'allowMermaid'
@@ -174,11 +180,7 @@ export function resolveMarkdownSourceIdentityFromNormalized(
   const latexFlag = payload.allowLatex === false ? 'no-latex' : 'latex'
   const mermaidFlag = payload.allowMermaid === false ? 'no-mermaid' : 'mermaid'
 
-  let hash = 0x811c9dc5
-  hash = fnv1aUpdate(hash, MARKDOWN_RENDERER_VERSION)
-  hash = Math.imul(hash ^ 0, 0x01000193)
-  hash = fnv1aUpdate(hash, normalizedSource)
-  hash = Math.imul(hash ^ 0, 0x01000193)
+  let hash = Math.imul(sourceHash ^ 0, 0x01000193)
   hash = fnv1aUpdate(hash, baseUrl)
   hash = Math.imul(hash ^ 0, 0x01000193)
   hash = fnv1aUpdate(hash, mode)
@@ -189,7 +191,7 @@ export function resolveMarkdownSourceIdentityFromNormalized(
 
   const totalLen =
     MARKDOWN_RENDERER_VERSION.length +
-    normalizedSource.length +
+    normalizedLength +
     baseUrl.length +
     mode.length +
     latexFlag.length +
@@ -197,6 +199,21 @@ export function resolveMarkdownSourceIdentityFromNormalized(
     5
 
   return `markdown:${totalLen}:${(hash >>> 0).toString(36)}`
+}
+
+export function resolveMarkdownSourceIdentityFromNormalized(
+  normalizedSource: string,
+  payload: Pick<
+    MarkdownRenderRequest,
+    'baseUrl' | 'mode' | 'allowLatex' | 'allowMermaid'
+  >,
+): string {
+  const sourceHash = fnv1aUpdate(FNV1A_VERSION_SEED, normalizedSource)
+  return resolveMarkdownSourceIdentityFromHash(
+    sourceHash,
+    normalizedSource.length,
+    payload,
+  )
 }
 
 export function resolveMarkdownSourceIdentity(

@@ -42,16 +42,23 @@ internal static class FsusMarkdownInputHelpers
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   internal static uint HashSpan(uint hash, ReadOnlySpan<char> value)
   {
-    var len = value.Length;
+    var len = (nuint)value.Length;
     ref var start = ref MemoryMarshal.GetReference(value);
-    var i = 0;
-    var limit = len - 3;
-    for (; i < limit; i += 4)
+    nuint i = 0;
+    if (len >= 8)
     {
-      hash = unchecked((hash ^ Unsafe.Add(ref start, i)) * FnvPrime);
-      hash = unchecked((hash ^ Unsafe.Add(ref start, i + 1)) * FnvPrime);
-      hash = unchecked((hash ^ Unsafe.Add(ref start, i + 2)) * FnvPrime);
-      hash = unchecked((hash ^ Unsafe.Add(ref start, i + 3)) * FnvPrime);
+      var limit = len - 7;
+      for (; i < limit; i += 8)
+      {
+        hash = unchecked((hash ^ Unsafe.Add(ref start, i)) * FnvPrime);
+        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 1)) * FnvPrime);
+        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 2)) * FnvPrime);
+        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 3)) * FnvPrime);
+        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 4)) * FnvPrime);
+        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 5)) * FnvPrime);
+        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 6)) * FnvPrime);
+        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 7)) * FnvPrime);
+      }
     }
     for (; i < len; i += 1)
     {
@@ -114,6 +121,69 @@ internal static class FsusMarkdownInputHelpers
   internal static string HashText(string value) =>
     FormatBase36(HashSpan(FnvOffsetBasis, value));
 
+  /// <summary>
+  /// Returns true only for BMP code points that are guaranteed UAX #29 standalone
+  /// characters (never Control/CR/LF, Surrogate, Extend, SpacingMark, Prepend, ZWJ,
+  /// Hangul Jamo L/V/T, Indic Conjunct Break, or Regional Indicator). Any adjacent
+  /// pair of such characters is a guaranteed grapheme cluster boundary (GB999).
+  /// </summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  internal static bool IsSafeStandaloneBmpChar(char c)
+  {
+    if (c < 0x80)
+    {
+      return c != '\r' && c != '\n';
+    }
+    // CJK Unified Ideographs (U+4E00..U+9FFF) — highest-frequency non-ASCII range.
+    if ((uint)(c - 0x4E00) <= (0x9FFF - 0x4E00))
+    {
+      return true;
+    }
+    // Latin-1 Supplement (excl. U+00AD soft hyphen), Latin Extended A/B, IPA, Spacing Modifiers.
+    if ((uint)(c - 0x00A0) <= (0x02FF - 0x00A0))
+    {
+      return c != 0x00AD;
+    }
+    // CJK Unified Ideographs Extension A (U+3400..U+4DBF).
+    if ((uint)(c - 0x3400) <= (0x4DBF - 0x3400))
+    {
+      return true;
+    }
+    // CJK Symbols & Punctuation, Hiragana, Katakana (U+3000..U+30FF)
+    // excluding combining tone marks (U+302A..U+302F) and voiced marks (U+3099..U+309A).
+    if ((uint)(c - 0x3000) <= (0x30FF - 0x3000))
+    {
+      return (uint)(c - 0x302A) > (0x302F - 0x302A) && c != 0x3099 && c != 0x309A;
+    }
+    // Fullwidth ASCII/punctuation & Halfwidth Katakana (U+FF01..U+FFEF)
+    // excluding halfwidth voiced marks (U+FF9E..U+FF9F, Extend).
+    if ((uint)(c - 0xFF01) <= (0xFFEF - 0xFF01))
+    {
+      return c != 0xFF9E && c != 0xFF9F;
+    }
+    // Hangul Syllables (U+AC00..U+D7A3, LV/LVT only; Jamo L/V/T are excluded so LV/LVT never join another safe char).
+    if ((uint)(c - 0xAC00) <= (0xD7A3 - 0xAC00))
+    {
+      return true;
+    }
+    // CJK Compatibility Ideographs (U+F900..U+FAFF).
+    if ((uint)(c - 0xF900) <= (0xFAFF - 0xF900))
+    {
+      return true;
+    }
+    // Greek, Coptic, Cyrillic (U+0370..U+052F) excluding Cyrillic combining marks (U+0483..U+0489).
+    if ((uint)(c - 0x0370) <= (0x052F - 0x0370))
+    {
+      return (uint)(c - 0x0483) > (0x0489 - 0x0483);
+    }
+    // General Punctuation safe dashes, quotes, and bullets (U+2010..U+2027).
+    if ((uint)(c - 0x2010) <= (0x2027 - 0x2010))
+    {
+      return true;
+    }
+    return false;
+  }
+
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   private static bool IsGuaranteedBoundary(string value, int offset)
   {
@@ -123,12 +193,26 @@ internal static class FsusMarkdownInputHelpers
     }
     var prev = value[offset - 1];
     var curr = value[offset];
-    return prev < 0x80 && curr < 0x80 && !(prev == '\r' && curr == '\n');
+    if (IsSafeStandaloneBmpChar(prev))
+    {
+      return IsSafeStandaloneBmpChar(curr) || curr == '\r' || curr == '\n';
+    }
+    if (prev == '\n')
+    {
+      return true;
+    }
+    if (prev == '\r')
+    {
+      return curr != '\n';
+    }
+    return false;
   }
 
   /// <summary>
   /// Finds the UAX #29 grapheme cluster containing <paramref name="offset"/>
-  /// in O(1) for ASCII and O(local non-ASCII run) with zero heap allocations.
+  /// in O(1) for ASCII and standalone BMP scripts (including CJK, Hiragana/Katakana,
+  /// Fullwidth, Latin, Greek, Cyrillic, Hangul syllables) and O(local cluster run)
+  /// with zero heap allocations for combining/emoji/complex clusters.
   /// Exact match for StringInfo.GetTextElementEnumerator / ParseCombiningCharacters.
   /// </summary>
   internal static (int Start, int End) GraphemeBoundaryAt(string source, int offset)
@@ -148,28 +232,19 @@ internal static class FsusMarkdownInputHelpers
       offset = len - 1;
     }
 
-    // Fast path: single ASCII char not part of CRLF and not followed by non-ASCII combining marks.
-    var c = source[offset];
-    if (c < 0x80)
+    // Fast path: guaranteed single-code-unit cluster or CRLF pair (GB3/GB4/GB5/GB999).
+    if (IsGuaranteedBoundary(source, offset) && IsGuaranteedBoundary(source, offset + 1))
     {
-      var prevSafe = offset == 0 || (source[offset - 1] < 0x80 && !(source[offset - 1] == '\r' && c == '\n'));
-      var nextSafe = offset + 1 >= len || (source[offset + 1] < 0x80 && !(c == '\r' && source[offset + 1] == '\n'));
-      if (prevSafe && nextSafe)
-      {
-        return (offset, offset + 1);
-      }
-      if (c == '\r' && offset + 1 < len && source[offset + 1] == '\n' &&
-        (offset == 0 || source[offset - 1] < 0x80) &&
-        (offset + 2 >= len || source[offset + 2] < 0x80))
-      {
-        return (offset, offset + 2);
-      }
-      if (c == '\n' && offset > 0 && source[offset - 1] == '\r' &&
-        (offset - 1 == 0 || source[offset - 2] < 0x80) &&
-        (offset + 1 >= len || source[offset + 1] < 0x80))
-      {
-        return (offset - 1, offset + 1);
-      }
+      return (offset, offset + 1);
+    }
+    var c = source[offset];
+    if (c == '\r' && offset + 1 < len && source[offset + 1] == '\n')
+    {
+      return (offset, offset + 2);
+    }
+    if (c == '\n' && offset > 0 && source[offset - 1] == '\r')
+    {
+      return (offset - 1, offset + 1);
     }
 
     var winStart = offset;

@@ -212,6 +212,7 @@ public partial class FsusCommandPalette
         continue;
       }
 
+      var preMatched = false;
       if (hasQuery && node.Command is { } cmd && !string.IsNullOrWhiteSpace(cmd.Id))
       {
         var desc = cmd.Description ?? node.AccessibleDescription;
@@ -223,6 +224,7 @@ public partial class FsusCommandPalette
         {
           continue;
         }
+        preMatched = true;
       }
 
       var entry = ResolveNode(node);
@@ -230,7 +232,9 @@ public partial class FsusCommandPalette
       {
         continue;
       }
-      if (!hasQuery || Matches(entry.Result, query))
+      if (!hasQuery ||
+        (preMatched && ReferenceEquals(entry.Result.Label, entry.Command?.Label)) ||
+        Matches(entry.Result, query))
       {
         target.Add(entry);
       }
@@ -374,7 +378,7 @@ public partial class FsusCommandPalette
     resultsList.ItemCount = resolvedEntries.Count;
     resultsList.EmptyText = EmptyText;
     resultsList.RefreshWindow();
-    AttachCommandSubscriptions();
+    EnsureResultCommandSubscriptions();
     ScrollSelectedIntoView();
     SyncState();
   }
@@ -694,9 +698,45 @@ public partial class FsusCommandPalette
     }
   }
 
-  private void AttachCommandSubscriptions()
+  private bool commandTreeSubscribed;
+
+  private void SubscribeCommandTree()
   {
-    DetachCommandSubscriptions();
+    if (commandTreeSubscribed)
+    {
+      return;
+    }
+    commandTreeSubscribed = true;
+    var roots = CommandTree;
+    if (roots is null)
+    {
+      return;
+    }
+    SubscribeMenuNodes(roots);
+  }
+
+  private void SubscribeMenuNodes(IEnumerable<FsusNativeMenuItemModel> nodes)
+  {
+    foreach (var node in nodes)
+    {
+      if (node.Command is { } command && subscribedCommandSet.Add(command))
+      {
+        command.StateChanged += OnCommandStateChanged;
+        subscribedCommands.Add(command);
+      }
+      if (node.Items.Count > 0)
+      {
+        SubscribeMenuNodes(node.Items);
+      }
+    }
+  }
+
+  private void EnsureResultCommandSubscriptions()
+  {
+    if (!commandTreeSubscribed)
+    {
+      SubscribeCommandTree();
+    }
     for (var i = 0; i < resolvedEntries.Count; i += 1)
     {
       var command = resolvedEntries[i].Command;
@@ -716,6 +756,7 @@ public partial class FsusCommandPalette
     }
     subscribedCommands.Clear();
     subscribedCommandSet.Clear();
+    commandTreeSubscribed = false;
   }
 
   private void OnCommandStateChanged(object? sender, EventArgs e)

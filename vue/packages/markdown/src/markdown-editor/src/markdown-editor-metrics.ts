@@ -624,12 +624,21 @@ const finish = (
   const selectionLength = options.selection
     ? Math.abs(options.selection.end - options.selection.start)
     : 0
-  const selected = options.selection
-    ? source.slice(
-        Math.min(options.selection.start, options.selection.end),
-        Math.max(options.selection.start, options.selection.end),
+  let graphemeSelectionLength = 0
+  if (selectionLength > 0 && options.selection) {
+    const selStart = Math.min(options.selection.start, options.selection.end)
+    const selEnd = Math.max(options.selection.start, options.selection.end)
+    if (selStart === 0 && selEnd === source.length) {
+      // O(1) Ctrl+A fast path: entire document is selected, reuse counts.graphemeCount
+      graphemeSelectionLength = counts.graphemeCount
+    } else {
+      graphemeSelectionLength = countGraphemes(
+        source.slice(selStart, selEnd),
+        options.locale,
+        mode,
       )
-    : ''
+    }
+  }
   const spaceless = source.length > 0 && counts.whitespaceCount === 0
   const tokenCount =
     spaceless && counts.wordCount <= 1 && counts.graphemeCount > 1
@@ -644,9 +653,7 @@ const finish = (
     caretLine: point.line,
     caretColumn: point.column,
     selectionLength,
-    graphemeSelectionLength: selected
-      ? countGraphemes(selected, options.locale, mode)
-      : 0,
+    graphemeSelectionLength,
     segmenter: mode,
     scannedCodeUnits: counts.scannedCodeUnits,
     ...(options.includeBytes

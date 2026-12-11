@@ -27,10 +27,151 @@ export const collectTreeParentKeys = (
 let cachedCollator: Intl.Collator | undefined
 const getDefaultCollator = () => (cachedCollator ??= new Intl.Collator())
 
+const ASCII_CONTRACTION_LANGS = /*#__PURE__*/ new Set([
+  'bs',
+  'cs',
+  'cy',
+  'da',
+  'hr',
+  'hu',
+  'lt',
+  'lv',
+  'nb',
+  'nn',
+  'no',
+  'sk',
+  'sq',
+  'sr',
+  'vi',
+])
+
+let cachedAsciiPrimaryTable: Uint8Array | null | undefined
+
+// Calibrate an exact 128-entry UCA primary-weight table from the active Intl.Collator
+// once at startup. Printable ASCII (0x20..0x7E) maps to 1..127 (0 = end-of-string).
+// Any two strings whose packed 8-byte primary keys differ are guaranteed to compare
+// identically to collator.compare(a, b); equal-key buckets refine with collator.compare.
+const getAsciiPrimaryTable = (collator: Intl.Collator): Uint8Array | null => {
+  if (cachedAsciiPrimaryTable !== undefined) return cachedAsciiPrimaryTable
+  const resolved = collator.resolvedOptions()
+  const baseLang = (resolved.locale || '').split('-')[0]!.toLowerCase()
+  if (
+    resolved.usage !== 'sort' ||
+    resolved.numeric ||
+    resolved.ignorePunctuation ||
+    resolved.collation === 'trad' ||
+    ASCII_CONTRACTION_LANGS.has(baseLang)
+  ) {
+    cachedAsciiPrimaryTable = null
+    return null
+  }
+  // Self-verify no ASCII contractions / non-standard multi-char weights
+  if (
+    collator.compare('ch', 'd') >= 0 ||
+    collator.compare('ll', 'm') >= 0 ||
+    collator.compare('aa', 'b') >= 0
+  ) {
+    cachedAsciiPrimaryTable = null
+    return null
+  }
+  const chars: string[] = []
+  for (let code = 0x20; code <= 0x7e; code += 1) {
+    chars.push(String.fromCharCode(code))
+  }
+  chars.sort((a, b) => collator.compare(a, b))
+  const table = new Uint8Array(128)
+  let weight = 1
+  for (let i = 0; i < chars.length; i += 1) {
+    if (i > 0 && collator.compare(`${chars[i - 1]!}z`, `${chars[i]!}a`) < 0) {
+      weight += 1
+    }
+    if (weight > 255) {
+      cachedAsciiPrimaryTable = null
+      return null
+    }
+    table[chars[i]!.charCodeAt(0)] = weight
+  }
+  // Verify 'a' + char preserves single-char primary weight monotonicity
+  if (table[0x20] === 0 || table[0x30] === 0 || table[0x61] === 0) {
+    cachedAsciiPrimaryTable = null
+    return null
+  }
+  cachedAsciiPrimaryTable = table
+  return table
+}
+
 const isSimplePropKey = (key: string) => !key.includes('.') && !key.includes('[')
 
 const f64Scratch = /*#__PURE__*/ new Float64Array(1)
 const u32Scratch = /*#__PURE__*/ (() => new Uint32Array(f64Scratch.buffer))()
+
+// Shared 100% stable O(N) 64-bit unsigned LSD Radix Sort over (hi, lo) + indices [0..n-1]
+const radixSortU64Indices = (
+  loA: Uint32Array,
+  hiA: Uint32Array,
+  idxA: Uint32Array,
+  counts: Uint32Array,
+  n: number,
+): { idx: Uint32Array; hi: Uint32Array; lo: Uint32Array } => {
+  const loB = new Uint32Array(n)
+  const hiB = new Uint32Array(n)
+  const idxB = new Uint32Array(n)
+
+  let srcLo: Uint32Array = loA
+  let dstLo: Uint32Array = loB
+  let srcHi: Uint32Array = hiA
+  let dstHi: Uint32Array = hiB
+  let srcIdx: Uint32Array = idxA
+  let dstIdx: Uint32Array = idxB
+  const offsets = new Uint32Array(256)
+
+  for (let pass = 0; pass < 8; pass += 1) {
+    const base = pass << 8
+    const isHi = pass >= 4
+    const shift = (pass & 3) << 3
+    const firstKey = isHi ? srcHi[0]! : srcLo[0]!
+    const firstBucket = (firstKey >>> shift) & 0xff
+    if (counts[base + firstBucket] === n) continue
+
+    let sum = 0
+    for (let b = 0; b < 256; b += 1) {
+      offsets[b] = sum
+      sum += counts[base + b]!
+    }
+    if (isHi) {
+      for (let i = 0; i < n; i += 1) {
+        const hi = srcHi[i]!
+        const bucket = (hi >>> shift) & 0xff
+        const pos = offsets[bucket]!
+        offsets[bucket] = pos + 1
+        dstLo[pos] = srcLo[i]!
+        dstHi[pos] = hi
+        dstIdx[pos] = srcIdx[i]!
+      }
+    } else {
+      for (let i = 0; i < n; i += 1) {
+        const lo = srcLo[i]!
+        const bucket = (lo >>> shift) & 0xff
+        const pos = offsets[bucket]!
+        offsets[bucket] = pos + 1
+        dstLo[pos] = lo
+        dstHi[pos] = srcHi[i]!
+        dstIdx[pos] = srcIdx[i]!
+      }
+    }
+    let tmp = srcLo
+    srcLo = dstLo
+    dstLo = tmp
+    tmp = srcHi
+    srcHi = dstHi
+    dstHi = tmp
+    tmp = srcIdx
+    srcIdx = dstIdx
+    dstIdx = tmp
+  }
+
+  return { idx: srcIdx, hi: srcHi, lo: srcLo }
+}
 
 // 100% stable O(N) Float64 LSD Radix Sort over indices [0..n-1]
 const radixSortFiniteNumericIndices = (
@@ -41,11 +182,8 @@ const radixSortFiniteNumericIndices = (
   const loA = new Uint32Array(n)
   const hiA = new Uint32Array(n)
   const idxA = new Uint32Array(n)
-  const loB = new Uint32Array(n)
-  const hiB = new Uint32Array(n)
-  const idxB = new Uint32Array(n)
-
   const counts = new Uint32Array(8 * 256)
+
   for (let i = 0; i < n; i += 1) {
     const v = values[i]!
     f64Scratch[0] = v === 0 ? 0 : v // canonicalize -0.0 -> +0.0
@@ -74,58 +212,118 @@ const radixSortFiniteNumericIndices = (
     counts[1792 + (hi >>> 24)]! += 1
   }
 
-  let srcLo = loA
-  let dstLo = loB
-  let srcHi = hiA
-  let dstHi = hiB
-  let srcIdx = idxA
-  let dstIdx = idxB
-  const offsets = new Uint32Array(256)
+  return radixSortU64Indices(loA, hiA, idxA, counts, n).idx
+}
 
-  for (let pass = 0; pass < 8; pass += 1) {
-    const base = pass << 8
-    const isHi = pass >= 4
-    const shift = (pass & 3) << 3
-    const firstKey = isHi ? srcHi[0]! : srcLo[0]!
-    const firstBucket = (firstKey >>> shift) & 0xff
-    if (counts[base + firstBucket] === n) continue
+// O(N) UCA-exact printable-ASCII string sort: computes common primary prefix,
+// packs next 8 primary weights into a 64-bit unsigned key, runs stable LSD radix sort,
+// and refines only colliding key runs with Intl.Collator.
+const tryRadixSortAsciiStringIndices = (
+  strings: unknown[],
+  indices: Uint32Array | null,
+  count: number,
+  collator: Intl.Collator,
+  ascending: boolean,
+): Uint32Array | null => {
+  const primary = getAsciiPrimaryTable(collator)
+  if (!primary) return null
 
-    let sum = 0
-    for (let b = 0; b < 256; b += 1) {
-      offsets[b] = sum
-      sum += counts[base + b]!
-    }
-    if (isHi) {
-      for (let i = 0; i < n; i += 1) {
-        const hi = srcHi[i]!
-        const pos = offsets[(hi >>> shift) & 0xff]!
-        offsets[(hi >>> shift) & 0xff] = pos + 1
-        dstLo[pos] = srcLo[i]!
-        dstHi[pos] = hi
-        dstIdx[pos] = srcIdx[i]!
-      }
-    } else {
-      for (let i = 0; i < n; i += 1) {
-        const lo = srcLo[i]!
-        const pos = offsets[(lo >>> shift) & 0xff]!
-        offsets[(lo >>> shift) & 0xff] = pos + 1
-        dstLo[pos] = lo
-        dstHi[pos] = srcHi[i]!
-        dstIdx[pos] = srcIdx[i]!
+  const first = (indices ? strings[indices[0]!] : strings[0]) as string
+  let lcp = first.length > 64 ? 64 : first.length
+  // Single pass: verify printable ASCII (0x20..0x7E) across entire strings & compute exact LCP
+  for (let i = 0; i < count; i += 1) {
+    const s = (indices ? strings[indices[i]!] : strings[i]) as string
+    const len = s.length
+    if (len < lcp) lcp = len
+    let j = 0
+    for (; j < lcp; j += 1) {
+      const c = s.charCodeAt(j)
+      if (c < 0x20 || c > 0x7e) return null
+      if (c !== first.charCodeAt(j)) {
+        lcp = j
+        break
       }
     }
-    let tmp = srcLo
-    srcLo = dstLo
-    dstLo = tmp
-    tmp = srcHi
-    srcHi = dstHi
-    dstHi = tmp
-    tmp = srcIdx
-    srcIdx = dstIdx
-    dstIdx = tmp
+    for (; j < len; j += 1) {
+      const c = s.charCodeAt(j)
+      if (c < 0x20 || c > 0x7e) return null
+    }
   }
 
-  return srcIdx
+  const loA = new Uint32Array(count)
+  const hiA = new Uint32Array(count)
+  const idxA = new Uint32Array(count)
+  const counts = new Uint32Array(8 * 256)
+
+  for (let i = 0; i < count; i += 1) {
+    const origIdx = indices ? indices[i]! : i
+    const s = strings[origIdx] as string
+    const rem = s.length - lcp
+    const p0 = rem > 0 ? primary[s.charCodeAt(lcp)]! : 0
+    const p1 = rem > 1 ? primary[s.charCodeAt(lcp + 1)]! : 0
+    const p2 = rem > 2 ? primary[s.charCodeAt(lcp + 2)]! : 0
+    const p3 = rem > 3 ? primary[s.charCodeAt(lcp + 3)]! : 0
+    const p4 = rem > 4 ? primary[s.charCodeAt(lcp + 4)]! : 0
+    const p5 = rem > 5 ? primary[s.charCodeAt(lcp + 5)]! : 0
+    const p6 = rem > 6 ? primary[s.charCodeAt(lcp + 6)]! : 0
+    const p7 = rem > 7 ? primary[s.charCodeAt(lcp + 7)]! : 0
+    let hi = ((p0 << 24) | (p1 << 16) | (p2 << 8) | p3) >>> 0
+    let lo = ((p4 << 24) | (p5 << 16) | (p6 << 8) | p7) >>> 0
+    if (!ascending) {
+      hi = (~hi) >>> 0
+      lo = (~lo) >>> 0
+    }
+    hiA[i] = hi
+    loA[i] = lo
+    idxA[i] = origIdx
+    counts[lo & 0xff]! += 1
+    counts[256 + ((lo >>> 8) & 0xff)]! += 1
+    counts[512 + ((lo >>> 16) & 0xff)]! += 1
+    counts[768 + (lo >>> 24)]! += 1
+    counts[1024 + (hi & 0xff)]! += 1
+    counts[1280 + ((hi >>> 8) & 0xff)]! += 1
+    counts[1536 + ((hi >>> 16) & 0xff)]! += 1
+    counts[1792 + (hi >>> 24)]! += 1
+  }
+
+  const { idx, hi, lo } = radixSortU64Indices(loA, hiA, idxA, counts, count)
+  const dir = ascending ? 1 : -1
+
+  // Refine only equal-key collision runs (typically 0..1% of rows) with exact Intl.Collator
+  let i = 0
+  while (i < count) {
+    let end = i + 1
+    const h0 = hi[i]!
+    const l0 = lo[i]!
+    while (end < count && hi[end] === h0 && lo[end] === l0) {
+      end += 1
+    }
+    const runLen = end - i
+    if (runLen > 1) {
+      if (runLen === 2) {
+        const ia = idx[i]!
+        const ib = idx[i + 1]!
+        const sa = strings[ia] as string
+        const sb = strings[ib] as string
+        if (sa !== sb && collator.compare(sa, sb) * dir > 0) {
+          idx[i] = ib
+          idx[i + 1] = ia
+        }
+      } else {
+        const sub = new Array<number>(runLen)
+        for (let k = 0; k < runLen; k += 1) sub[k] = idx[i + k]!
+        sub.sort((a, b) => {
+          const sa = strings[a] as string
+          const sb = strings[b] as string
+          return sa === sb ? 0 : collator.compare(sa, sb) * dir
+        })
+        for (let k = 0; k < runLen; k += 1) idx[i + k] = sub[k]!
+      }
+    }
+    i = end
+  }
+
+  return idx
 }
 
 export const filterTableRows = (
@@ -378,6 +576,20 @@ export const sortTableRows = (
     }
 
     if (nullishCount === 0) {
+      if (n >= 256) {
+        const radixIdx = tryRadixSortAsciiStringIndices(
+          rawValues,
+          null,
+          n,
+          collator,
+          ascending,
+        )
+        if (radixIdx !== null) {
+          const out = new Array<Record<string, any>>(n)
+          for (let i = 0; i < n; i += 1) out[i] = data[radixIdx[i]!]!
+          return out
+        }
+      }
       const indices = new Array<number>(n)
       for (let i = 0; i < n; i += 1) indices[i] = i
       indices.sort((a, b) => {
@@ -390,23 +602,47 @@ export const sortTableRows = (
       return out
     }
     const out = new Array<Record<string, any>>(n)
-    const strIndices = new Array<number>(stringCount)
+    const strIndicesU32 = stringCount >= 256 ? new Uint32Array(stringCount) : null
+    const strIndices = strIndicesU32 ? null : new Array<number>(stringCount)
     let si = 0
     let ni = stringCount
     for (let i = 0; i < n; i += 1) {
       const val = rawValues[i]
       if (val === null || val === undefined) {
         out[ni++] = data[i]!
+      } else if (strIndicesU32) {
+        strIndicesU32[si++] = i
       } else {
-        strIndices[si++] = i
+        strIndices![si++] = i
       }
     }
-    strIndices.sort((a, b) => {
+    if (strIndicesU32) {
+      const radixIdx = tryRadixSortAsciiStringIndices(
+        rawValues,
+        strIndicesU32,
+        stringCount,
+        collator,
+        ascending,
+      )
+      if (radixIdx !== null) {
+        for (let i = 0; i < stringCount; i += 1) out[i] = data[radixIdx[i]!]!
+        return out
+      }
+      const fallback = Array.from(strIndicesU32)
+      fallback.sort((a, b) => {
+        const sa = rawValues[a] as string
+        const sb = rawValues[b] as string
+        return sa === sb ? 0 : collator.compare(sa, sb) * dir
+      })
+      for (let i = 0; i < stringCount; i += 1) out[i] = data[fallback[i]!]!
+      return out
+    }
+    strIndices!.sort((a, b) => {
       const sa = rawValues[a] as string
       const sb = rawValues[b] as string
       return sa === sb ? 0 : collator.compare(sa, sb) * dir
     })
-    for (let i = 0; i < stringCount; i += 1) out[i] = data[strIndices[i]!]!
+    for (let i = 0; i < stringCount; i += 1) out[i] = data[strIndices![i]!]!
     return out
   }
 

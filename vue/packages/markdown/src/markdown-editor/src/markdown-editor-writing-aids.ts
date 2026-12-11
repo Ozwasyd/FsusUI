@@ -372,41 +372,119 @@ export const resolveFocusState = (
     }
   }
 
+  const base = getFocusBase(nodes)
+  const stateKey =
+    exemptNodeIds.length === 0
+      ? activeBlockIds.length === 1
+        ? activeBlockIds[0]!
+        : activeBlockIds.join('\u001f')
+      : `${activeBlockIds.join('\u001f')}\u001e${exemptNodeIds.join('\u001f')}`
+  if (base.lastState !== null && base.lastKey === stateKey) {
+    return base.lastState
+  }
+
   const activeBlockSet = new Set(activeBlockIds)
-  const blocks: MarkdownEditorFocusBlock[] = new Array(nodes.length)
+  const blocks: MarkdownEditorFocusBlock[] = base.dimmedBlocks.slice()
   for (let i = 0; i < nodes.length; i += 1) {
     const node = nodes[i]!
     const active = activeBlockSet.has(node.id)
-    const exempt = exemptNodeSet.has(node.id)
-    const dimmed = !active && !exempt
+    const exempt = exemptNodeSet.size > 0 && exemptNodeSet.has(node.id)
+    if (!active && !exempt) continue
     blocks[i] = Object.freeze({
       id: node.id,
       kind: node.kind,
-      sourceRange: Object.freeze([
-        node.rawRange.start,
-        node.rawRange.end,
-      ] as const),
+      sourceRange: base.dimmedBlocks[i]!.sourceRange,
       active,
-      dimmed,
+      dimmed: false,
       exempt,
     })
   }
 
-  return Object.freeze({
+  const state: MarkdownEditorFocusState = Object.freeze({
     enabled: true,
     activeBlockId: activeBlockIds[0] ?? null,
     activeBlockIds: Object.freeze(activeBlockIds),
     activeRange,
     exemptNodeIds: Object.freeze(exemptNodeIds),
     blocks: Object.freeze(blocks),
-    presentation: Object.freeze({
-      dimmedOpacity: 0.72,
-      blur: false as const,
-      hidden: false as const,
-      mask: false as const,
-    }),
+    presentation: FOCUS_PRESENTATION,
   })
+  base.lastKey = stateKey
+  base.lastState = state
+  return state
 }
+
+interface CachedFocusBase {
+  readonly dimmedBlocks: readonly MarkdownEditorFocusBlock[]
+  lastKey: string
+  lastState: MarkdownEditorFocusState | null
+}
+
+const focusBaseCache = /*#__PURE__*/ new WeakMap<
+  readonly FocusProjectionNode[],
+  CachedFocusBase
+>()
+
+const getFocusBase = (
+  nodes: readonly FocusProjectionNode[],
+): CachedFocusBase => {
+  let cached = focusBaseCache.get(nodes)
+  if (cached) return cached
+  const len = nodes.length
+  const dimmedBlocks = new Array<MarkdownEditorFocusBlock>(len)
+  for (let i = 0; i < len; i += 1) {
+    const node = nodes[i]!
+    dimmedBlocks[i] = Object.freeze({
+      id: node.id,
+      kind: node.kind,
+      sourceRange: Object.freeze([
+        node.rawRange.start,
+        node.rawRange.end,
+      ] as const),
+      active: false,
+      dimmed: true,
+      exempt: false,
+    })
+  }
+  cached = {
+    dimmedBlocks: Object.freeze(dimmedBlocks),
+    lastKey: '',
+    lastState: null,
+  }
+  focusBaseCache.set(nodes, cached)
+  return cached
+}
+
+const FOCUS_PRESENTATION = /*#__PURE__*/ Object.freeze({
+  dimmedOpacity: 0.72,
+  blur: false as const,
+  hidden: false as const,
+  mask: false as const,
+})
+
+// 2-slot cache for createMarkdownFocusSegments base dimmed+gap segments
+interface FocusSegBaseCache {
+  source: string
+  orderedBlocks: readonly MarkdownEditorFocusBlock[]
+  baseSegments: readonly MarkdownEditorFocusSegment[]
+  blockToSegIdx: Int32Array
+  blockRangeSig: number
+}
+const focusSegCache: FocusSegBaseCache[] = []
+let focusSegCacheSlot = 0
+
+interface TypewriterLineCache {
+  source: string
+  inlineSize: number
+  lineStarts: number[]
+  prefixVisualLines: number[]
+  lineCount: number
+}
+
+const typewriterLineCacheMap = /*#__PURE__*/ new WeakMap<
+  MarkdownEditorSourceAnchorPrefix,
+  TypewriterLineCache
+>()
 
 export interface MarkdownEditorFocusSegment {
   readonly key: string
@@ -435,60 +513,130 @@ export const createMarkdownFocusSegments = (
     ])
   }
 
-  const segments: MarkdownEditorFocusSegment[] = []
   let blocksSorted = true
-  for (let i = 1; i < state.blocks.length; i += 1) {
-    if (state.blocks[i]!.sourceRange[0] < state.blocks[i - 1]!.sourceRange[0]) {
+  const blocksLen = state.blocks.length
+  let rangeSig = blocksLen | 0
+  for (let i = 0; i < blocksLen; i += 1) {
+    const b = state.blocks[i]!
+    const s = b.sourceRange[0]
+    const e = b.sourceRange[1]
+    if (i > 0 && s < state.blocks[i - 1]!.sourceRange[0]) {
       blocksSorted = false
-      break
     }
+    rangeSig = Math.imul(rangeSig ^ s, 16777619) ^ e
   }
   const ordered = blocksSorted
     ? state.blocks
     : [...state.blocks].sort(
         (left, right) => left.sourceRange[0] - right.sourceRange[0],
       )
-  let offset = 0
-  for (const block of ordered) {
-    const start = Math.max(
-      offset,
-      Math.min(source.length, block.sourceRange[0]),
-    )
-    const end = Math.max(start, Math.min(source.length, block.sourceRange[1]))
-    if (start > offset) {
-      segments.push(
+
+  // Fast incremental patch path: reuse cached dimmed+gap segments for unchanged source & block layout
+  let cachedSeg: FocusSegBaseCache | undefined
+  for (let c = 0; c < focusSegCache.length; c += 1) {
+    const entry = focusSegCache[c]!
+    if (
+      entry.source === source &&
+      entry.blockRangeSig === rangeSig &&
+      entry.orderedBlocks.length === ordered.length
+    ) {
+      let sameLayout = true
+      for (let i = 0; i < ordered.length; i += 1) {
+        const a = entry.orderedBlocks[i]!
+        const b = ordered[i]!
+        if (
+          a.id !== b.id ||
+          a.sourceRange[0] !== b.sourceRange[0] ||
+          a.sourceRange[1] !== b.sourceRange[1]
+        ) {
+          sameLayout = false
+          break
+        }
+      }
+      if (sameLayout) {
+        cachedSeg = entry
+        break
+      }
+    }
+  }
+
+  if (!cachedSeg) {
+    const baseSegments: MarkdownEditorFocusSegment[] = []
+    const blockToSegIdx = new Int32Array(ordered.length).fill(-1)
+    let offset = 0
+    for (let i = 0; i < ordered.length; i += 1) {
+      const block = ordered[i]!
+      const start = Math.max(
+        offset,
+        Math.min(source.length, block.sourceRange[0]),
+      )
+      const end = Math.max(start, Math.min(source.length, block.sourceRange[1]))
+      if (start > offset) {
+        baseSegments.push(
+          Object.freeze({
+            key: `gap:${offset}:${start}`,
+            text: source.slice(offset, start),
+            dimmed: false,
+            exempt: true,
+          }),
+        )
+      }
+      if (end > start) {
+        blockToSegIdx[i] = baseSegments.length
+        baseSegments.push(
+          Object.freeze({
+            key: block.id,
+            nodeId: block.id,
+            text: source.slice(start, end),
+            dimmed: true,
+            exempt: false,
+          }),
+        )
+      }
+      offset = Math.max(offset, end)
+    }
+    if (offset < source.length) {
+      baseSegments.push(
         Object.freeze({
-          key: `gap:${offset}:${start}`,
-          text: source.slice(offset, start),
+          key: `gap:${offset}:${source.length}`,
+          text: source.slice(offset),
           dimmed: false,
           exempt: true,
         }),
       )
     }
-    if (end > start) {
-      segments.push(
-        Object.freeze({
-          key: block.id,
-          nodeId: block.id,
-          text: source.slice(start, end),
-          dimmed: block.dimmed,
-          exempt: block.exempt,
-        }),
-      )
+    cachedSeg = {
+      source,
+      orderedBlocks: ordered,
+      baseSegments,
+      blockToSegIdx,
+      blockRangeSig: rangeSig,
     }
-    offset = Math.max(offset, end)
+    if (focusSegCache.length < 2) {
+      focusSegCache.push(cachedSeg)
+    } else {
+      focusSegCache[focusSegCacheSlot] = cachedSeg
+    }
+    focusSegCacheSlot ^= 1
   }
-  if (offset < source.length) {
-    segments.push(
-      Object.freeze({
-        key: `gap:${offset}:${source.length}`,
-        text: source.slice(offset),
-        dimmed: false,
-        exempt: true,
-      }),
-    )
+
+  const out = cachedSeg.baseSegments.slice()
+  const blockToSegIdx = cachedSeg.blockToSegIdx
+  for (let i = 0; i < ordered.length; i += 1) {
+    const block = ordered[i]!
+    if (block.dimmed && !block.exempt) continue
+    const segIdx = blockToSegIdx[i]!
+    if (segIdx < 0) continue
+    const baseSeg = out[segIdx]!
+    out[segIdx] = Object.freeze({
+      key: baseSeg.key,
+      nodeId: baseSeg.nodeId,
+      text: baseSeg.text,
+      dimmed: block.dimmed,
+      exempt: block.exempt,
+    })
   }
-  return Object.freeze(segments)
+  return Object.freeze(out)
 }
 
 export type MarkdownFocusMutationKind =
@@ -611,6 +759,20 @@ const writingAidsGraphemeSegmenter = /*#__PURE__*/ (() =>
     : null)()
 const WHITESPACE_ONLY_RE = /^\s+$/u
 
+const isAsciiLine = (line: string): boolean => {
+  for (let i = 0; i < line.length; i += 1) {
+    if (line.charCodeAt(i) > 0x7f) return false
+  }
+  return true
+}
+
+const isAsciiSpace = (c: number) => c === 32 || c === 9 || c === 13 || c === 10
+const isAsciiWordChar = (c: number) =>
+  (c >= 48 && c <= 57) ||
+  (c >= 65 && c <= 90) ||
+  (c >= 97 && c <= 122) ||
+  c === 95
+
 const wrappedSourceLineCount = (
   line: string,
   inlineSize: number,
@@ -621,13 +783,41 @@ const wrappedSourceLineCount = (
   if (measureTextWidth(line) <= inlineSize) return 1
   let lines = 1
   let occupied = 0
-  const appendMeasured = (text: string, width: number) => {
+  const appendMeasured = (text: string, width: number, isWs: boolean) => {
     if (occupied > 0 && occupied + width > inlineSize) {
       lines += 1
-      occupied = WHITESPACE_ONLY_RE.test(text) ? 0 : width
+      occupied = isWs ? 0 : width
       return
     }
     occupied += width
+  }
+  // ASCII fast path: mirrors Intl.Segmenter word boundaries without iterator/object allocations
+  if (isAsciiLine(line)) {
+    const len = line.length
+    let i = 0
+    while (i < len) {
+      const c0 = line.charCodeAt(i)
+      let end = i + 1
+      let isWs = false
+      if (isAsciiSpace(c0)) {
+        isWs = true
+        while (end < len && isAsciiSpace(line.charCodeAt(end))) end += 1
+      } else if (isAsciiWordChar(c0)) {
+        while (end < len && isAsciiWordChar(line.charCodeAt(end))) end += 1
+      }
+      const word = line.slice(i, end)
+      const wordWidth = measureTextWidth(word)
+      if (wordWidth <= inlineSize) {
+        appendMeasured(word, wordWidth, isWs)
+      } else {
+        for (let k = i; k < end; k += 1) {
+          const ch = line.charAt(k)
+          appendMeasured(ch, measureTextWidth(ch), isWs)
+        }
+      }
+      i = end
+    }
+    return lines
   }
   const words = writingAidsWordSegmenter
     ? writingAidsWordSegmenter.segment(line)
@@ -637,56 +827,208 @@ const wrappedSourceLineCount = (
       const word = part.segment
       const wordWidth = measureTextWidth(word)
       if (wordWidth <= inlineSize) {
-        appendMeasured(word, wordWidth)
+        appendMeasured(word, wordWidth, WHITESPACE_ONLY_RE.test(word))
         continue
       }
       for (const g of writingAidsGraphemeSegmenter!.segment(word)) {
-        appendMeasured(g.segment, measureTextWidth(g.segment))
+        appendMeasured(
+          g.segment,
+          measureTextWidth(g.segment),
+          WHITESPACE_ONLY_RE.test(g.segment),
+        )
       }
     }
   } else {
     for (const ch of line) {
-      appendMeasured(ch, measureTextWidth(ch))
+      appendMeasured(ch, measureTextWidth(ch), WHITESPACE_ONLY_RE.test(ch))
     }
   }
   return lines
 }
+
+// 2-slot stateless fallback cache when callers omit `prefix`
+interface StatelessTypewriterCache extends TypewriterLineCache {
+  measureFn: (text: string) => number
+}
+const statelessTypewriterCache: StatelessTypewriterCache[] = []
+let statelessTypewriterSlot = 0
 
 export const calculateMarkdownSourceAnchorY = (
   input: MarkdownEditorSourceAnchorLayoutInput,
   prefix?: MarkdownEditorSourceAnchorPrefix,
 ) => {
   const inlineSize = Math.max(1, input.inlineSize)
-  const caretEnd = Math.max(0, Math.min(input.caretSourceOffset, input.source.length))
-  const reusePrefix =
-    prefix &&
-    prefix.inlineSize === inlineSize &&
-    prefix.source.length <= caretEnd &&
-    input.source.startsWith(prefix.source)
-  let visualLine = reusePrefix ? prefix.visualLine : 0
-  let lineStart = reusePrefix ? prefix.source.length : 0
+  const source = input.source
+  const caretEnd = Math.max(0, Math.min(input.caretSourceOffset, source.length))
+
+  if (prefix) {
+    let cache = typewriterLineCacheMap.get(prefix)
+    if (
+      !cache ||
+      cache.inlineSize !== inlineSize ||
+      prefix.inlineSize !== inlineSize
+    ) {
+      cache = {
+        source,
+        inlineSize,
+        lineStarts: [0],
+        prefixVisualLines: [0],
+        lineCount: 1,
+      }
+      typewriterLineCacheMap.set(prefix, cache)
+    } else if (cache.source !== source) {
+      // Find first differing character offset to retain all unmodified complete lines before it
+      const prev = cache.source
+      const minLen = prev.length < source.length ? prev.length : source.length
+      let diffPos = 0
+      while (diffPos < minLen && prev.charCodeAt(diffPos) === source.charCodeAt(diffPos)) {
+        diffPos += 1
+      }
+      let lo = 0
+      let hi = cache.lineCount - 1
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >>> 1
+        if (cache.lineStarts[mid]! <= diffPos) lo = mid
+        else hi = mid - 1
+      }
+      cache.lineStarts.length = lo + 1
+      cache.prefixVisualLines.length = lo + 1
+      cache.lineCount = lo + 1
+      cache.source = source
+    }
+
+    const lineStarts = cache.lineStarts
+    const prefixVisualLines = cache.prefixVisualLines
+    const lastCachedLineStart = lineStarts[cache.lineCount - 1]!
+
+    if (caretEnd <= lastCachedLineStart) {
+      // O(log L) upward/random caret move fast path: zero re-measurement of preceding lines!
+      let lo = 0
+      let hi = cache.lineCount - 1
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >>> 1
+        if (lineStarts[mid]! <= caretEnd) lo = mid
+        else hi = mid - 1
+      }
+      const lineStart = lineStarts[lo]!
+      const baseVisualLine = prefixVisualLines[lo]!
+      const partialWrapped = wrappedSourceLineCount(
+        source.slice(lineStart, caretEnd),
+        inlineSize,
+        input.measureTextWidth,
+      )
+      prefix.source = lineStart === 0 ? '' : source.slice(0, lineStart)
+      prefix.inlineSize = inlineSize
+      prefix.visualLine = baseVisualLine
+      return (
+        (input.paddingBlockStart ?? 0) +
+        (baseVisualLine + partialWrapped - 1) * input.lineHeight
+      )
+    }
+
+    // Extend cache forward from lastCachedLineStart up to caretEnd
+    let visualLine = prefixVisualLines[cache.lineCount - 1]!
+    let lineStart = lastCachedLineStart
+    while (lineStart <= caretEnd) {
+      const nl = source.indexOf('\n', lineStart)
+      const isLast = nl === -1 || nl >= caretEnd
+      const lineEnd = isLast ? caretEnd : nl
+      const wrapped = wrappedSourceLineCount(
+        source.slice(lineStart, lineEnd),
+        inlineSize,
+        input.measureTextWidth,
+      )
+      if (isLast) {
+        prefix.source = lineStart === 0 ? '' : source.slice(0, lineStart)
+        prefix.inlineSize = inlineSize
+        prefix.visualLine = visualLine
+        visualLine += wrapped - 1
+        break
+      }
+      visualLine += wrapped
+      lineStart = nl + 1
+      lineStarts.push(lineStart)
+      prefixVisualLines.push(visualLine)
+      cache.lineCount += 1
+    }
+    return (input.paddingBlockStart ?? 0) + visualLine * input.lineHeight
+  }
+
+  // Stateless fallback: reuse 2-slot cache keyed by exact (source, inlineSize, measureTextWidth)
+  let sCache: StatelessTypewriterCache | undefined
+  for (let i = 0; i < statelessTypewriterCache.length; i += 1) {
+    const entry = statelessTypewriterCache[i]!
+    if (
+      entry.source === source &&
+      entry.inlineSize === inlineSize &&
+      entry.measureFn === input.measureTextWidth
+    ) {
+      sCache = entry
+      break
+    }
+  }
+  if (!sCache) {
+    sCache = {
+      source,
+      inlineSize,
+      measureFn: input.measureTextWidth,
+      lineStarts: [0],
+      prefixVisualLines: [0],
+      lineCount: 1,
+    }
+    if (statelessTypewriterCache.length < 2) {
+      statelessTypewriterCache.push(sCache)
+    } else {
+      statelessTypewriterCache[statelessTypewriterSlot] = sCache
+    }
+    statelessTypewriterSlot ^= 1
+  }
+
+  const lineStarts = sCache.lineStarts
+  const prefixVisualLines = sCache.prefixVisualLines
+  const lastCachedLineStart = lineStarts[sCache.lineCount - 1]!
+
+  if (caretEnd <= lastCachedLineStart) {
+    let lo = 0
+    let hi = sCache.lineCount - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1
+      if (lineStarts[mid]! <= caretEnd) lo = mid
+      else hi = mid - 1
+    }
+    const lineStart = lineStarts[lo]!
+    const baseVisualLine = prefixVisualLines[lo]!
+    const partialWrapped = wrappedSourceLineCount(
+      source.slice(lineStart, caretEnd),
+      inlineSize,
+      input.measureTextWidth,
+    )
+    return (
+      (input.paddingBlockStart ?? 0) +
+      (baseVisualLine + partialWrapped - 1) * input.lineHeight
+    )
+  }
+
+  let visualLine = prefixVisualLines[sCache.lineCount - 1]!
+  let lineStart = lastCachedLineStart
   while (lineStart <= caretEnd) {
-    const nl = input.source.indexOf('\n', lineStart)
+    const nl = source.indexOf('\n', lineStart)
     const isLast = nl === -1 || nl >= caretEnd
     const lineEnd = isLast ? caretEnd : nl
-    const line = input.source.slice(lineStart, lineEnd)
     const wrapped = wrappedSourceLineCount(
-      line,
+      source.slice(lineStart, lineEnd),
       inlineSize,
       input.measureTextWidth,
     )
     if (isLast) {
-      // Only complete lines can be reused across edits on the caret line.
-      if (prefix && (!reusePrefix || lineStart !== prefix.source.length)) {
-        prefix.source = input.source.slice(0, lineStart)
-        prefix.inlineSize = inlineSize
-        prefix.visualLine = visualLine
-      }
       visualLine += wrapped - 1
       break
     }
     visualLine += wrapped
     lineStart = nl + 1
+    lineStarts.push(lineStart)
+    prefixVisualLines.push(visualLine)
+    sCache.lineCount += 1
   }
   return (input.paddingBlockStart ?? 0) + visualLine * input.lineHeight
 }

@@ -136,14 +136,26 @@ public class FsusOption : ContentControl
 
 public class FsusOptionGroup : ContentControl
 {
+  private readonly TrackedOptionCollection options;
+  internal int OptionsVersion { get; private set; }
+
   public string Label { get; set; } = string.Empty;
   public bool IsDisabled { get; set; }
-  public Collection<FsusOption> Options { get; } = [];
+  public Collection<FsusOption> Options => options;
 
   public FsusOptionGroup()
   {
+    options = new TrackedOptionCollection(() => OptionsVersion++);
     FsusComponentClasses.SetBaseClasses(this, "fsus-option-group");
     SyncState();
+  }
+
+  private sealed class TrackedOptionCollection(Action onMutated) : Collection<FsusOption>
+  {
+    protected override void InsertItem(int index, FsusOption item) { base.InsertItem(index, item); onMutated(); }
+    protected override void SetItem(int index, FsusOption item) { base.SetItem(index, item); onMutated(); }
+    protected override void RemoveItem(int index) { base.RemoveItem(index); onMutated(); }
+    protected override void ClearItems() { base.ClearItems(); onMutated(); }
   }
 
   internal void SyncState()
@@ -201,9 +213,13 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
   private readonly Border? popupBorder;
   private readonly ScrollViewer? popupScrollViewer;
   private readonly StackPanel? optionsPanel;
+  private readonly TrackedCollection<FsusOption> options;
+  private readonly TrackedCollection<FsusOptionGroup> optionGroups;
   private bool isUpdatingSelectedValue;
   private bool popupOptionsDirty;
   private bool itemsSourceDirty = true;
+  private bool optionsDirty = true;
+  private int lastOptionGroupsVersionSum;
   private string? cachedDisplayPath;
   private string[]? cachedDisplayPathSegments;
   private string? cachedValuePath;
@@ -215,6 +231,8 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
 
   protected FsusSelect(string baseClass)
   {
+    options = new TrackedCollection<FsusOption>(() => optionsDirty = true);
+    optionGroups = new TrackedCollection<FsusOptionGroup>(() => optionsDirty = true);
     filteredOptionsReadOnly = filteredOptions.AsReadOnly();
     virtualizedOptionsReadOnly = virtualizedOptions.AsReadOnly();
     selectedValuesReadOnly = selectedValues.AsReadOnly();
@@ -288,8 +306,8 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
 
   public event EventHandler<FsusPickerSelectionChangedEventArgs>? SelectionChanged;
 
-  public Collection<FsusOption> Options { get; } = [];
-  public Collection<FsusOptionGroup> OptionGroups { get; } = [];
+  public Collection<FsusOption> Options => options;
+  public Collection<FsusOptionGroup> OptionGroups => optionGroups;
 
   public IEnumerable? ItemsSource
   {
@@ -464,6 +482,8 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
   {
     OnOptionsRefreshed();
     itemsSourceDirty = false;
+    optionsDirty = false;
+    lastOptionGroupsVersionSum = ComputeOptionGroupsVersionSum();
     allOptions.Clear();
     optionByValue.Clear();
     nullValueOption = null;
@@ -951,6 +971,16 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     RefreshOptions();
   }
 
+  private int ComputeOptionGroupsVersionSum()
+  {
+    var sum = 0;
+    for (var i = 0; i < optionGroups.Count; i += 1)
+    {
+      sum = unchecked(sum * 31 + optionGroups[i].OptionsVersion);
+    }
+    return sum;
+  }
+
   private void OpenProductionPopup()
   {
     if (!hasProductionSelectSurface || !IsEnabled || selectPopup is null || popupBorder is null)
@@ -958,7 +988,9 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
       return;
     }
 
-    if (itemsSourceDirty || allOptions.Count == 0 || Options.Count > 0 || OptionGroups.Count > 0)
+    if (itemsSourceDirty || optionsDirty ||
+      (optionGroups.Count > 0 && ComputeOptionGroupsVersionSum() != lastOptionGroupsVersionSum) ||
+      allOptions.Count == 0)
     {
       RefreshOptions();
     }
@@ -1298,6 +1330,14 @@ public class FsusSelect : ContentControl, IFsusOverlayLifecycle
     SelectionChanged.Invoke(
       this,
       new FsusPickerSelectionChangedEventArgs(oldValue, selectedValues.ToArray()));
+  }
+
+  private sealed class TrackedCollection<T>(Action onMutated) : Collection<T>
+  {
+    protected override void InsertItem(int index, T item) { base.InsertItem(index, item); onMutated(); }
+    protected override void SetItem(int index, T item) { base.SetItem(index, item); onMutated(); }
+    protected override void RemoveItem(int index) { base.RemoveItem(index); onMutated(); }
+    protected override void ClearItems() { base.ClearItems(); onMutated(); }
   }
 
   private FsusOverlayOptions CreateOverlayOptions() =>

@@ -6,6 +6,7 @@ import {
   MARKDOWN_RENDER_PARSER,
   MARKDOWN_RENDERER_VERSION,
   normalizeMarkdownSource,
+  resolveMarkdownSourceIdentityFromHash,
   resolveMarkdownSourceIdentityFromNormalized,
   type MarkdownRenderChunk,
   type MarkdownRenderChunkKind,
@@ -19,6 +20,7 @@ import {
 } from '../markdown'
 import {
   authorizeMarkdownRuntimeResult,
+  authorizePreSealedMarkdownRuntimeResult,
   createMarkdownRuntimeError,
   type MarkdownRuntimeChunkResult,
   type MarkdownRuntimeHtmlResult,
@@ -69,6 +71,9 @@ type MarkdownModule = {
   _markdown_get_last_chunks_meta_ptr?: () => number
   _markdown_get_last_chunks_meta_len?: () => number
   _markdown_get_last_chunks_utf16_ptr?: () => number
+  _markdown_get_last_source_hash?: () => number
+  _markdown_get_last_placeholders_meta_ptr?: () => number
+  _markdown_get_last_placeholders_meta_len?: () => number
 }
 
 type MarkdownModuleFactoryResult = MarkdownModule & Record<string, unknown>
@@ -106,12 +111,32 @@ const CHUNK_KIND_ORDER: readonly MarkdownRenderChunkKind[] = [
   'generated',
 ]
 
+const PLACEHOLDER_KIND_ORDER: readonly MarkdownRenderPlaceholder['kind'][] = [
+  'latex_inline',
+  'latex_block',
+  'mermaid_block',
+]
+const PLACEHOLDER_TOKEN_ORDER: readonly string[] = [
+  'latex-inline',
+  'latex-block',
+  'mermaid',
+]
+const PLACEHOLDER_LABEL_ORDER: readonly string[] = [
+  'LaTeX 行内公式将在 Wasm 渲染器中占位',
+  'LaTeX 块公式将在 Wasm 渲染器中占位',
+  'Mermaid 图表将在 Wasm 渲染器中占位',
+]
+const EMPTY_FROZEN_PLACEHOLDERS: readonly MarkdownRenderPlaceholder[] =
+  Object.freeze([])
+
 let runtimeModule: MarkdownModuleFactoryResult | null = null
 let runtimePromise: Promise<{
   module: MarkdownModuleFactoryResult | null
   engine: MarkdownRuntimeKind
 }> | null = null
 let runtimeEngine: MarkdownRuntimeKind = 'UNKNOWN'
+let cachedRendererVersionModule: MarkdownModuleFactoryResult | null = null
+let cachedRendererVersion = ''
 
 // Persistent reusable input buffer per loaded WASM module (zero malloc/free per render)
 let inputBufferModule: MarkdownModuleFactoryResult | null = null
@@ -240,12 +265,17 @@ export async function initMarkdownRuntimeModule(): Promise<{
         'markdown_get_last_chunks_meta_ptr',
         'markdown_get_last_chunks_meta_len',
         'markdown_get_last_chunks_utf16_ptr',
+        'markdown_get_last_source_hash',
+        'markdown_get_last_placeholders_meta_ptr',
+        'markdown_get_last_placeholders_meta_len',
       ]) {
         const fn = pickOptionalExport(raw, opt)
         if (fn) {
           runtimeModule![`_${opt}`] = fn
         }
       }
+      cachedRendererVersionModule = null
+      cachedRendererVersion = ''
       runtimeEngine = engine
 
       return { module: runtimeModule, engine }
@@ -469,15 +499,10 @@ function ensurePersistentInputBuffer(
   return ptr
 }
 
-const now = () => {
-  if (
-    typeof performance !== 'undefined' &&
-    typeof performance.now === 'function'
-  ) {
-    return performance.now()
-  }
-  return Date.now()
-}
+const now: () => number =
+  typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? () => performance.now()
+    : () => Date.now()
 
 const roundMs = (value: number) => Math.round(value * 100) / 100
 
@@ -628,24 +653,24 @@ export async function renderMarkdownPayloadWithRuntime(
 
   const renderStartedAt = now()
   let ok: number | undefined
+  const usedProfileAlreadyNorm = render === module._markdown_render_profile
   try {
-    ok =
-      render === module._markdown_render_profile
-        ? module._markdown_render_profile(
-            ptr,
-            writtenBytes,
-            payload.allowLatex === false ? 0 : 1,
-            payload.allowMermaid === false ? 0 : 1,
-            payloadModeToWasmMode(payloadMode),
-            5,
-          )
-        : module._markdown_render?.(
-            ptr,
-            writtenBytes,
-            payload.allowLatex === false ? 0 : 1,
-            payload.allowMermaid === false ? 0 : 1,
-            4,
-          )
+    ok = usedProfileAlreadyNorm
+      ? module._markdown_render_profile!(
+          ptr,
+          writtenBytes,
+          payload.allowLatex === false ? 0 : 1,
+          payload.allowMermaid === false ? 0 : 1,
+          payloadModeToWasmMode(payloadMode) | 0x100,
+          5,
+        )
+      : module._markdown_render?.(
+          ptr,
+          writtenBytes,
+          payload.allowLatex === false ? 0 : 1,
+          payload.allowMermaid === false ? 0 : 1,
+          4,
+        )
   } catch (error) {
     if (error instanceof WebAssembly.RuntimeError) {
       runtimeModule = null
@@ -654,6 +679,8 @@ export async function renderMarkdownPayloadWithRuntime(
       inputBufferModule = null
       inputBufferPtr = 0
       inputBufferCap = 0
+      cachedRendererVersionModule = null
+      cachedRendererVersion = ''
     }
     throw error
   }
@@ -681,21 +708,44 @@ export async function renderMarkdownPayloadWithRuntime(
   timings.readHtmlMs = now() - htmlStartedAt
 
   const metadataStartedAt = now()
-  const rendererVersion =
-    readCStringFromBuffer(
-      heapBuffer,
-      getRendererVersionPtr(),
-      getRendererVersionLen(),
-    ) || MARKDOWN_RENDERER_VERSION
+  let rendererVersion: string
+  if (cachedRendererVersionModule === module && cachedRendererVersion) {
+    rendererVersion = cachedRendererVersion
+  } else {
+    rendererVersion =
+      readCStringFromBuffer(
+        heapBuffer,
+        getRendererVersionPtr(),
+        getRendererVersionLen(),
+      ) || MARKDOWN_RENDERER_VERSION
+    cachedRendererVersionModule = module
+    cachedRendererVersion = rendererVersion
+  }
   timings.readMetadataMs = now() - metadataStartedAt
 
-  const sourceIdentity = resolveMarkdownSourceIdentityFromNormalized(
-    source,
-    payload,
-  )
+  let sourceIdentity: string
+  if (
+    usedProfileAlreadyNorm &&
+    typeof module._markdown_get_last_source_hash === 'function'
+  ) {
+    const srcHash = module._markdown_get_last_source_hash()
+    sourceIdentity =
+      srcHash !== 0 || source.length === 0
+        ? resolveMarkdownSourceIdentityFromHash(
+            srcHash,
+            source.length,
+            payload,
+          )
+        : resolveMarkdownSourceIdentityFromNormalized(source, payload)
+  } else {
+    sourceIdentity = resolveMarkdownSourceIdentityFromNormalized(
+      source,
+      payload,
+    )
+  }
 
   if (payloadMode === 'html-only') {
-    return authorizeMarkdownRuntimeResult({
+    return authorizePreSealedMarkdownRuntimeResult({
       html: html as MarkdownSafeHtml,
       parser: MARKDOWN_RENDER_PARSER,
       rawSource: payload.source,
@@ -703,19 +753,21 @@ export async function renderMarkdownPayloadWithRuntime(
       sourceIdentity,
       engine,
       rendererVersion,
-      timings: finalizeTimings(timings, startedAt),
+      timings: Object.freeze(finalizeTimings(timings, startedAt)),
     })
   }
 
   const featuresStartedAt = now()
-  const features: MarkdownRenderFeature[] = module._markdown_get_last_features_mask
-    ? decodeFeaturesFromMask(module._markdown_get_last_features_mask())
-    : readStructured<MarkdownRenderFeature[]>(
-        heapBuffer,
-        getFeaturesPtr(),
-        getFeaturesLen(),
-        [],
-      )
+  const features: readonly MarkdownRenderFeature[] = Object.freeze(
+    module._markdown_get_last_features_mask
+      ? decodeFeaturesFromMask(module._markdown_get_last_features_mask())
+      : readStructured<MarkdownRenderFeature[]>(
+          heapBuffer,
+          getFeaturesPtr(),
+          getFeaturesLen(),
+          [],
+        ),
+  )
   timings.readFeaturesMs = now() - featuresStartedAt
 
   const metadataReadStartedAt = now()
@@ -723,7 +775,7 @@ export async function renderMarkdownPayloadWithRuntime(
   if (module._markdown_get_last_meta_ints_ptr) {
     const metaPtr = module._markdown_get_last_meta_ints_ptr()
     const metaInts = new Uint32Array(heapBuffer, metaPtr, 8)
-    metadata = {
+    metadata = Object.freeze({
       mode: RENDER_MODE_ORDER[metaInts[0]!] ?? 'article',
       baseUrl: '',
       allowLatex: metaInts[1] !== 0,
@@ -734,19 +786,21 @@ export async function renderMarkdownPayloadWithRuntime(
       featureCount: metaInts[6]!,
       placeholderCount: metaInts[7]!,
       rendererVersion,
-    }
+    })
   } else {
-    metadata = readStructured<MarkdownRenderMetadata>(
-      heapBuffer,
-      getMetadataPtr(),
-      getMetadataLen(),
-      buildDefaultMetadata(payload, source, features, 0, rendererVersion),
+    metadata = Object.freeze(
+      readStructured<MarkdownRenderMetadata>(
+        heapBuffer,
+        getMetadataPtr(),
+        getMetadataLen(),
+        buildDefaultMetadata(payload, source, features, 0, rendererVersion),
+      ),
     )
   }
   timings.readMetadataMs += now() - metadataReadStartedAt
 
   if (payloadMode === 'summary') {
-    return authorizeMarkdownRuntimeResult({
+    return authorizePreSealedMarkdownRuntimeResult({
       html: html as MarkdownSafeHtml,
       parser: MARKDOWN_RENDER_PARSER,
       rawSource: payload.source,
@@ -756,31 +810,69 @@ export async function renderMarkdownPayloadWithRuntime(
       features,
       metadata,
       rendererVersion,
-      timings: finalizeTimings(timings, startedAt),
+      timings: Object.freeze(finalizeTimings(timings, startedAt)),
     })
   }
 
   const placeholdersStartedAt = now()
-  const placeholders =
-    payloadMode === 'chunks'
-      ? ([] as MarkdownRenderPlaceholder[])
-      : readStructured<MarkdownRenderPlaceholder[]>(
-          heapBuffer,
-          getPlaceholdersPtr(),
-          getPlaceholdersLen(),
-          [],
-        )
+  let placeholders: readonly MarkdownRenderPlaceholder[]
+  if (payloadMode === 'chunks') {
+    placeholders = EMPTY_FROZEN_PLACEHOLDERS
+  } else if (
+    module._markdown_get_last_placeholders_meta_ptr &&
+    module._markdown_get_last_placeholders_meta_len
+  ) {
+    const phMetaLen = module._markdown_get_last_placeholders_meta_len()
+    const phCount = (phMetaLen / 9) | 0
+    if (phCount === 0) {
+      placeholders = EMPTY_FROZEN_PLACEHOLDERS
+    } else {
+      const phPtr = module._markdown_get_last_placeholders_meta_ptr()
+      const phInts = new Uint32Array(heapBuffer, phPtr, phMetaLen)
+      const list = new Array<MarkdownRenderPlaceholder>(phCount)
+      for (let i = 0; i < phCount; i += 1) {
+        const base = i * 9
+        const kindIdx = phInts[base]!
+        const srcPtr = phInts[base + 7]!
+        const srcLen = phInts[base + 8]!
+        list[i] = Object.freeze({
+          kind: PLACEHOLDER_KIND_ORDER[kindIdx] ?? 'latex_inline',
+          token: PLACEHOLDER_TOKEN_ORDER[kindIdx] ?? 'latex-inline',
+          label: PLACEHOLDER_LABEL_ORDER[kindIdx] ?? '',
+          source: readCStringFromBuffer(heapBuffer, srcPtr, srcLen),
+          line: phInts[base + 1]!,
+          column: phInts[base + 2]!,
+          endLine: phInts[base + 3]!,
+          endColumn: phInts[base + 4]!,
+          startOffset: phInts[base + 5]!,
+          endOffset: phInts[base + 6]!,
+        })
+      }
+      placeholders = Object.freeze(list)
+    }
+  } else {
+    const parsedPh = readStructured<MarkdownRenderPlaceholder[]>(
+      heapBuffer,
+      getPlaceholdersPtr(),
+      getPlaceholdersLen(),
+      [],
+    )
+    for (let i = 0; i < parsedPh.length; i += 1) {
+      Object.freeze(parsedPh[i])
+    }
+    placeholders = Object.freeze(parsedPh)
+  }
   timings.readPlaceholdersMs = now() - placeholdersStartedAt
 
   if (payloadMode === 'chunks') {
-    let chunks: MarkdownRenderChunk[]
+    let chunks: readonly MarkdownRenderChunk[]
     if (
       module._markdown_get_last_chunks_meta_ptr &&
       module._markdown_get_last_chunks_meta_len
     ) {
       const metaLen = module._markdown_get_last_chunks_meta_len()
       const chunkCount = metaLen >>> 2
-      chunks = new Array<MarkdownRenderChunk>(chunkCount)
+      const chunkList = new Array<MarkdownRenderChunk>(chunkCount)
       if (chunkCount > 0) {
         const metaPtr = module._markdown_get_last_chunks_meta_ptr()
         const meta = new Uint32Array(heapBuffer, metaPtr, metaLen)
@@ -803,26 +895,31 @@ export async function renderMarkdownPayloadWithRuntime(
             : utf16Offsets
               ? html.slice(utf16Offsets[i << 1]!, utf16Offsets[(i << 1) + 1]!)
               : readCStringFromBuffer(heapBuffer, htmlPtr + start, end - start)
-          chunks[i] = {
+          chunkList[i] = Object.freeze({
             key: `md-${i}-${start}`,
             kind: CHUNK_KIND_ORDER[kindCode] ?? 'generated',
             html: chunkHtml as MarkdownSafeHtml,
             estimatedSize,
             htmlStartOffset: start,
             htmlEndOffset: end,
-          }
+          })
         }
       }
+      chunks = Object.freeze(chunkList)
     } else {
-      chunks = readStructured<MarkdownRenderChunk[]>(
+      const parsedChunks = readStructured<MarkdownRenderChunk[]>(
         heapBuffer,
         getChunksPtr(),
         getChunksLen(),
         [],
       )
+      for (let i = 0; i < parsedChunks.length; i += 1) {
+        Object.freeze(parsedChunks[i])
+      }
+      chunks = Object.freeze(parsedChunks)
     }
 
-    return authorizeMarkdownRuntimeResult({
+    return authorizePreSealedMarkdownRuntimeResult({
       html: html as MarkdownSafeHtml,
       parser: MARKDOWN_RENDER_PARSER,
       rawSource: payload.source,
@@ -834,11 +931,11 @@ export async function renderMarkdownPayloadWithRuntime(
       metadata,
       chunks,
       engine,
-      timings: finalizeTimings(timings, startedAt),
+      timings: Object.freeze(finalizeTimings(timings, startedAt)),
     })
   }
 
-  return authorizeMarkdownRuntimeResult({
+  return authorizePreSealedMarkdownRuntimeResult({
     html: html as MarkdownSafeHtml,
     parser: MARKDOWN_RENDER_PARSER,
     rawSource: payload.source,
@@ -849,6 +946,7 @@ export async function renderMarkdownPayloadWithRuntime(
     rendererVersion,
     metadata,
     engine,
-    timings: finalizeTimings(timings, startedAt),
+    timings: Object.freeze(finalizeTimings(timings, startedAt)),
   })
 }
+void authorizeMarkdownRuntimeResult

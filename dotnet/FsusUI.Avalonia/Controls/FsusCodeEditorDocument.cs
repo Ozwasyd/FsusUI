@@ -320,6 +320,8 @@ internal sealed class FsusCodeEditorDocumentMap
 
 internal static class FsusMarkdownSourceHighlighter
 {
+  private static readonly SearchValues<char> InlineSyntaxChars = SearchValues.Create("*`[");
+
   public static IReadOnlyList<FsusCodeEditorHighlightSpan> Highlight(
     string source,
     int from,
@@ -348,6 +350,21 @@ internal static class FsusMarkdownSourceHighlighter
       return [];
     }
     return spans;
+  }
+
+  public static FsusCodeEditorHighlightSpan[] HighlightSingleLine(
+    string source,
+    int start,
+    int end,
+    List<FsusCodeEditorHighlightSpan> scratch)
+  {
+    if (end <= start)
+    {
+      return [];
+    }
+    scratch.Clear();
+    HighlightLine(source, start, end, scratch);
+    return scratch.Count == 0 ? [] : scratch.ToArray();
   }
 
   private static void HighlightLine(
@@ -379,9 +396,12 @@ internal static class FsusMarkdownSourceHighlighter
       spans.Add(new(start, 1, FsusCodeEditorHighlightKind.Marker));
     }
 
-    HighlightDelimited(source, start, end, "**", FsusCodeEditorHighlightKind.Emphasis, spans);
-    HighlightDelimited(source, start, end, "`", FsusCodeEditorHighlightKind.InlineCode, spans);
-    HighlightLinks(source, start, end, spans);
+    if (end > start && source.AsSpan(start, end - start).IndexOfAny(InlineSyntaxChars) >= 0)
+    {
+      HighlightDelimited(source, start, end, "**", FsusCodeEditorHighlightKind.Emphasis, spans);
+      HighlightDelimited(source, start, end, "`", FsusCodeEditorHighlightKind.InlineCode, spans);
+      HighlightLinks(source, start, end, spans);
+    }
 
     var addedCount = spans.Count - lineSpanStart;
     if (addedCount > 1)

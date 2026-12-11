@@ -24,4 +24,14 @@
     <InternalsVisibleTo Include="FsusUI.Avalonia.HeadlessTests" />
     <InternalsVisibleTo Include="FsusUI.Avalonia.Demo" />
   </ItemGroup>
+  <!-- Keep the NuGet download within its budget using the stock package payload. -->
+  <Target Name="CompressAvaloniaNuGetPackage" AfterTargets="Pack" Condition="'$(IsPackable)' == 'true'">
+    <ItemGroup>
+      <_AvaloniaNuGetPackage Include="@(NuGetPackOutput)"
+                            Condition="'%(NuGetPackOutput.Extension)' == '.nupkg' and Exists('%(NuGetPackOutput.FullPath)')" />
+    </ItemGroup>
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)"
+          Command="dotnet run --file &quot;$(MSBuildProjectDirectory)/../../scripts/compress-nuget-package.cs&quot; -- &quot;%(_AvaloniaNuGetPackage.FullPath)&quot;"
+          Condition="'@(_AvaloniaNuGetPackage)' != ''" />
+  </Target>
 </Project>

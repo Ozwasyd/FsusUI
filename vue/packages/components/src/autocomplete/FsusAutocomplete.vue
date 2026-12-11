@@ -50,8 +50,30 @@ const open = ref(false)
 const loading = ref(false)
 const suggestions = shallowRef<FsusAutocompleteItem[]>([])
 const activeIndex = ref(-1)
+const scrollTop = ref(0)
 const refEl = ref<HTMLElement | null>(null)
 const floatEl = ref<HTMLElement | null>(null)
+const VIRTUAL_THRESHOLD = 80
+const ITEM_HEIGHT = 36
+const VIEWPORT_HEIGHT = 256
+const OVERSCAN = 5
+
+const virtualWindow = computed(() => {
+  const list = suggestions.value
+  if (list.length <= VIRTUAL_THRESHOLD) return null
+  const start = Math.max(0, Math.floor(scrollTop.value / ITEM_HEIGHT) - OVERSCAN)
+  const visibleCount = Math.ceil(VIEWPORT_HEIGHT / ITEM_HEIGHT) + OVERSCAN * 2
+  const end = Math.min(list.length, start + visibleCount)
+  return {
+    totalHeight: list.length * ITEM_HEIGHT,
+    start,
+    items: list.slice(start, end),
+  }
+})
+
+const onDropdownScroll = (e: Event) => {
+  scrollTop.value = (e.target as HTMLElement).scrollTop
+}
 const { currentZIndex, nextZIndex } = useFsusZIndex()
 const showPopup = computed(
   () => open.value && !disabled && (loading.value || suggestions.value.length > 0),
@@ -190,20 +212,47 @@ useEscapeKeydown(() => (open.value = false), open)
         :data-placement="actualPlacement"
         :data-fsus-motion="motionAttr"
         :style="{ ...floatingStyle, zIndex: currentZIndex }"
+        @scroll.passive="onDropdownScroll"
       >
         <div v-if="loading" class="fsus-select__empty">{{ t('common.loading') }}</div>
-        <button
-          v-for="(item, idx) in suggestions"
-          v-else
-          :key="item.value"
-          type="button"
-          role="option"
-          class="fsus-select__option"
-          :data-active="idx === activeIndex ? '' : undefined"
-          @click="choose(item)"
+        <div
+          v-else-if="virtualWindow"
+          :style="{ height: `${virtualWindow.totalHeight}px`, position: 'relative' }"
         >
-          <slot :item="item">{{ item.value }}</slot>
-        </button>
+          <button
+            v-for="(item, offset) in virtualWindow.items"
+            :key="item.value"
+            v-memo="[item.value, virtualWindow.start + offset === activeIndex, virtualWindow.start + offset]"
+            type="button"
+            role="option"
+            class="fsus-select__option"
+            :data-active="virtualWindow.start + offset === activeIndex ? '' : undefined"
+            :style="{
+              position: 'absolute',
+              top: `${(virtualWindow.start + offset) * ITEM_HEIGHT}px`,
+              left: '0',
+              right: '0',
+              height: `${ITEM_HEIGHT}px`,
+            }"
+            @click="choose(item)"
+          >
+            <slot :item="item">{{ item.value }}</slot>
+          </button>
+        </div>
+        <template v-else>
+          <button
+            v-for="(item, idx) in suggestions"
+            :key="item.value"
+            v-memo="[item.value, idx === activeIndex]"
+            type="button"
+            role="option"
+            class="fsus-select__option"
+            :data-active="idx === activeIndex ? '' : undefined"
+            @click="choose(item)"
+          >
+            <slot :item="item">{{ item.value }}</slot>
+          </button>
+        </template>
       </div>
     </Transition>
   </Teleport>

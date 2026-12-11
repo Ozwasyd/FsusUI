@@ -419,12 +419,6 @@ export const createMarkdownEditorProjection = (
       let prevEnd = 0
       let prevKind = ''
       let alreadySorted = true
-      const rawOrderMeta = new Array<{
-        start: number
-        end: number
-        kind: string
-        node: MarkdownEditorSyntaxNode
-      }>(nodeCount)
 
       for (let i = 0; i < nodeCount; i += 1) {
         const kindIdx = tape[pos++]!
@@ -588,29 +582,47 @@ export const createMarkdownEditorProjection = (
           ? toRawRangeFromNorm(parentNormalizedRange)
           : null
         const blockIdentity = `block:${sourceIdentity}:${i}`
-        const frozenNode: MarkdownEditorSyntaxNode = Object.freeze({
-          blockIdentity,
-          kind,
-          status,
-          diagnosticCode: diagCode,
-          presentation:
-            status === 'malformed'
-              ? ('unsupported-error' as const)
-              : presentationForSyntaxKind(kind),
-          normalizedRange,
-          rawRange,
-          normalizedContentRanges,
-          rawContentRanges,
-          normalizedMarkerRanges,
-          rawMarkerRanges,
-          parentNormalizedRange,
-          parentRawRange,
-          childNormalizedRanges,
-          childRawRanges,
-          ...(table ? { table } : {}),
-        })
+        const presentation =
+          status === 'malformed'
+            ? ('unsupported-error' as const)
+            : presentationForSyntaxKind(kind)
+        const frozenNode: MarkdownEditorSyntaxNode = table
+          ? Object.freeze({
+              blockIdentity,
+              kind,
+              status,
+              diagnosticCode: diagCode,
+              presentation,
+              normalizedRange,
+              rawRange,
+              normalizedContentRanges,
+              rawContentRanges,
+              normalizedMarkerRanges,
+              rawMarkerRanges,
+              parentNormalizedRange,
+              parentRawRange,
+              childNormalizedRanges,
+              childRawRanges,
+              table,
+            })
+          : Object.freeze({
+              blockIdentity,
+              kind,
+              status,
+              diagnosticCode: diagCode,
+              presentation,
+              normalizedRange,
+              rawRange,
+              normalizedContentRanges,
+              rawContentRanges,
+              normalizedMarkerRanges,
+              rawMarkerRanges,
+              parentNormalizedRange,
+              parentRawRange,
+              childNormalizedRanges,
+              childRawRanges,
+            })
         nodes[i] = frozenNode
-        rawOrderMeta[i] = { start: u8Start, end: u8End, kind, node: frozenNode }
         if (status === 'malformed') {
           const code = diagCode ?? 'malformed-syntax'
           diagnostics.push(
@@ -626,6 +638,21 @@ export const createMarkdownEditorProjection = (
       }
 
       if (!alreadySorted) {
+        const rawOrderMeta: Array<{
+          start: number
+          end: number
+          kind: string
+          node: MarkdownEditorSyntaxNode
+        }> = new Array(nodeCount)
+        for (let i = 0; i < nodeCount; i += 1) {
+          const node = nodes[i]!
+          rawOrderMeta[i] = {
+            start: node.normalizedRange.start,
+            end: node.normalizedRange.end,
+            kind: node.kind,
+            node,
+          }
+        }
         rawOrderMeta.sort((left, right) => {
           if (left.start !== right.start) return left.start - right.start
           if (left.end !== right.end) return right.end - left.end

@@ -330,7 +330,7 @@ export const FsusTable = defineComponent({
     }
 
     const renderFoot = () => {
-      if (!props.showSummary || visibleRows.value.length === 0) return null
+      if (!props.showSummary || totalRowCount.value === 0) return null
       const footCtx: RenderTableFooterContext = {
         columns: leafColumns.value,
         expandable: props.expandable,

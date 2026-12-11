@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,6 +8,8 @@ import vue from '@vitejs/plugin-vue'
 import esbuild from 'esbuild'
 import { buildTheme } from './build-theme.mjs'
 import { MarkdownHeavyFeatureFrameUrl } from './plugins/markdown-heavy-feature-frame.mjs'
+
+const execFileAsync = promisify(execFile)
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '../../../..')
@@ -43,28 +46,48 @@ const isExternal = (id) => {
   return false
 }
 
-const resolveWorkspacePlugin = () => ({
-  name: 'fsusui-workspace-resolve',
-  resolveId(source, importer) {
-    if (workspaceMap[source]) return workspaceMap[source]
-    for (const [pkg, entry] of Object.entries(workspaceMap)) {
-      if (source.startsWith(`${pkg}/`)) {
-        const sub = source.slice(pkg.length + 1)
-        const base = path.join(path.dirname(entry), sub)
-        for (const cand of [base, `${base}.ts`, `${base}.vue`, path.join(base, 'index.ts')]) {
-          if (fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand
+const resolveWorkspacePlugin = () => {
+  const fileExistsCache = new Map()
+  const isExistingFile = (cand) => {
+    const cached = fileExistsCache.get(cand)
+    if (cached !== undefined) return cached
+    let ok = false
+    try {
+      ok = fs.statSync(cand).isFile()
+    } catch {
+      ok = false
+    }
+    fileExistsCache.set(cand, ok)
+    return ok
+  }
+  const workspaceEntries = Object.entries(workspaceMap).map(([pkg, entry]) => [
+    `${pkg}/`,
+    path.dirname(entry),
+  ])
+  return {
+    name: 'fsusui-workspace-resolve',
+    resolveId(source, importer) {
+      if (workspaceMap[source]) return workspaceMap[source]
+      for (let i = 0; i < workspaceEntries.length; i += 1) {
+        const [prefix, dir] = workspaceEntries[i]
+        if (source.startsWith(prefix)) {
+          const sub = source.slice(prefix.length)
+          const base = path.join(dir, sub)
+          for (const cand of [base, `${base}.ts`, `${base}.vue`, path.join(base, 'index.ts')]) {
+            if (isExistingFile(cand)) return cand
+          }
         }
       }
-    }
-    if (importer && (source.startsWith('.') || source.startsWith('/'))) {
-      const base = path.resolve(path.dirname(importer), source)
-      for (const cand of [base, `${base}.ts`, `${base}.tsx`, `${base}.vue`, path.join(base, 'index.ts')]) {
-        if (fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand
+      if (importer && (source.startsWith('.') || source.startsWith('/'))) {
+        const base = path.resolve(path.dirname(importer), source)
+        for (const cand of [base, `${base}.ts`, `${base}.tsx`, `${base}.vue`, path.join(base, 'index.ts')]) {
+          if (isExistingFile(cand)) return cand
+        }
       }
-    }
-    return null
-  },
-})
+      return null
+    },
+  }
+}
 
 const PURE_FACTORY_RE =
   /(^|[^\w$.])(defineComponent|createFsusIcon|createStaticFsusIcon|createFsusUI|buildProps|definePropType|resolveMarkdownEditorLocaleFromLanguage)\s*\(/g
@@ -161,40 +184,54 @@ async function buildPureEsm() {
     if (fs.existsSync(entry)) input[key] = entry
   }
 
-  const markdownBarrelSplitPlugin = () => ({
-    name: 'fsusui-markdown-barrel-split',
+  const barrelSplitPlugin = () => ({
+    name: 'fsusui-barrel-split',
     generateBundle(_options, bundle) {
-      const entry = bundle['markdown.mjs']
-      if (!entry || entry.type !== 'chunk') return
-      const exportClauseRe =
-        /export\{([^}]+)\}from'\.\/chunks\/([^']+)\.mjs';/g
-      const bareImportRe = /import'[^']+';/g
-      const facades = []
-      let matchedLen = 0
-      let m
-      while ((m = exportClauseRe.exec(entry.code)) !== null) {
-        matchedLen += m[0].length
-        facades.push({ specifiers: m[1], target: m[2] })
+      for (const [entryFile, facadePrefix] of [
+        ['markdown.mjs', 'markdown-pub'],
+        ['wasm.mjs', 'wasm-pub'],
+      ]) {
+        const entry = bundle[entryFile]
+        if (!entry || entry.type !== 'chunk') continue
+        const exportClauseRe =
+          /export\{([^}]+)\}from'\.\/chunks\/([^']+)\.mjs';/g
+        const bareImportRe = /import'[^']+';/g
+        const facades = []
+        let m
+        while ((m = exportClauseRe.exec(entry.code)) !== null) {
+          facades.push({ specifiers: m[1], target: m[2] })
+        }
+        if (facades.length === 0) continue
+        const remainder = entry.code
+          .replace(exportClauseRe, '')
+          .replace(bareImportRe, '')
+          .trim()
+        if (remainder.length !== 0) continue
+        const starExports = []
+        for (const { specifiers, target } of facades) {
+          const facadeFile = `chunks/${facadePrefix}-${target}.mjs`
+          this.emitFile({
+            type: 'asset',
+            fileName: facadeFile,
+            source: `export{${specifiers}}from'./${target}.mjs';\n`,
+          })
+          starExports.push(`export*from'./${facadeFile}';`)
+        }
+        entry.code = `${starExports.join('')}\n`
       }
-      if (facades.length === 0) return
-      const remainder = entry.code
-        .replace(exportClauseRe, '')
-        .replace(bareImportRe, '')
-        .trim()
-      if (remainder.length !== 0) return
-      const starExports = []
-      for (const { specifiers, target } of facades) {
-        const facadeFile = `chunks/markdown-pub-${target}.mjs`
-        this.emitFile({
-          type: 'asset',
-          fileName: facadeFile,
-          source: `export{${specifiers}}from'./${target}.mjs';\n`,
-        })
-        starExports.push(`export*from'./${facadeFile}';`)
-      }
-      entry.code = `${starExports.join('')}\n`
     },
   })
+
+  // Launch declaration emit concurrently with Rollup/esbuild/CSS work; writes strictly to dist/types.
+  const dtsConfig = path.join(vueRoot, 'tsconfig.dts.json')
+  const typesRoot = path.join(distDir, 'types')
+  const dtsPromise = fs.existsSync(dtsConfig)
+    ? execFileAsync(
+        path.join(repoRoot, 'node_modules/.bin/vue-tsc'),
+        ['-p', dtsConfig, '--emitDeclarationOnly', '--outDir', typesRoot],
+        { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 },
+      )
+    : Promise.resolve(null)
 
   const bundle = await rollup({
     input,
@@ -214,7 +251,7 @@ async function buildPureEsm() {
       vue({ isProduction: true }),
       esbuildTsPlugin(),
       pureAnnotationsPlugin(),
-      markdownBarrelSplitPlugin(),
+      barrelSplitPlugin(),
     ],
   })
 
@@ -230,29 +267,39 @@ async function buildPureEsm() {
     }
     if (norm.startsWith(markdownPkgPrefix)) {
       const mrel = norm.slice(markdownPkgPrefix.length)
+      if (mrel.startsWith('internal/locale-')) return 'markdown-locale'
       if (mrel.startsWith('markdown-renderer/')) return 'markdown-renderer'
       if (mrel.startsWith('markdown-editor/')) return 'markdown-editor'
       return undefined
     }
     if (!norm.startsWith(wasmPkgPrefix)) return undefined
     const rel = norm.slice(wasmPkgPrefix.length)
+    if (rel === 'index.ts') return 'wasm-compute'
+    if (
+      rel === 'runtime/assets.ts' ||
+      rel === 'runtime/emscripten.ts' ||
+      rel === 'runtime/utf8.ts'
+    ) {
+      return 'wasm-loader'
+    }
     if (rel === 'markdown-runtime-error.ts') return 'markdown-runtime-error'
     if (rel === 'markdown-feature-output-gateway.ts') {
       return 'markdown-feature-output-gateway'
     }
+    if (rel === 'markdown-url.ts') return 'markdown-url'
     if (
       rel === 'markdown.ts' ||
       rel === 'markdown-feature-output-gateway-version.ts' ||
       rel === 'markdown-heavy-feature-activation.ts' ||
-      rel === 'runtime/assets.ts' ||
-      rel === 'runtime/emscripten.ts' ||
-      rel === 'runtime/utf8.ts' ||
       rel === 'runtime/markdown-wasm-engine.ts' ||
       rel === 'runtime/markdown-result-authority.ts' ||
       rel === 'runtime/markdown-feature-activation.ts' ||
       rel === 'runtime/markdown-runtime-entry.ts'
     ) {
       return 'markdown-core-runtime'
+    }
+    if (rel.startsWith('markdown-heavy-feature-')) {
+      return 'markdown-heavy-features'
     }
     if (
       rel === 'markdown-syntax-collect.ts' ||
@@ -276,29 +323,32 @@ async function buildPureEsm() {
       return 'markdown-editor-tools'
     }
     if (
+      rel === 'markdown-syntax-identity-mutations.ts' ||
+      rel === 'markdown-anchor-mutations.ts' ||
+      rel === 'markdown-source-coordinate-threads.ts' ||
+      rel === 'markdown-embed-acceptance.ts' ||
+      rel === 'markdown-interaction-trace.ts' ||
+      rel === 'markdown-projection-acceptance.ts' ||
+      rel === 'markdown-projection-mutations.ts' ||
+      rel === 'markdown-projection-keystroke-mutations.ts'
+    ) {
+      return 'markdown-test-mutations'
+    }
+    if (
       rel === 'markdown-editor-projection.ts' ||
       rel === 'markdown-syntax-identity.ts' ||
-      rel === 'markdown-syntax-identity-mutations.ts' ||
       rel === 'markdown-anchor-map.ts' ||
-      rel === 'markdown-anchor-mutations.ts' ||
       rel === 'markdown-source-coordinate-map.ts' ||
-      rel === 'markdown-source-coordinate-threads.ts' ||
       rel === 'markdown-directive-syntax.ts' ||
       rel === 'markdown-anchor-grammar.ts' ||
       rel === 'markdown-embed-directive.ts' ||
       rel === 'markdown-embed-provider.ts' ||
       rel === 'markdown-embed-budget.ts' ||
       rel === 'markdown-embed-presentation.ts' ||
-      rel === 'markdown-embed-acceptance.ts' ||
       rel === 'markdown-caption-directive.ts' ||
       rel === 'markdown-caption-renderer.ts' ||
-      rel === 'markdown-url.ts' ||
-      rel === 'markdown-interaction-trace.ts' ||
       rel === 'markdown-projection-invalidation.ts' ||
       rel === 'markdown-projection-worker.ts' ||
-      rel === 'markdown-projection-acceptance.ts' ||
-      rel === 'markdown-projection-mutations.ts' ||
-      rel === 'markdown-projection-keystroke-mutations.ts' ||
       rel === 'markdown-syntax-consumers.ts'
     ) {
       return 'markdown-projection'
@@ -317,11 +367,8 @@ async function buildPureEsm() {
   })
   await bundle.close()
 
-  // Build single-layer compressed CSS
+  // Run single-layer compressed CSS, WASM copy, and self-contained worker builds concurrently
   const stylesDir = path.join(distDir, 'styles')
-  const themeRes = await buildTheme(stylesDir)
-
-  // Copy single-copy WASM runtime binaries (no 3x es/lib/dist duplication)
   const wasmSrcDist = path.join(packagesDir, 'wasm/dist')
   const wasmOutDir = path.join(distDir, 'wasm')
   const wasmAssetFiles = [
@@ -332,17 +379,6 @@ async function buildPureEsm() {
     'markdown_simd.wasm',
     'markdown_simd.js',
   ]
-  if (fs.existsSync(wasmSrcDist)) {
-    fs.mkdirSync(wasmOutDir, { recursive: true })
-    for (const file of wasmAssetFiles) {
-      const srcFile = path.join(wasmSrcDist, file)
-      if (fs.existsSync(srcFile)) {
-        fs.copyFileSync(srcFile, path.join(wasmOutDir, file))
-      }
-    }
-  }
-
-  // Build self-contained ESM Markdown worker bundles under dist/workers/
   const workersOutDir = path.join(distDir, 'workers')
   fs.mkdirSync(workersOutDir, { recursive: true })
   const workerEntries = [
@@ -361,21 +397,40 @@ async function buildPureEsm() {
       outFile: path.join(workersOutDir, 'markdown-parser.worker.mjs'),
     },
   ]
-  for (const workerEntry of workerEntries) {
-    if (!fs.existsSync(workerEntry.source)) continue
-    await esbuild.build({
-      entryPoints: [workerEntry.source],
-      outfile: workerEntry.outFile,
-      bundle: true,
-      format: 'esm',
-      platform: 'browser',
-      target: 'es2022',
-      minify: true,
-      sourcemap: false,
-      treeShaking: true,
-      alias: workspaceMap,
-    })
+
+  const copyWasmAssets = async () => {
+    if (!fs.existsSync(wasmSrcDist)) return
+    fs.mkdirSync(wasmOutDir, { recursive: true })
+    await Promise.all(
+      wasmAssetFiles.map(async (file) => {
+        const srcFile = path.join(wasmSrcDist, file)
+        if (fs.existsSync(srcFile)) {
+          await fs.promises.copyFile(srcFile, path.join(wasmOutDir, file))
+        }
+      }),
+    )
   }
+
+  const [themeRes] = await Promise.all([
+    buildTheme(stylesDir),
+    copyWasmAssets(),
+    ...workerEntries.map((workerEntry) =>
+      fs.existsSync(workerEntry.source)
+        ? esbuild.build({
+            entryPoints: [workerEntry.source],
+            outfile: workerEntry.outFile,
+            bundle: true,
+            format: 'esm',
+            platform: 'browser',
+            target: 'es2022',
+            minify: true,
+            sourcemap: false,
+            treeShaking: true,
+            alias: workspaceMap,
+          })
+        : Promise.resolve(),
+    ),
+  ])
 
   // Rewrite source-relative WASM & worker URLs in emitted ESM bundles to packaged dist/ targets
   const toRelativeUrlSpecifier = (fromFile, targetAbs) => {
@@ -457,17 +512,12 @@ async function buildPureEsm() {
     }
   }
 
-  // Emit clean single-copy .d.ts via vue-tsc if tsconfig.dts.json exists
-  const dtsConfig = path.join(vueRoot, 'tsconfig.dts.json')
-  const typesRoot = path.join(distDir, 'types')
+  // Wait for concurrent vue-tsc declaration emit and rewrite internal workspace specifiers
   if (fs.existsSync(dtsConfig)) {
-    execFileSync(
-      path.join(repoRoot, 'node_modules/.bin/vue-tsc'),
-      ['-p', dtsConfig, '--emitDeclarationOnly', '--outDir', typesRoot],
-      { cwd: repoRoot, stdio: 'inherit' },
-    )
+    const dtsResult = await dtsPromise
+    if (dtsResult?.stdout) process.stdout.write(dtsResult.stdout)
+    if (dtsResult?.stderr) process.stderr.write(dtsResult.stderr)
 
-    // Rewrite internal workspace specifiers in emitted .d.ts to relative paths
     const dtsWorkspaceTargets = {
       '@ozwasyd/fsusui': path.join(typesRoot, 'packages/fsusui/src/index'),
       '@fsusui/core': path.join(typesRoot, 'packages/core/src/index'),
@@ -477,11 +527,32 @@ async function buildPureEsm() {
       '@fsusui/markdown': path.join(typesRoot, 'packages/markdown/src/index'),
       '@fsusui/wasm': path.join(typesRoot, 'packages/wasm/index'),
     }
+    const dtsCompiledRules = Object.entries(dtsWorkspaceTargets).map(
+      ([pkg, targetBase]) => {
+        const escaped = pkg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        return {
+          targetBase,
+          targetDir: path.dirname(targetBase),
+          subpathRe: new RegExp(`(['"])${escaped}/([^'"]+)\\1`, 'g'),
+          exactRe: new RegExp(`(['"])${escaped}\\1`, 'g'),
+        }
+      },
+    )
+    const dtsExistsCache = new Map()
+    const cachedExists = (p) => {
+      let ok = dtsExistsCache.get(p)
+      if (ok === undefined) {
+        ok = fs.existsSync(p)
+        dtsExistsCache.set(p, ok)
+      }
+      return ok
+    }
     const toRel = (fromFile, targetAbs) => {
       let rel = path.relative(path.dirname(fromFile), targetAbs).replace(/\\/g, '/')
       if (!rel.startsWith('.')) rel = `./${rel}`
       return rel
     }
+    const WORKER_DTS_RE = /(['"])\.\/markdown-heavy-feature-frame\.ts\?worker&url\1/g
     const rewriteDtsDir = (dir) => {
       if (!fs.existsSync(dir)) return
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -493,28 +564,20 @@ async function buildPureEsm() {
         if (!/\.d\.[cm]?ts$/u.test(entry.name)) continue
         const orig = fs.readFileSync(full, 'utf8')
         let next = orig
-        for (const [pkg, targetBase] of Object.entries(dtsWorkspaceTargets)) {
-          const escaped = pkg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-          // Subpath imports like '@fsusui/core/render-pipeline' or '@fsusui/wasm/markdown-runtime'
-          next = next.replace(
-            new RegExp(`(['"])${escaped}/([^'"]+)\\1`, 'g'),
-            (_m, q, sub) => {
-              const subBase = path.join(path.dirname(targetBase), sub)
-              const resolved = fs.existsSync(`${subBase}.d.ts`)
-                ? subBase
-                : fs.existsSync(path.join(subBase, 'index.d.ts'))
-                  ? path.join(subBase, 'index')
-                  : subBase
-              return `${q}${toRel(full, resolved)}${q}`
-            },
-          )
-          next = next.replace(
-            new RegExp(`(['"])${escaped}\\1`, 'g'),
-            (_m, q) => `${q}${toRel(full, targetBase)}${q}`,
-          )
+        for (let i = 0; i < dtsCompiledRules.length; i += 1) {
+          const rule = dtsCompiledRules[i]
+          next = next.replace(rule.subpathRe, (_m, q, sub) => {
+            const subBase = path.join(rule.targetDir, sub)
+            const resolved = cachedExists(`${subBase}.d.ts`)
+              ? subBase
+              : cachedExists(path.join(subBase, 'index.d.ts'))
+                ? path.join(subBase, 'index')
+                : subBase
+            return `${q}${toRel(full, resolved)}${q}`
+          })
+          next = next.replace(rule.exactRe, (_m, q) => `${q}${toRel(full, rule.targetBase)}${q}`)
         }
-        // Rewrite .ts / .vue extensionless or ?worker&url references in d.ts
-        next = next.replace(/(['"])\.\/markdown-heavy-feature-frame\.ts\?worker&url\1/g, '$1./markdown-heavy-feature-frame$1')
+        next = next.replace(WORKER_DTS_RE, '$1./markdown-heavy-feature-frame$1')
         if (next !== orig) fs.writeFileSync(full, next, 'utf8')
       }
     }

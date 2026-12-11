@@ -7,6 +7,7 @@ import {
   type MarkdownStableSyntaxNode,
   type MarkdownEditorTableSyntaxRow,
 } from '@fsusui/wasm/markdown-runtime'
+import { resolveMarkdownEditorProjection } from './markdown-editor-syntax'
 import type {
   MarkdownEditorSelection,
   MarkdownEditorTransaction,
@@ -14,7 +15,8 @@ import type {
 import {
   insertMarkdownTable,
   parseMarkdownTableBlock,
-  serializeMarkdownTableWithLineEnding,
+  parseMarkdownTableFromProjectionNode,
+  serializeMarkdownTableWithTargetCell,
   type MarkdownTableAlignment,
   type ParsedMarkdownTable,
 } from './markdown-editor-table'
@@ -24,11 +26,7 @@ export type { MarkdownTableAlignment }
 const createStableTableProjection = (
   source: string,
   documentIdentity: MarkdownDocumentIdentity,
-) =>
-  stabilizeMarkdownEditorProjection(
-    createMarkdownEditorProjection(source),
-    documentIdentity,
-  )
+) => resolveMarkdownEditorProjection(source, documentIdentity)
 
 const resolveTableAuthority = (
   source: string,
@@ -151,6 +149,44 @@ const slicesEqual = (
   return true
 }
 
+interface CachedTableRowIndex {
+  readonly source: string
+  readonly rowByStart: Map<number, { readonly rowText: string; readonly priorMatches: number }>
+}
+
+const tableRowIndexCache = /*#__PURE__*/ new WeakMap<
+  MarkdownStableSyntaxNode,
+  CachedTableRowIndex
+>()
+
+const getTableRowIndex = (
+  source: string,
+  table: MarkdownStableSyntaxNode,
+): CachedTableRowIndex => {
+  const existing = tableRowIndexCache.get(table)
+  if (existing && existing.source === source) return existing
+  const editable = editableTableRows(table)
+  const seenRowCounts = new Map<string, number>()
+  const rowByStart = new Map<number, { readonly rowText: string; readonly priorMatches: number }>()
+  for (let r = 0; r < editable.length; r += 1) {
+    const row = editable[r]!
+    const ranges = row.rawCellRanges
+    const colCount = ranges.length
+    const cellTexts = new Array<string>(colCount)
+    for (let c = 0; c < colCount; c += 1) {
+      const range = ranges[c]!
+      cellTexts[c] = source.slice(range.start, range.end)
+    }
+    const rowText = cellTexts.join('\u001f')
+    const priorMatches = seenRowCounts.get(rowText) ?? 0
+    seenRowCounts.set(rowText, priorMatches + 1)
+    rowByStart.set(row.rawRange.start, { rowText, priorMatches })
+  }
+  const built: CachedTableRowIndex = { source, rowByStart }
+  tableRowIndexCache.set(table, built)
+  return built
+}
+
 const createCellId = (
   source: string,
   table: MarkdownStableSyntaxNode,
@@ -158,26 +194,7 @@ const createCellId = (
   column: number,
 ) => {
   const rowRanges = row.rawCellRanges
-  const colCount = rowRanges.length
-  const editable = editableTableRows(table)
-  let matchingRows = 0
-  for (let r = 0; r < editable.length; r += 1) {
-    const candidate = editable[r]!
-    if (candidate.rawRange.end > row.rawRange.start) continue
-    const candRanges = candidate.rawCellRanges
-    if (candRanges.length !== colCount) continue
-    let sameRow = true
-    for (let c = 0; c < colCount; c += 1) {
-      const a = candRanges[c]!
-      const b = rowRanges[c]!
-      if (!slicesEqual(source, a.start, a.end, b.start, b.end)) {
-        sameRow = false
-        break
-      }
-    }
-    if (sameRow) matchingRows += 1
-  }
-
+  const rowMeta = getTableRowIndex(source, table).rowByStart.get(row.rawRange.start)
   const targetRange = rowRanges[column]!
   let matchingCells = 0
   for (let c = 0; c < column; c += 1) {
@@ -194,14 +211,9 @@ const createCellId = (
       matchingCells += 1
     }
   }
-
-  const cellTexts = new Array<string>(colCount)
-  for (let c = 0; c < colCount; c += 1) {
-    const range = rowRanges[c]!
-    cellTexts[c] = source.slice(range.start, range.end)
-  }
-  const rowText = cellTexts.join('\u001f')
-  const cellText = cellTexts[column]!
+  const cellText = source.slice(targetRange.start, targetRange.end)
+  const rowText = rowMeta ? rowMeta.rowText : cellText
+  const matchingRows = rowMeta ? rowMeta.priorMatches : 0
   return `${table.id}:cell:${semanticHash(
     `${rowText}\u001e${matchingRows}\u001e${cellText}\u001e${matchingCells}`,
   )}`
@@ -338,20 +350,22 @@ const resolveParsedTable = (
   documentIdentity: MarkdownDocumentIdentity,
   tableId: string,
   expectedRevision?: number,
+  projection?: MarkdownStableProjection,
 ): {
   readonly range: { start: number; end: number }
-  readonly slice: string
+  readonly endsWithNewline: boolean
   readonly parsed: ParsedMarkdownTable
 } | { readonly rejected: MarkdownTableRejection } => {
   if (expectedRevision !== undefined && expectedRevision < 0) {
     return { rejected: 'stale' }
   }
-  const table = resolveMarkdownTableEntry(source, documentIdentity, tableId)
-  if (!table) return { rejected: 'missing' }
-  const { range } = table
-  const slice = source.slice(range.start, range.end)
-  const parsed = parseMarkdownTableBlock(slice)
-  return parsed ? { range, slice, parsed } : { rejected: 'malformed' }
+  const node = resolveTableAuthority(source, documentIdentity, tableId, projection)
+  if (!node) return { rejected: 'missing' }
+  const range = { start: node.rawRange.start, end: node.rawRange.end }
+  const endsWithNewline =
+    range.end > range.start && source.charCodeAt(range.end - 1) === 10
+  const parsed = parseMarkdownTableFromProjectionNode(source, node)
+  return parsed ? { range, endsWithNewline, parsed } : { rejected: 'malformed' }
 }
 
 export const resolveSerializedMarkdownTableSelection = (
@@ -379,18 +393,32 @@ export const resolveSerializedMarkdownTableSelection = (
 }
 
 const buildTransaction = (
-  { range, slice }: { range: { start: number; end: number }; slice: string },
+  { range, endsWithNewline }: { range: { start: number; end: number }; endsWithNewline: boolean },
   parsed: ParsedMarkdownTable,
   expectedRevision: number | undefined,
   targetCell: Readonly<{ row: number; column: number }>,
 ): MarkdownEditorTransaction => {
-  const serialized = serializeMarkdownTableWithLineEnding(parsed, slice)
-  const selection = resolveSerializedMarkdownTableSelection(
-    serialized,
-    range.start,
+  const { serialized, cellRange, exact } = serializeMarkdownTableWithTargetCell(
+    parsed,
+    endsWithNewline ? '\n' : '',
     targetCell.row,
     targetCell.column,
+    false,
   )
+  const selection = exact
+    ? cellRange
+      ? Object.freeze({
+          direction: 'none' as const,
+          end: range.start + cellRange.end,
+          start: range.start + cellRange.start,
+        })
+      : undefined
+    : resolveSerializedMarkdownTableSelection(
+        serialized,
+        range.start,
+        targetCell.row,
+        targetCell.column,
+      )
   return {
     changes: [
       {
@@ -471,12 +499,14 @@ export const planMarkdownTableInsertRow = (
   position: 'above' | 'below',
   expectedRevision?: number,
   currentColumn = 0,
+  projection?: MarkdownStableProjection,
 ): TablePlan => {
   const table = resolveParsedTable(
     source,
     documentIdentity,
     tableId,
     expectedRevision,
+    projection,
   )
   if ('rejected' in table) return table
   const { parsed } = table
@@ -515,12 +545,14 @@ export const planMarkdownTableDeleteRow = (
   rowIndex: number,
   expectedRevision?: number,
   currentColumn = 0,
+  projection?: MarkdownStableProjection,
 ): TablePlan => {
   const table = resolveParsedTable(
     source,
     documentIdentity,
     tableId,
     expectedRevision,
+    projection,
   )
   if ('rejected' in table) return table
   const { parsed } = table
@@ -552,12 +584,14 @@ export const planMarkdownTableMoveRow = (
   direction: 'up' | 'down',
   expectedRevision?: number,
   currentColumn = 0,
+  projection?: MarkdownStableProjection,
 ): TablePlan => {
   const table = resolveParsedTable(
     source,
     documentIdentity,
     tableId,
     expectedRevision,
+    projection,
   )
   if ('rejected' in table) return table
   const { parsed } = table
@@ -590,12 +624,14 @@ export const planMarkdownTableInsertColumn = (
   position: 'left' | 'right',
   expectedRevision?: number,
   currentRow = 0,
+  projection?: MarkdownStableProjection,
 ): TablePlan => {
   const table = resolveParsedTable(
     source,
     documentIdentity,
     tableId,
     expectedRevision,
+    projection,
   )
   if ('rejected' in table) return table
   const { parsed } = table
@@ -625,12 +661,14 @@ export const planMarkdownTableDeleteColumn = (
   columnIndex: number,
   expectedRevision?: number,
   currentRow = 0,
+  projection?: MarkdownStableProjection,
 ): TablePlan => {
   const table = resolveParsedTable(
     source,
     documentIdentity,
     tableId,
     expectedRevision,
+    projection,
   )
   if ('rejected' in table) return table
   const { parsed } = table
@@ -664,12 +702,14 @@ export const planMarkdownTableMoveColumn = (
   direction: 'left' | 'right',
   expectedRevision?: number,
   currentRow = 0,
+  projection?: MarkdownStableProjection,
 ): TablePlan => {
   const table = resolveParsedTable(
     source,
     documentIdentity,
     tableId,
     expectedRevision,
+    projection,
   )
   if ('rejected' in table) return table
   const { parsed } = table
@@ -704,12 +744,14 @@ export const planMarkdownTableAlignColumn = (
   alignment: MarkdownTableAlignment,
   expectedRevision?: number,
   currentRow = 0,
+  projection?: MarkdownStableProjection,
 ): TablePlan => {
   const table = resolveParsedTable(
     source,
     documentIdentity,
     tableId,
     expectedRevision,
+    projection,
   )
   if ('rejected' in table) return table
   const { parsed } = table
@@ -736,11 +778,12 @@ export const planMarkdownTableDelete = (
   documentIdentity: MarkdownDocumentIdentity,
   tableId: string,
   expectedRevision?: number,
+  projection?: MarkdownStableProjection,
 ): MarkdownEditorTransaction | { readonly rejected: 'missing' | 'stale' } => {
   if (expectedRevision !== undefined && expectedRevision < 0) {
     return { rejected: 'stale' }
   }
-  const table = resolveMarkdownTableEntry(source, documentIdentity, tableId)
+  const table = resolveMarkdownTableEntry(source, documentIdentity, tableId, projection)
   if (!table) return { rejected: 'missing' }
 
   return {

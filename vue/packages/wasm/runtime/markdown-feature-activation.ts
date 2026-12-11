@@ -289,7 +289,22 @@ const resolveBaseUrlObject = (baseUrl?: string | null): URL | null => {
 }
 
 const isExternalMarkdownUrlWithBase = (href: string, current: URL | null) => {
-  if (!current || href.startsWith('#') || NON_EXTERNAL_SCHEME_RE.test(href)) {
+  if (!current || href.length === 0) return false
+  const c0 = href.charCodeAt(0)
+  // Fast path: hash fragments (#...), query (?...), and relative paths (/x, ./x, ../x)
+  // always share current.origin without allocating a URL object or entering try/catch.
+  // Protocol-relative URLs (//host/...) must still be parsed against current.origin.
+  if (
+    c0 === 35 /* '#' */ ||
+    c0 === 63 /* '?' */ ||
+    (c0 === 47 /* '/' */ && href.charCodeAt(1) !== 47) ||
+    (c0 === 46 /* '.' */ &&
+      (href.charCodeAt(1) === 47 ||
+        (href.charCodeAt(1) === 46 && href.charCodeAt(2) === 47)))
+  ) {
+    return false
+  }
+  if (NON_EXTERNAL_SCHEME_RE.test(href)) {
     return false
   }
   try {

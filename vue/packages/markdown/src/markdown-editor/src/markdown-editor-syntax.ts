@@ -6,16 +6,48 @@ import {
   type MarkdownStableSyntaxNode,
 } from '@fsusui/wasm/markdown-runtime'
 
+interface CachedStableProjectionEntry {
+  readonly source: string
+  readonly id: string
+  readonly epoch: number
+  readonly projection: MarkdownStableProjection
+}
+
+const stableProjectionRingCache: CachedStableProjectionEntry[] = []
+let stableProjectionRingNext = 0
+
 export const resolveMarkdownEditorProjection = (
   source: string,
   identity: MarkdownDocumentIdentity,
   projection?: MarkdownStableProjection,
-) =>
-  projection ??
-  stabilizeMarkdownEditorProjection(
+): MarkdownStableProjection => {
+  if (projection) return projection
+  const id = identity.id
+  const epoch = identity.epoch
+  for (let i = 0; i < stableProjectionRingCache.length; i += 1) {
+    const entry = stableProjectionRingCache[i]!
+    if (entry.source === source && entry.id === id && entry.epoch === epoch) {
+      return entry.projection
+    }
+  }
+  const built = stabilizeMarkdownEditorProjection(
     createMarkdownEditorProjection(source),
     identity,
   )
+  const record: CachedStableProjectionEntry = {
+    source,
+    id,
+    epoch,
+    projection: built,
+  }
+  if (stableProjectionRingCache.length < 4) {
+    stableProjectionRingCache.push(record)
+  } else {
+    stableProjectionRingCache[stableProjectionRingNext] = record
+  }
+  stableProjectionRingNext = (stableProjectionRingNext + 1) & 3
+  return built
+}
 
 // Cached prefixMaxEnd for O(log N + K) offset queries on sorted node arrays.
 // Value is null if a caller passes an unsorted synthetic node array (linear fallback).

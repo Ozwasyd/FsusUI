@@ -15,7 +15,18 @@ namespace FsusUI.Avalonia.Controls;
 
 public partial class FsusTree
 {
-  internal void RefreshRows()
+  private readonly record struct RowBoundState(
+    FsusTreeRowContext Context,
+    string Label,
+    double MinHeight,
+    Thickness Padding);
+
+  private readonly Dictionary<Border, RowBoundState> rowBoundStates = [];
+  private readonly Stack<Border> recycledRowPool = [];
+  private readonly Dictionary<string, Border> reusableRowsScratch = new(StringComparer.Ordinal);
+  private const int MaxRecycledRowPoolSize = 64;
+
+  internal void RefreshRows(bool preferRecycle = false)
   {
     SelectRowHost();
     if (expansionRowContexts is { } previousContexts && ReconcileExpansionRows(previousContexts))
@@ -26,42 +37,16 @@ public partial class FsusTree
     var resolvedMinHeight = ResolveRowMinHeight();
     var resolvedPadding = ResolveRowPadding();
     if (!usingViewport && RowPresenter is null && ActiveInlineEdit is null &&
-      rowNodes.Count > 0 && rowsPanel.Children.Count == rowNodes.Count)
+      rowNodes.Count > 0 &&
+      (preferRecycle || rowsPanel.Children.Count == rowNodes.Count) &&
+      TryRefreshRowsByKey(rowNodes, resolvedMinHeight, resolvedPadding))
     {
-      var canRecycle = true;
-      for (var i = 0; i < rowNodes.Count; i += 1)
-      {
-        if (rowsPanel.Children[i] is not Border { Child: FsusTreeLabel })
-        {
-          canRecycle = false;
-          break;
-        }
-      }
-      if (canRecycle)
-      {
-        renderedRows.Clear();
-        rowNodeViews.Clear();
-        for (var i = 0; i < rowNodes.Count; i += 1)
-        {
-          var view = rowNodes[i];
-          var context = CreateRowContext(view);
-          var row = (Border)rowsPanel.Children[i];
-          var margin = ResolveRowIndent(view.Level);
-          if (row.Margin != margin)
-          {
-            row.Margin = margin;
-          }
-          ApplyRowState(row, context, resolvedMinHeight, resolvedPadding);
-          UpdateNodeContentInPlace(row, view, context);
-          renderedRows[view.Node.Key] = row;
-          rowNodeViews[row] = view;
-        }
-        return;
-      }
+      return;
     }
 
     renderedRows.Clear();
     rowNodeViews.Clear();
+    rowBoundStates.Clear();
     RowChildren.Clear();
     var hasCreateEdit = ActiveInlineEdit is { Kind: FsusTreeInlineEditKind.Create };
     if (!hasCreateEdit && rowNodes.Count > 0)
@@ -74,6 +59,7 @@ public partial class FsusTree
         var row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
         renderedRows[view.Node.Key] = row;
         rowNodeViews[row] = view;
+        rowBoundStates[row] = new RowBoundState(context, view.Node.Label, resolvedMinHeight, resolvedPadding);
         builtRows[i] = row;
       }
       if (!usingViewport)
@@ -95,6 +81,7 @@ public partial class FsusTree
       var row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
       renderedRows[node.Key] = row;
       rowNodeViews[row] = view;
+      rowBoundStates[row] = new RowBoundState(context, node.Label, resolvedMinHeight, resolvedPadding);
       RowChildren.Add(row);
 
       if (
@@ -112,6 +99,161 @@ public partial class FsusTree
     {
       RowChildren.Add(BuildTransientInlineEditRow(1));
     }
+  }
+
+  private bool TryRefreshRowsByKey(
+    IReadOnlyList<FsusTreeNodeView> rowNodes,
+    double resolvedMinHeight,
+    Thickness resolvedPadding)
+  {
+    // Verify all existing children are standard Border { Child: FsusTreeLabel } rows
+    // and that desired row keys are unique (duplicate keys use the fresh rebuild path).
+    var existingCount = rowsPanel.Children.Count;
+    for (var i = 0; i < existingCount; i += 1)
+    {
+      if (rowsPanel.Children[i] is not Border { Child: FsusTreeLabel })
+      {
+        return false;
+      }
+    }
+
+    visibleKeysScratch.Clear();
+    for (var i = 0; i < rowNodes.Count; i += 1)
+    {
+      if (!visibleKeysScratch.Add(rowNodes[i].Node.Key))
+      {
+        return false;
+      }
+    }
+
+    // Separate surviving rows (already bound to a key still in the viewport) from leaving rows.
+    reusableRowsScratch.Clear();
+    staleRowKeysScratch.Clear();
+    foreach (var pair in renderedRows)
+    {
+      if (visibleKeysScratch.Contains(pair.Key) && pair.Value.Child is FsusTreeLabel)
+      {
+        reusableRowsScratch[pair.Key] = pair.Value;
+      }
+      else
+      {
+        staleRowKeysScratch.Add(pair.Key);
+      }
+    }
+
+    for (var i = 0; i < staleRowKeysScratch.Count; i += 1)
+    {
+      var staleKey = staleRowKeysScratch[i];
+      if (renderedRows.Remove(staleKey, out var staleRow))
+      {
+        rowNodeViews.Remove(staleRow);
+        rowBoundStates.Remove(staleRow);
+        rowsPanel.Children.Remove(staleRow);
+        if (staleRow.Child is FsusTreeLabel && recycledRowPool.Count < MaxRecycledRowPoolSize)
+        {
+          recycledRowPool.Push(staleRow);
+        }
+      }
+    }
+
+    // Bind entering rows from the recycled pool (avoiding allocations & RowChildren.Clear())
+    // and skip rebinding for surviving rows whose context/label/metrics did not change.
+    for (var i = 0; i < rowNodes.Count; i += 1)
+    {
+      var view = rowNodes[i];
+      var nodeKey = view.Node.Key;
+      var context = CreateRowContext(view);
+      var desiredState = new RowBoundState(context, view.Node.Label, resolvedMinHeight, resolvedPadding);
+
+      Border row;
+      var isNewlyAddedToPanel = false;
+      if (reusableRowsScratch.TryGetValue(nodeKey, out var existingRow))
+      {
+        row = existingRow;
+        if (!rowBoundStates.TryGetValue(row, out var prevState) || prevState != desiredState)
+        {
+          var margin = ResolveRowIndent(view.Level);
+          if (row.Margin != margin)
+          {
+            row.Margin = margin;
+          }
+          ApplyRowState(row, context, resolvedMinHeight, resolvedPadding);
+          UpdateNodeContentInPlace(row, view, context);
+          rowBoundStates[row] = desiredState;
+        }
+      }
+      else
+      {
+        if (recycledRowPool.Count > 0)
+        {
+          row = recycledRowPool.Pop();
+          var margin = ResolveRowIndent(view.Level);
+          if (row.Margin != margin)
+          {
+            row.Margin = margin;
+          }
+          ApplyRowState(row, context, resolvedMinHeight, resolvedPadding);
+          UpdateNodeContentInPlace(row, view, context);
+        }
+        else
+        {
+          row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
+        }
+        renderedRows[nodeKey] = row;
+        rowBoundStates[row] = desiredState;
+        isNewlyAddedToPanel = true;
+      }
+
+      rowNodeViews[row] = view;
+
+      if (isNewlyAddedToPanel)
+      {
+        if (i >= rowsPanel.Children.Count)
+        {
+          rowsPanel.Children.Add(row);
+        }
+        else
+        {
+          rowsPanel.Children.Insert(i, row);
+        }
+      }
+      else if (i >= rowsPanel.Children.Count || !ReferenceEquals(rowsPanel.Children[i], row))
+      {
+        var currentIndex = rowsPanel.Children.IndexOf(row);
+        if (currentIndex >= 0)
+        {
+          rowsPanel.Children.Move(currentIndex, i);
+        }
+        else if (i >= rowsPanel.Children.Count)
+        {
+          rowsPanel.Children.Add(row);
+        }
+        else
+        {
+          rowsPanel.Children.Insert(i, row);
+        }
+      }
+    }
+
+    // Trim any unexpected trailing controls into the pool (never leaving hidden children).
+    while (rowsPanel.Children.Count > rowNodes.Count)
+    {
+      var lastIndex = rowsPanel.Children.Count - 1;
+      var trailing = rowsPanel.Children[lastIndex];
+      rowsPanel.Children.RemoveAt(lastIndex);
+      if (trailing is Border trailingBorder)
+      {
+        rowNodeViews.Remove(trailingBorder);
+        rowBoundStates.Remove(trailingBorder);
+        if (trailingBorder.Child is FsusTreeLabel && recycledRowPool.Count < MaxRecycledRowPoolSize)
+        {
+          recycledRowPool.Push(trailingBorder);
+        }
+      }
+    }
+
+    reusableRowsScratch.Clear();
+    return true;
   }
 
   private readonly HashSet<string> visibleKeysScratch = new(StringComparer.Ordinal);
@@ -150,6 +292,7 @@ public partial class FsusTree
       }
       renderedRows.Remove(key);
       rowNodeViews.Remove(oldRow);
+      rowBoundStates.Remove(oldRow);
     }
 
     var resolvedMinHeight = ResolveRowMinHeight();
@@ -164,6 +307,7 @@ public partial class FsusTree
         row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
         renderedRows.Add(context.Key, row);
         rowNodeViews[row] = view;
+        rowBoundStates[row] = new RowBoundState(context, view.Node.Label, resolvedMinHeight, resolvedPadding);
         if (orderedRows is not null)
         {
           orderedRows[index] = row;
@@ -184,9 +328,11 @@ public partial class FsusTree
             RowChildren.Remove(row);
           }
           rowNodeViews.Remove(row);
+          rowBoundStates.Remove(row);
           row = BuildRow(view, context, resolvedMinHeight, resolvedPadding);
           renderedRows[context.Key] = row;
           rowNodeViews[row] = view;
+          rowBoundStates[row] = new RowBoundState(context, view.Node.Label, resolvedMinHeight, resolvedPadding);
           if (orderedRows is not null)
           {
             orderedRows[index] = row;
@@ -212,6 +358,7 @@ public partial class FsusTree
           {
             ApplyRowState(row, context, resolvedMinHeight, resolvedPadding);
             UpdateNodeContentInPlace(row, view, context);
+            rowBoundStates[row] = new RowBoundState(context, view.Node.Label, resolvedMinHeight, resolvedPadding);
           }
         }
       }
@@ -287,15 +434,23 @@ public partial class FsusTree
       RefreshNodePresentation(key);
       return;
     }
-    if (string.IsNullOrEmpty(key) ||
-      !flattenedIndexByKey.TryGetValue(key, out var idx) ||
-      idx < 0 ||
-      idx >= flattenedNodes.Count ||
-      !renderedRows.TryGetValue(key, out var row))
+    if (string.IsNullOrEmpty(key) || !renderedRows.TryGetValue(key, out var row))
     {
       return;
     }
-    var view = flattenedNodes[idx];
+    FsusTreeNodeView view;
+    if (rowNodeViews.TryGetValue(row, out var cachedView) && cachedView.Node.Key == key)
+    {
+      view = cachedView;
+    }
+    else if (TryGetFlattenedIndex(key, out var idx) && idx >= 0 && idx < flattenedNodes.Count)
+    {
+      view = flattenedNodes[idx];
+    }
+    else
+    {
+      return;
+    }
     var node = view.Node;
     var isSelected = selectedKeys.Contains(key);
     var isFocused = FocusedKey == key;
@@ -305,6 +460,10 @@ public partial class FsusTree
     var expanded = expandable && expandedKeys.Contains(key);
     var lazy = lazyLoadStates.TryGetValue(key, out var lazyState) ? lazyState : (FsusTreeLazyLoadState?)null;
     AutomationProperties.SetItemStatus(row, FormatRowItemStatus(isSelected, expandable, expanded, lazy, view.Level));
+    if (rowBoundStates.TryGetValue(row, out var prevState))
+    {
+      rowBoundStates[row] = prevState with { Context = CreateRowContext(view) };
+    }
   }
 
   private static readonly string[] IdleItemStatusCache = BuildIdleItemStatusCache();
@@ -791,7 +950,8 @@ public partial class FsusTree
     try
     {
       nodesByKey.Clear();
-      CollectNodes(Nodes, currentPresentationNodes, nodesByKey);
+      hasDuplicateNodeKeys = false;
+      CollectNodes(Nodes, currentPresentationNodes, nodesByKey, ref hasDuplicateNodeKeys);
       foreach (var node in presentationSubscriptions)
       {
         if (!currentPresentationNodes.Contains(node))
@@ -818,7 +978,8 @@ public partial class FsusTree
   private static void CollectNodes(
     Collection<FsusTreeNode> nodes,
     HashSet<FsusTreeNode> destination,
-    Dictionary<string, FsusTreeNode> keyIndex)
+    Dictionary<string, FsusTreeNode> keyIndex,
+    ref bool duplicateKeys)
   {
     for (var index = 0; index < nodes.Count; index++)
     {
@@ -828,8 +989,11 @@ public partial class FsusTree
         continue;
       }
 
-      keyIndex.TryAdd(node.Key, node);
-      CollectNodes(node.Children, destination, keyIndex);
+      if (!keyIndex.TryAdd(node.Key, node))
+      {
+        duplicateKeys = true;
+      }
+      CollectNodes(node.Children, destination, keyIndex, ref duplicateKeys);
     }
   }
 

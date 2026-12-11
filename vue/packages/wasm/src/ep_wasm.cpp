@@ -1,11 +1,11 @@
 /**
- * FsusUI WASM Module — C++23 / Emscripten + WASM SIMD128
+ * FsusUI WASM Module — C++23 / Emscripten + WASM SIMD128 (Zero-embind C ABI)
  *
  * 覆盖重计算场景：
- *   1. 大型数组排序（LSD Radix Sort / 前缀缓存排序）
- *   2. 关键词过滤（SIMD128 向量化双字节过滤 + 无分支 ASCII 小写化）
- *   3. HSL/HEX/RGB 颜色空间互转（零 iostream / 栈缓冲 LUT 格式化）
- *   4. 任意精度小数舍入（InputNumber）
+ *   1. 大型数值数组排序（11-bit LSD Radix Sort，6 遍跳过不变位 + 直写输出缓冲）
+ *   2. 大型 ASCII 索引排序（8-byte 前缀缓存 + 位掩码非空桶 MSD Radix）
+ *   3. 关键词过滤（SIMD128 64B/iter 向量化双字节探测 + SIMD/SWAR 中段验证 + 预备模式提升）
+ *   4. 文档原始 ASCII 搜索（SIMD128 大小写无关 + 整词边界匹配）
  *   5. 行高估算（SIMD128 f64x2 向量化）
  */
 
@@ -16,22 +16,27 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <emscripten/bind.h>
 #include <emscripten/emscripten.h>
 #include <functional>
 #include <span>
-#include <string>
-#include <string_view>
 #include <vector>
 
 #ifdef __wasm_simd128__
 #include <wasm_simd128.h>
 #endif
 
-using namespace emscripten;
+// Strip musl vfprintf/WASI stdio pulled in by libc++'s default -fno-exceptions abort handler.
+_LIBCPP_BEGIN_NAMESPACE_STD
+[[noreturn]] _LIBCPP_OVERRIDABLE_FUNC_VIS void __libcpp_verbose_abort(char const*, ...) noexcept
+{
+  __builtin_trap();
+}
+_LIBCPP_END_NAMESPACE_STD
 
 namespace
 {
+constexpr char kEpWasmVersion[] = "1.0.0-es2022";
+
 constexpr std::array<unsigned char, 256> kAsciiLowerLut = []() {
   std::array<unsigned char, 256> lut{};
   for (std::size_t i = 0; i < 256; ++i)
@@ -39,6 +44,20 @@ constexpr std::array<unsigned char, 256> kAsciiLowerLut = []() {
     lut[i] = (i >= 'A' && i <= 'Z')
       ? static_cast<unsigned char>(i + ('a' - 'A'))
       : static_cast<unsigned char>(i);
+  }
+  return lut;
+}();
+
+constexpr std::array<unsigned char, 256> kAsciiWordLut = []() {
+  std::array<unsigned char, 256> lut{};
+  for (std::size_t i = 0; i < 256; ++i)
+  {
+    const bool isWord =
+      (i >= '0' && i <= '9') ||
+      (i >= 'A' && i <= 'Z') ||
+      (i >= 'a' && i <= 'z') ||
+      i == '_';
+    lut[i] = isWord ? 1u : 0u;
   }
   return lut;
 }();
@@ -54,15 +73,22 @@ std::vector<std::uint64_t> g_radixKeysB;
 std::vector<std::uint32_t> g_radixIdxA;
 std::vector<std::uint32_t> g_radixIdxB;
 
-struct AsciiRadixFrame
+// Static BSS histograms for 11-bit radix (6 passes: 11+11+11+11+11+9 = 64 bits)
+// Keeps WASM execution stack tiny (< 8 KB peak).
+std::uint32_t g_radixCounts11[6][2048];
+std::uint32_t g_radixOffsets11[2048];
+
+struct AsciiPackedFrame
 {
   std::uint32_t start;
   std::uint32_t len;
   std::int32_t depth;
-  bool inAux;
+  std::uint8_t lane; // 0..7 within cached 8-byte key; 8 = needs repack at depth
+  std::uint8_t inAux;
+  std::uint8_t hasNul;
 };
 
-std::vector<AsciiRadixFrame> g_asciiStack;
+std::vector<AsciiPackedFrame> g_asciiStack;
 
 [[gnu::always_inline]] inline std::uint64_t doubleToSortableKey(
   double value,
@@ -70,14 +96,12 @@ std::vector<AsciiRadixFrame> g_asciiStack;
   bool& hasNaN) noexcept
 {
   std::uint64_t bits = std::bit_cast<std::uint64_t>(value);
-  // Check NaN: exponent all 1s and non-zero mantissa
   if ((bits & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL &&
-      (bits & 0x000FFFFFFFFFFFFFULL) != 0ULL)
+      (bits & 0x000FFFFFFFFFFFFFULL) != 0ULL) [[unlikely]]
   {
     hasNaN = true;
     return 0;
   }
-  // Canonicalize -0.0 -> +0.0 so -0.0 == +0.0 preserves exact stable_sort order
   if (bits == 0x8000000000000000ULL)
   {
     bits = 0ULL;
@@ -119,20 +143,19 @@ void sortNumbersBuffer(std::span<double> data, bool ascending) noexcept
   std::uint64_t* src = g_radixKeysA.data();
   std::uint64_t* dst = g_radixKeysB.data();
 
-  std::uint32_t counts[8][256] = {};
+  std::memset(g_radixCounts11, 0, sizeof(g_radixCounts11));
   bool hasNaN = false;
+  const double* inPtr = data.data();
   for (std::size_t i = 0; i < n; ++i)
   {
-    const std::uint64_t key = doubleToSortableKey(data[i], ascending, hasNaN);
+    const std::uint64_t key = doubleToSortableKey(inPtr[i], ascending, hasNaN);
     src[i] = key;
-    ++counts[0][key & 0xFFu];
-    ++counts[1][(key >> 8) & 0xFFu];
-    ++counts[2][(key >> 16) & 0xFFu];
-    ++counts[3][(key >> 24) & 0xFFu];
-    ++counts[4][(key >> 32) & 0xFFu];
-    ++counts[5][(key >> 40) & 0xFFu];
-    ++counts[6][(key >> 48) & 0xFFu];
-    ++counts[7][(key >> 56) & 0xFFu];
+    ++g_radixCounts11[0][key & 0x7FFu];
+    ++g_radixCounts11[1][(key >> 11) & 0x7FFu];
+    ++g_radixCounts11[2][(key >> 22) & 0x7FFu];
+    ++g_radixCounts11[3][(key >> 33) & 0x7FFu];
+    ++g_radixCounts11[4][(key >> 44) & 0x7FFu];
+    ++g_radixCounts11[5][key >> 55];
   }
 
   if (hasNaN) [[unlikely]]
@@ -144,36 +167,43 @@ void sortNumbersBuffer(std::span<double> data, bool ascending) noexcept
     return;
   }
 
-  for (int pass = 0; pass < 8; ++pass)
+  constexpr int kShifts[6] = {0, 11, 22, 33, 44, 55};
+  constexpr std::uint32_t kMasks[6] = {0x7FFu, 0x7FFu, 0x7FFu, 0x7FFu, 0x7FFu, 0x1FFu};
+  constexpr int kBucketCounts[6] = {2048, 2048, 2048, 2048, 2048, 512};
+
+  for (int pass = 0; pass < 6; ++pass)
   {
-    const int shift = pass * 8;
+    const int shift = kShifts[pass];
+    const std::uint32_t mask = kMasks[pass];
     const std::uint32_t firstBucket =
-      static_cast<std::uint32_t>((src[0] >> shift) & 0xFFu);
-    if (counts[pass][firstBucket] == n)
+      static_cast<std::uint32_t>((src[0] >> shift) & mask);
+    if (g_radixCounts11[pass][firstBucket] == n)
       continue;
 
-    std::uint32_t offsets[256];
+    const int bucketCount = kBucketCounts[pass];
+    const std::uint32_t* cnt = g_radixCounts11[pass];
     std::uint32_t sum = 0;
-    for (int b = 0; b < 256; ++b)
+    for (int b = 0; b < bucketCount; ++b)
     {
-      offsets[b] = sum;
-      sum += counts[pass][b];
+      g_radixOffsets11[b] = sum;
+      sum += cnt[b];
     }
 
     for (std::size_t i = 0; i < n; ++i)
     {
       const std::uint64_t key = src[i];
       const std::uint32_t bucket =
-        static_cast<std::uint32_t>((key >> shift) & 0xFFu);
-      dst[offsets[bucket]++] = key;
+        static_cast<std::uint32_t>((key >> shift) & mask);
+      dst[g_radixOffsets11[bucket]++] = key;
     }
 
     std::swap(src, dst);
   }
 
+  double* outPtr = data.data();
   for (std::size_t i = 0; i < n; ++i)
   {
-    data[i] = sortableKeyToDouble(src[i], ascending);
+    outPtr[i] = sortableKeyToDouble(src[i], ascending);
   }
 }
 
@@ -215,21 +245,20 @@ void sortNumberIndicesBuffer(std::span<const double> values,
   std::uint32_t* srcIdx = g_radixIdxA.data();
   std::uint32_t* dstIdx = g_radixIdxB.data();
 
-  std::uint32_t counts[8][256] = {};
+  std::memset(g_radixCounts11, 0, sizeof(g_radixCounts11));
   bool hasNaN = false;
+  const double* valPtr = values.data();
   for (std::size_t i = 0; i < n; ++i)
   {
-    const std::uint64_t key = doubleToSortableKey(values[i], ascending, hasNaN);
+    const std::uint64_t key = doubleToSortableKey(valPtr[i], ascending, hasNaN);
     srcKeys[i] = key;
     srcIdx[i] = static_cast<std::uint32_t>(i);
-    ++counts[0][key & 0xFFu];
-    ++counts[1][(key >> 8) & 0xFFu];
-    ++counts[2][(key >> 16) & 0xFFu];
-    ++counts[3][(key >> 24) & 0xFFu];
-    ++counts[4][(key >> 32) & 0xFFu];
-    ++counts[5][(key >> 40) & 0xFFu];
-    ++counts[6][(key >> 48) & 0xFFu];
-    ++counts[7][(key >> 56) & 0xFFu];
+    ++g_radixCounts11[0][key & 0x7FFu];
+    ++g_radixCounts11[1][(key >> 11) & 0x7FFu];
+    ++g_radixCounts11[2][(key >> 22) & 0x7FFu];
+    ++g_radixCounts11[3][(key >> 33) & 0x7FFu];
+    ++g_radixCounts11[4][(key >> 44) & 0x7FFu];
+    ++g_radixCounts11[5][key >> 55];
   }
 
   if (hasNaN) [[unlikely]]
@@ -237,36 +266,72 @@ void sortNumberIndicesBuffer(std::span<const double> values,
     for (std::size_t i = 0; i < n; ++i)
       indices[i] = static_cast<std::uint32_t>(i);
     std::stable_sort(indices.begin(), indices.end(), [&](auto left, auto right) {
-      if (values[left] == values[right])
+      if (valPtr[left] == valPtr[right])
         return left < right;
-      return ascending ? values[left] < values[right]
-                       : values[left] > values[right];
+      return ascending ? valPtr[left] < valPtr[right]
+                       : valPtr[left] > valPtr[right];
     });
     return;
   }
 
-  for (int pass = 0; pass < 8; ++pass)
-  {
-    const int shift = pass * 8;
-    const std::uint32_t firstBucket =
-      static_cast<std::uint32_t>((srcKeys[0] >> shift) & 0xFFu);
-    if (counts[pass][firstBucket] == n)
-      continue;
+  constexpr int kShifts[6] = {0, 11, 22, 33, 44, 55};
+  constexpr std::uint32_t kMasks[6] = {0x7FFu, 0x7FFu, 0x7FFu, 0x7FFu, 0x7FFu, 0x1FFu};
+  constexpr int kBucketCounts[6] = {2048, 2048, 2048, 2048, 2048, 512};
 
-    std::uint32_t offsets[256];
-    std::uint32_t sum = 0;
-    for (int b = 0; b < 256; ++b)
+  int activePasses[6];
+  int activeCount = 0;
+  const std::uint64_t firstKey = srcKeys[0];
+  for (int pass = 0; pass < 6; ++pass)
+  {
+    const std::uint32_t firstBucket =
+      static_cast<std::uint32_t>((firstKey >> kShifts[pass]) & kMasks[pass]);
+    if (g_radixCounts11[pass][firstBucket] != n)
     {
-      offsets[b] = sum;
-      sum += counts[pass][b];
+      activePasses[activeCount++] = pass;
+    }
+  }
+
+  if (activeCount == 0)
+  {
+    std::uint32_t* outIdx = indices.data();
+    for (std::size_t i = 0; i < n; ++i)
+      outIdx[i] = static_cast<std::uint32_t>(i);
+    return;
+  }
+
+  for (int ai = 0; ai < activeCount; ++ai)
+  {
+    const int pass = activePasses[ai];
+    const int shift = kShifts[pass];
+    const std::uint32_t mask = kMasks[pass];
+    const int bucketCount = kBucketCounts[pass];
+    const std::uint32_t* cnt = g_radixCounts11[pass];
+    std::uint32_t sum = 0;
+    for (int b = 0; b < bucketCount; ++b)
+    {
+      g_radixOffsets11[b] = sum;
+      sum += cnt[b];
+    }
+
+    if (ai == activeCount - 1)
+    {
+      // Final active pass writes directly to indices[] and skips dstKeys scatter + memcpy!
+      std::uint32_t* outIdx = indices.data();
+      for (std::size_t i = 0; i < n; ++i)
+      {
+        const std::uint32_t bucket =
+          static_cast<std::uint32_t>((srcKeys[i] >> shift) & mask);
+        outIdx[g_radixOffsets11[bucket]++] = srcIdx[i];
+      }
+      return;
     }
 
     for (std::size_t i = 0; i < n; ++i)
     {
       const std::uint64_t key = srcKeys[i];
       const std::uint32_t bucket =
-        static_cast<std::uint32_t>((key >> shift) & 0xFFu);
-      const std::uint32_t pos = offsets[bucket]++;
+        static_cast<std::uint32_t>((key >> shift) & mask);
+      const std::uint32_t pos = g_radixOffsets11[bucket]++;
       dstKeys[pos] = key;
       dstIdx[pos] = srcIdx[i];
     }
@@ -274,8 +339,6 @@ void sortNumberIndicesBuffer(std::span<const double> values,
     std::swap(srcKeys, dstKeys);
     std::swap(srcIdx, dstIdx);
   }
-
-  std::memcpy(indices.data(), srcIdx, n * sizeof(std::uint32_t));
 }
 
 [[gnu::always_inline]] inline bool compareAsciiFromDepth(
@@ -304,6 +367,57 @@ void sortNumberIndicesBuffer(std::span<const double> values,
   return false;
 }
 
+// Pack up to 8 bytes starting at labels[offsets[idx] + depth] into big-endian uint64_t.
+// Sets hasNul = true if any byte within the string's remaining slice is 0x00.
+[[gnu::always_inline]] inline std::uint64_t pack8BytesBE(
+  const unsigned char* p,
+  std::int32_t rem,
+  bool& hasNul) noexcept
+{
+  if (rem >= 8) [[likely]]
+  {
+    std::uint64_t raw;
+    std::memcpy(&raw, p, 8);
+    if (((raw - 0x0101010101010101ULL) & ~raw & 0x8080808080808080ULL) != 0ULL) [[unlikely]]
+    {
+      hasNul = true;
+    }
+    return __builtin_bswap64(raw);
+  }
+  if (rem <= 0)
+    return 0ULL;
+  std::uint64_t key = 0ULL;
+  for (std::int32_t k = 0; k < rem; ++k)
+  {
+    const unsigned char b = p[k];
+    if (b == 0u) [[unlikely]]
+      hasNul = true;
+    key |= static_cast<std::uint64_t>(b) << ((7 - k) * 8);
+  }
+  return key;
+}
+
+// Fallback exact byte-by-byte MSD when embedded NUL bytes appear (extremely rare).
+void sortAsciiSliceWithNul(const unsigned char* labels,
+                           const std::int32_t* offsets,
+                           const std::int32_t* lengths,
+                           std::uint32_t* indices,
+                           std::uint32_t* aux,
+                           std::uint32_t start,
+                           std::uint32_t len,
+                           std::int32_t depth,
+                           bool inAux,
+                           bool ascending) noexcept
+{
+  std::uint32_t* cur = inAux ? aux : indices;
+  if (inAux)
+    std::memcpy(indices + start, cur + start, len * sizeof(std::uint32_t));
+  std::stable_sort(indices + start, indices + start + len,
+                   [&](std::uint32_t a, std::uint32_t b) noexcept {
+                     return compareAsciiFromDepth(labels, offsets, lengths, a, b, depth, ascending);
+                   });
+}
+
 void sortAsciiIndicesBuffer(const unsigned char* labels,
                             const std::int32_t* offsets,
                             const std::int32_t* lengths,
@@ -318,181 +432,258 @@ void sortAsciiIndicesBuffer(const unsigned char* labels,
   if (count == 1)
     return;
 
+  if (count <= 24)
+  {
+    for (std::size_t i = 1; i < count; ++i)
+    {
+      const std::uint32_t key = indices[i];
+      std::size_t j = i;
+      while (j > 0 &&
+             compareAsciiFromDepth(labels, offsets, lengths, key, indices[j - 1], 0, ascending))
+      {
+        indices[j] = indices[j - 1];
+        --j;
+      }
+      indices[j] = key;
+    }
+    return;
+  }
+
   g_radixIdxB.resize(count);
+  g_radixKeysA.resize(count);
+  g_radixKeysB.resize(count);
   std::uint32_t* const aux = g_radixIdxB.data();
+  std::uint64_t* const keysA = g_radixKeysA.data();
+  std::uint64_t* const keysB = g_radixKeysB.data();
 
   g_asciiStack.clear();
-  g_asciiStack.push_back({0u, static_cast<std::uint32_t>(count), 0, false});
+  g_asciiStack.push_back({0u, static_cast<std::uint32_t>(count), 0, 8u, 0u, 0u});
 
-  const std::uint32_t endedBucket = ascending ? 0u : 256u;
+  std::uint32_t counts[256];
+  std::uint32_t bucketStarts[256];
+  std::uint32_t bucketCursors[256];
 
   while (!g_asciiStack.empty())
   {
-    AsciiRadixFrame frame = g_asciiStack.back();
+    AsciiPackedFrame frame = g_asciiStack.back();
     g_asciiStack.pop_back();
 
     std::uint32_t start = frame.start;
     std::uint32_t len = frame.len;
     std::int32_t depth = frame.depth;
-    bool inAux = frame.inAux;
+    std::uint8_t lane = frame.lane;
+    bool inAux = frame.inAux != 0u;
 
     for (;;)
     {
-      std::uint32_t* const cur = inAux ? aux : indices;
-      std::uint32_t* const other = inAux ? indices : aux;
+      std::uint32_t* const curIdx = inAux ? aux : indices;
+      std::uint32_t* const otherIdx = inAux ? indices : aux;
+      std::uint64_t* const curKeys = inAux ? keysB : keysA;
+      std::uint64_t* const otherKeys = inAux ? keysA : keysB;
+      const std::uint32_t end = start + len;
 
       if (len <= 24u)
       {
-        const std::uint32_t end = start + len;
-        for (std::uint32_t i = start + 1u; i < end; ++i)
+        if (lane < 8u)
         {
-          const std::uint32_t key = cur[i];
-          std::uint32_t j = i;
-          while (j > start &&
-                 compareAsciiFromDepth(
-                   labels, offsets, lengths, key, cur[j - 1u], depth, ascending))
+          // Insertion sort using cached 8-byte keys first (zero random label reads unless 8-byte tie!)
+          for (std::uint32_t i = start + 1u; i < end; ++i)
           {
-            cur[j] = cur[j - 1u];
-            --j;
+            const std::uint32_t idxKey = curIdx[i];
+            const std::uint64_t kVal = curKeys[i];
+            std::uint32_t j = i;
+            while (j > start)
+            {
+              const std::uint64_t prevKey = curKeys[j - 1u];
+              if (kVal > prevKey)
+                break;
+              if (kVal == prevKey &&
+                  !compareAsciiFromDepth(labels, offsets, lengths, idxKey, curIdx[j - 1u], depth + 8, ascending))
+                break;
+              curIdx[j] = curIdx[j - 1u];
+              curKeys[j] = prevKey;
+              --j;
+            }
+            curIdx[j] = idxKey;
+            curKeys[j] = kVal;
           }
-          cur[j] = key;
+        }
+        else
+        {
+          for (std::uint32_t i = start + 1u; i < end; ++i)
+          {
+            const std::uint32_t idxKey = curIdx[i];
+            std::uint32_t j = i;
+            while (j > start &&
+                   compareAsciiFromDepth(labels, offsets, lengths, idxKey, curIdx[j - 1u], depth, ascending))
+            {
+              curIdx[j] = curIdx[j - 1u];
+              --j;
+            }
+            curIdx[j] = idxKey;
+          }
         }
         if (inAux)
           std::memcpy(indices + start, aux + start, len * sizeof(std::uint32_t));
         break;
       }
 
-      // Fast common-prefix skip: check whether all strings share the byte at depth
-      const std::uint32_t end = start + len;
-      const std::uint32_t firstIdx = cur[start];
-      const bool firstEnded = lengths[firstIdx] <= depth;
-      const unsigned char firstByte =
-        firstEnded ? 0u : labels[offsets[firstIdx] + depth];
-
-      bool allSame = true;
-      if (firstEnded)
+      // If lane == 8, pack the next 8 bytes starting at `depth` into `curKeys[start..end)`
+      if (lane >= 8u)
       {
+        bool hasNul = false;
+        std::int32_t maxRem = 0;
+        const std::uint32_t idx0 = curIdx[start];
+        const std::int32_t rem0 = lengths[idx0] - depth;
+        if (rem0 > maxRem) maxRem = rem0;
+        std::uint64_t firstKey = pack8BytesBE(labels + offsets[idx0] + depth, rem0, hasNul);
+        if (!ascending) firstKey = ~firstKey;
+        curKeys[start] = firstKey;
+
+        std::uint64_t diffMask = 0ULL;
         for (std::uint32_t i = start + 1u; i < end; ++i)
         {
-          if (lengths[cur[i]] > depth)
-          {
-            allSame = false;
-            break;
-          }
+          const std::uint32_t idx = curIdx[i];
+          const std::int32_t rem = lengths[idx] - depth;
+          if (rem > maxRem) maxRem = rem;
+          std::uint64_t k = pack8BytesBE(labels + offsets[idx] + depth, rem, hasNul);
+          if (!ascending) k = ~k;
+          curKeys[i] = k;
+          diffMask |= (k ^ firstKey);
         }
-      }
-      else
-      {
-        for (std::uint32_t i = start + 1u; i < end; ++i)
-        {
-          const std::uint32_t idx = cur[i];
-          if (lengths[idx] <= depth || labels[offsets[idx] + depth] != firstByte)
-          {
-            allSame = false;
-            break;
-          }
-        }
-      }
 
-      if (allSame)
-      {
-        if (firstEnded)
+        if (hasNul) [[unlikely]]
         {
-          if (inAux)
-            std::memcpy(indices + start, aux + start, len * sizeof(std::uint32_t));
+          sortAsciiSliceWithNul(labels, offsets, lengths, indices, aux, start, len, depth, inAux, ascending);
           break;
         }
-        ++depth;
-        continue;
-      }
 
-      // Multi-bucket MSD counting & stable scatter into `other`
-      std::uint32_t counts[257] = {};
-      if (ascending)
-      {
-        for (std::uint32_t i = start; i < end; ++i)
+        if (diffMask == 0ULL)
         {
-          const std::uint32_t idx = cur[i];
-          const std::uint32_t b =
-            lengths[idx] <= depth
-              ? 0u
-              : (static_cast<std::uint32_t>(labels[offsets[idx] + depth]) + 1u);
-          ++counts[b];
+          // All 8 bytes identical across the whole bucket!
+          if (maxRem <= 8)
+          {
+            if (inAux)
+              std::memcpy(indices + start, aux + start, len * sizeof(std::uint32_t));
+            break;
+          }
+          depth += 8;
+          continue;
         }
+
+        // Highest differing byte lane (0 = MSB bits 56..63, 7 = LSB bits 0..7)
+        lane = static_cast<std::uint8_t>(__builtin_clzll(diffMask) >> 3);
       }
       else
       {
-        for (std::uint32_t i = start; i < end; ++i)
+        // Fast skip any uniform byte lanes inside the already-packed 8-byte window
+        const std::uint64_t firstKey = curKeys[start];
+        std::uint64_t diffMask = 0ULL;
+        const std::uint64_t remMask = ~0ULL >> (lane * 8);
+        for (std::uint32_t i = start + 1u; i < end; ++i)
         {
-          const std::uint32_t idx = cur[i];
-          const std::uint32_t b =
-            lengths[idx] <= depth
-              ? 256u
-              : (255u - static_cast<std::uint32_t>(labels[offsets[idx] + depth]));
+          diffMask |= ((curKeys[i] ^ firstKey) & remMask);
+        }
+        if (diffMask == 0ULL)
+        {
+          // All remaining bytes in this 8-byte window are identical!
+          bool anyLonger = false;
+          const std::int32_t nextDepth = depth + 8;
+          for (std::uint32_t i = start; i < end; ++i)
+          {
+            if (lengths[curIdx[i]] > nextDepth)
+            {
+              anyLonger = true;
+              break;
+            }
+          }
+          if (!anyLonger)
+          {
+            if (inAux)
+              std::memcpy(indices + start, aux + start, len * sizeof(std::uint32_t));
+            break;
+          }
+          depth = nextDepth;
+          lane = 8u;
+          continue;
+        }
+        lane = static_cast<std::uint8_t>(__builtin_clzll(diffMask) >> 3);
+      }
+
+      // Single-byte MSD radix on cached `curKeys[start..end)` using 256-bit active mask!
+      // Only touches non-empty buckets (e.g., 10 digits instead of 256*3 = 768 iterations).
+      const int shift = (7 - static_cast<int>(lane)) * 8;
+      std::uint64_t nonEmpty[4] = {0ULL, 0ULL, 0ULL, 0ULL};
+
+      for (std::uint32_t i = start; i < end; ++i)
+      {
+        const std::uint32_t b = static_cast<std::uint32_t>((curKeys[i] >> shift) & 0xFFu);
+        const std::uint64_t bit = 1ULL << (b & 63u);
+        if ((nonEmpty[b >> 6] & bit) == 0ULL)
+        {
+          nonEmpty[b >> 6] |= bit;
+          counts[b] = 1u;
+        }
+        else
+        {
           ++counts[b];
         }
       }
 
-      std::uint32_t bucketStarts[257];
-      std::uint32_t bucketCursors[257];
       std::uint32_t pos = start;
-      for (int b = 0; b < 257; ++b)
+      for (int w = 0; w < 4; ++w)
       {
-        bucketStarts[b] = pos;
-        bucketCursors[b] = pos;
-        pos += counts[b];
+        std::uint64_t m = nonEmpty[w];
+        while (m != 0ULL)
+        {
+          const int b = (w << 6) + __builtin_ctzll(m);
+          m &= (m - 1ULL);
+          bucketStarts[b] = pos;
+          bucketCursors[b] = pos;
+          pos += counts[b];
+        }
       }
 
-      if (ascending)
+      for (std::uint32_t i = start; i < end; ++i)
       {
-        for (std::uint32_t i = start; i < end; ++i)
-        {
-          const std::uint32_t idx = cur[i];
-          const std::uint32_t b =
-            lengths[idx] <= depth
-              ? 0u
-              : (static_cast<std::uint32_t>(labels[offsets[idx] + depth]) + 1u);
-          other[bucketCursors[b]++] = idx;
-        }
-      }
-      else
-      {
-        for (std::uint32_t i = start; i < end; ++i)
-        {
-          const std::uint32_t idx = cur[i];
-          const std::uint32_t b =
-            lengths[idx] <= depth
-              ? 256u
-              : (255u - static_cast<std::uint32_t>(labels[offsets[idx] + depth]));
-          other[bucketCursors[b]++] = idx;
-        }
+        const std::uint64_t k = curKeys[i];
+        const std::uint32_t b = static_cast<std::uint32_t>((k >> shift) & 0xFFu);
+        const std::uint32_t dstPos = bucketCursors[b]++;
+        otherKeys[dstPos] = k;
+        otherIdx[dstPos] = curIdx[i];
       }
 
       const bool nextInAux = !inAux;
-
-      if (counts[endedBucket] > 0u && nextInAux)
-      {
-        std::memcpy(
-          indices + bucketStarts[endedBucket],
-          aux + bucketStarts[endedBucket],
-          counts[endedBucket] * sizeof(std::uint32_t));
-      }
+      const std::uint8_t nextLane = static_cast<std::uint8_t>(lane + 1u);
+      const std::int32_t nextDepth = (nextLane >= 8u) ? (depth + 8) : depth;
+      const std::uint8_t endedByte = ascending ? 0u : 255u;
 
       int largestBucket = -1;
       std::uint32_t largestLen = 0u;
-      for (int b = 0; b < 257; ++b)
+
+      for (int w = 0; w < 4; ++w)
       {
-        if (static_cast<std::uint32_t>(b) == endedBucket)
-          continue;
-        const std::uint32_t bLen = counts[b];
-        if (bLen == 1u)
+        std::uint64_t m = nonEmpty[w];
+        while (m != 0ULL)
         {
-          if (nextInAux)
-            indices[bucketStarts[b]] = aux[bucketStarts[b]];
-        }
-        else if (bLen > 1u)
-        {
-          if (bLen > largestLen)
+          const int b = (w << 6) + __builtin_ctzll(m);
+          m &= (m - 1ULL);
+          const std::uint32_t bLen = counts[b];
+          if (static_cast<std::uint32_t>(b) == endedByte)
+          {
+            // Zero-padded ended strings in this bucket are guaranteed completely equal!
+            if (nextInAux)
+            {
+              std::memcpy(indices + bucketStarts[b], aux + bucketStarts[b], bLen * sizeof(std::uint32_t));
+            }
+            continue;
+          }
+          if (bLen == 1u)
+          {
+            if (nextInAux)
+              indices[bucketStarts[b]] = aux[bucketStarts[b]];
+          }
+          else if (bLen > largestLen)
           {
             largestLen = bLen;
             largestBucket = b;
@@ -503,21 +694,34 @@ void sortAsciiIndicesBuffer(const unsigned char* labels,
       if (largestBucket < 0)
         break;
 
-      for (int b = 0; b < 257; ++b)
+      for (int w = 0; w < 4; ++w)
       {
-        if (b == largestBucket || static_cast<std::uint32_t>(b) == endedBucket)
-          continue;
-        const std::uint32_t bLen = counts[b];
-        if (bLen > 1u)
+        std::uint64_t m = nonEmpty[w];
+        while (m != 0ULL)
         {
-          g_asciiStack.push_back(
-            {bucketStarts[b], bLen, depth + 1, nextInAux});
+          const int b = (w << 6) + __builtin_ctzll(m);
+          m &= (m - 1ULL);
+          if (b == largestBucket || static_cast<std::uint32_t>(b) == endedByte)
+            continue;
+          const std::uint32_t bLen = counts[b];
+          if (bLen > 1u)
+          {
+            g_asciiStack.push_back({
+              bucketStarts[b],
+              bLen,
+              nextDepth,
+              nextLane,
+              static_cast<std::uint8_t>(nextInAux ? 1u : 0u),
+              0u,
+            });
+          }
         }
       }
 
       start = bucketStarts[largestBucket];
       len = largestLen;
-      ++depth;
+      depth = nextDepth;
+      lane = nextLane;
       inAux = nextInAux;
     }
   }
@@ -548,7 +752,25 @@ void sortAsciiIndicesBuffer(const unsigned char* labels,
   const unsigned char* lowerNeedle,
   std::int32_t middleLen) noexcept
 {
-  for (std::int32_t i = 0; i < middleLen; ++i)
+  std::int32_t i = 0;
+#ifdef __wasm_simd128__
+  for (; i + 16 <= middleLen; i += 16)
+  {
+    const v128_t h = simdAsciiLower(wasm_v128_load(haystack + i));
+    const v128_t n = wasm_v128_load(lowerNeedle + i);
+    if (!wasm_i8x16_all_true(wasm_i8x16_eq(h, n)))
+      return false;
+  }
+#endif
+  for (; i + 4 <= middleLen; i += 4)
+  {
+    if (kAsciiLowerLut[haystack[i]] != lowerNeedle[i] ||
+        kAsciiLowerLut[haystack[i + 1]] != lowerNeedle[i + 1] ||
+        kAsciiLowerLut[haystack[i + 2]] != lowerNeedle[i + 2] ||
+        kAsciiLowerLut[haystack[i + 3]] != lowerNeedle[i + 3])
+      return false;
+  }
+  for (; i < middleLen; ++i)
   {
     if (kAsciiLowerLut[haystack[i]] != lowerNeedle[i])
       return false;
@@ -588,15 +810,23 @@ inline void buildKmpPrefix(
   }
 }
 
-inline bool containsAsciiKmpCaseSensitive(
+[[gnu::noinline]] bool fallbackKmpCS(
   const unsigned char* text,
   std::int32_t textLen,
   const unsigned char* pat,
-  std::int32_t patLen,
-  const std::int32_t* pi) noexcept
+  std::int32_t patLen) noexcept
 {
   if (textLen < patLen)
     return false;
+  std::int32_t stackPi[256];
+  std::vector<std::int32_t> heapPi;
+  std::int32_t* pi = stackPi;
+  if (patLen > 256)
+  {
+    heapPi.resize(static_cast<std::size_t>(patLen));
+    pi = heapPi.data();
+  }
+  buildKmpPrefix(pat, patLen, pi);
   std::int32_t q = 0;
   for (std::int32_t i = 0; i < textLen; ++i)
   {
@@ -613,15 +843,23 @@ inline bool containsAsciiKmpCaseSensitive(
   return false;
 }
 
-inline bool containsAsciiKmpCaseInsensitive(
+[[gnu::noinline]] bool fallbackKmpCI(
   const unsigned char* text,
   std::int32_t textLen,
   const unsigned char* lowerPat,
-  std::int32_t patLen,
-  const std::int32_t* pi) noexcept
+  std::int32_t patLen) noexcept
 {
   if (textLen < patLen)
     return false;
+  std::int32_t stackPi[256];
+  std::vector<std::int32_t> heapPi;
+  std::int32_t* pi = stackPi;
+  if (patLen > 256)
+  {
+    heapPi.resize(static_cast<std::size_t>(patLen));
+    pi = heapPi.data();
+  }
+  buildKmpPrefix(lowerPat, patLen, pi);
   std::int32_t q = 0;
   for (std::int32_t i = 0; i < textLen; ++i)
   {
@@ -638,58 +876,73 @@ inline bool containsAsciiKmpCaseInsensitive(
   return false;
 }
 
-[[gnu::always_inline]] inline bool containsAsciiPreparedCaseSensitive(
+struct PreparedAsciiPattern
+{
+  const unsigned char* kw;
+  std::int32_t kwLen;
+  std::int32_t probeOffset;
+  std::int32_t verifyLen;
+  unsigned char first;
+  unsigned char probe;
+#ifdef __wasm_simd128__
+  v128_t vFirst;
+  v128_t vProbe;
+  v128_t vFirstOr;
+  v128_t vProbeOr;
+#endif
+};
+
+inline PreparedAsciiPattern prepareAsciiPattern(
+  const unsigned char* kw,
+  std::int32_t kwLen,
+  bool caseSensitive) noexcept
+{
+  PreparedAsciiPattern p{};
+  p.kw = kw;
+  p.kwLen = kwLen;
+  p.first = kw[0];
+  p.probeOffset = kwLen > 1 ? selectProbeOffset(kw, kwLen) : 0;
+  p.probe = kw[p.probeOffset];
+  p.verifyLen = kwLen <= 1 ? 0 : ((p.probeOffset == kwLen - 1) ? (kwLen - 2) : (kwLen - 1));
+#ifdef __wasm_simd128__
+  p.vFirst = wasm_i8x16_splat(static_cast<std::int8_t>(p.first));
+  p.vProbe = wasm_i8x16_splat(static_cast<std::int8_t>(p.probe));
+  const bool firstIsAlpha = !caseSensitive && p.first >= static_cast<std::uint8_t>('a') && p.first <= static_cast<std::uint8_t>('z');
+  const bool probeIsAlpha = !caseSensitive && p.probe >= static_cast<std::uint8_t>('a') && p.probe <= static_cast<std::uint8_t>('z');
+  p.vFirstOr = wasm_i8x16_splat(firstIsAlpha ? 0x20 : 0);
+  p.vProbeOr = wasm_i8x16_splat(probeIsAlpha ? 0x20 : 0);
+#endif
+  return p;
+}
+
+[[gnu::always_inline]] inline bool containsPreparedCS(
   const unsigned char* label,
   std::int32_t labelLen,
-  const unsigned char* kw,
-  std::int32_t kwLen) noexcept
+  const PreparedAsciiPattern& p) noexcept
 {
-  if (labelLen < kwLen)
+  if (labelLen < p.kwLen)
     return false;
-  if (kwLen == 1)
-  {
-    return std::memchr(label, kw[0], static_cast<std::size_t>(labelLen)) != nullptr;
-  }
+  if (p.kwLen == 1)
+    return std::memchr(label, p.first, static_cast<std::size_t>(labelLen)) != nullptr;
 
-  const unsigned char first = kw[0];
-  const std::int32_t probeOffset = selectProbeOffset(kw, kwLen);
-  const unsigned char probe = kw[probeOffset];
-  const std::int32_t lastPos = labelLen - kwLen;
-  const std::int32_t verifyLen = (probeOffset == kwLen - 1) ? (kwLen - 2) : (kwLen - 1);
+  const std::int32_t lastPos = labelLen - p.kwLen;
   std::int32_t pos = 0;
   std::int32_t falsePositives = 0;
 
-  auto fallbackKmp = [&](std::int32_t from) noexcept -> bool {
-    std::int32_t stackPi[256];
-    std::vector<std::int32_t> heapPi;
-    std::int32_t* pi = stackPi;
-    if (kwLen > 256)
-    {
-      heapPi.resize(static_cast<std::size_t>(kwLen));
-      pi = heapPi.data();
-    }
-    buildKmpPrefix(kw, kwLen, pi);
-    return containsAsciiKmpCaseSensitive(label + from, labelLen - from, kw, kwLen, pi);
-  };
-
 #ifdef __wasm_simd128__
-  const v128_t vFirst = wasm_i8x16_splat(static_cast<std::int8_t>(first));
-  const v128_t vProbe = wasm_i8x16_splat(static_cast<std::int8_t>(probe));
   for (; pos + 15 <= lastPos; pos += 16)
   {
-    const v128_t blockFirst = wasm_v128_load(label + pos);
-    const v128_t blockProbe = wasm_v128_load(label + pos + probeOffset);
     const v128_t eq = wasm_v128_and(
-      wasm_i8x16_eq(blockFirst, vFirst),
-      wasm_i8x16_eq(blockProbe, vProbe));
+      wasm_i8x16_eq(wasm_v128_load(label + pos), p.vFirst),
+      wasm_i8x16_eq(wasm_v128_load(label + pos + p.probeOffset), p.vProbe));
     std::uint32_t mask = static_cast<std::uint32_t>(wasm_i8x16_bitmask(eq));
     while (mask != 0u)
     {
       const int bit = __builtin_ctz(mask);
-      if (matchMiddleCaseSensitive(label + pos + bit + 1, kw + 1, verifyLen))
+      if (matchMiddleCaseSensitive(label + pos + bit + 1, p.kw + 1, p.verifyLen))
         return true;
-      if (kwLen >= 8 && ++falsePositives > 8)
-        return fallbackKmp(pos + bit + 1);
+      if (p.kwLen >= 8 && ++falsePositives > 8) [[unlikely]]
+        return fallbackKmpCS(label + pos + bit + 1, labelLen - (pos + bit + 1), p.kw, p.kwLen);
       mask &= (mask - 1u);
     }
   }
@@ -697,89 +950,61 @@ inline bool containsAsciiKmpCaseInsensitive(
 
   for (; pos <= lastPos; ++pos)
   {
-    if (label[pos] == first && label[pos + probeOffset] == probe)
+    if (label[pos] == p.first && label[pos + p.probeOffset] == p.probe)
     {
-      if (matchMiddleCaseSensitive(label + pos + 1, kw + 1, verifyLen))
+      if (matchMiddleCaseSensitive(label + pos + 1, p.kw + 1, p.verifyLen))
         return true;
-      if (kwLen >= 8 && ++falsePositives > 8)
-        return fallbackKmp(pos + 1);
+      if (p.kwLen >= 8 && ++falsePositives > 8) [[unlikely]]
+        return fallbackKmpCS(label + pos + 1, labelLen - (pos + 1), p.kw, p.kwLen);
     }
   }
   return false;
 }
 
-[[gnu::always_inline]] inline bool containsAsciiPreparedCaseInsensitive(
+[[gnu::always_inline]] inline bool containsPreparedCI(
   const unsigned char* label,
   std::int32_t labelLen,
-  const unsigned char* lowerKw,
-  std::int32_t kwLen) noexcept
+  const PreparedAsciiPattern& p) noexcept
 {
-  if (labelLen < kwLen)
+  if (labelLen < p.kwLen)
     return false;
-
-  const unsigned char first = lowerKw[0];
-  if (kwLen == 1)
+  if (p.kwLen == 1)
   {
     std::int32_t pos = 0;
 #ifdef __wasm_simd128__
-    const v128_t vFirst = wasm_i8x16_splat(static_cast<std::int8_t>(first));
     for (; pos + 16 <= labelLen; pos += 16)
     {
-      const v128_t v = simdAsciiLower(wasm_v128_load(label + pos));
-      if (wasm_i8x16_bitmask(wasm_i8x16_eq(v, vFirst)) != 0)
+      const v128_t v = wasm_v128_or(wasm_v128_load(label + pos), p.vFirstOr);
+      if (wasm_i8x16_bitmask(wasm_i8x16_eq(v, p.vFirst)) != 0)
         return true;
     }
 #endif
     for (; pos < labelLen; ++pos)
     {
-      if (kAsciiLowerLut[label[pos]] == first)
+      if (kAsciiLowerLut[label[pos]] == p.first)
         return true;
     }
     return false;
   }
 
-  const std::int32_t probeOffset = selectProbeOffset(lowerKw, kwLen);
-  const unsigned char probe = lowerKw[probeOffset];
-  const std::int32_t lastPos = labelLen - kwLen;
-  const std::int32_t verifyLen = (probeOffset == kwLen - 1) ? (kwLen - 2) : (kwLen - 1);
+  const std::int32_t lastPos = labelLen - p.kwLen;
   std::int32_t pos = 0;
   std::int32_t falsePositives = 0;
 
-  auto fallbackKmp = [&](std::int32_t from) noexcept -> bool {
-    std::int32_t stackPi[256];
-    std::vector<std::int32_t> heapPi;
-    std::int32_t* pi = stackPi;
-    if (kwLen > 256)
-    {
-      heapPi.resize(static_cast<std::size_t>(kwLen));
-      pi = heapPi.data();
-    }
-    buildKmpPrefix(lowerKw, kwLen, pi);
-    return containsAsciiKmpCaseInsensitive(label + from, labelLen - from, lowerKw, kwLen, pi);
-  };
-
 #ifdef __wasm_simd128__
-  const bool firstIsAlpha = first >= static_cast<std::uint8_t>('a') && first <= static_cast<std::uint8_t>('z');
-  const bool probeIsAlpha = probe >= static_cast<std::uint8_t>('a') && probe <= static_cast<std::uint8_t>('z');
-  const v128_t vFirst = wasm_i8x16_splat(static_cast<std::int8_t>(first));
-  const v128_t vProbe = wasm_i8x16_splat(static_cast<std::int8_t>(probe));
-  const v128_t vFirstOr = wasm_i8x16_splat(firstIsAlpha ? 0x20 : 0);
-  const v128_t vProbeOr = wasm_i8x16_splat(probeIsAlpha ? 0x20 : 0);
   for (; pos + 15 <= lastPos; pos += 16)
   {
-    const v128_t blockFirst = wasm_v128_or(wasm_v128_load(label + pos), vFirstOr);
-    const v128_t blockProbe = wasm_v128_or(wasm_v128_load(label + pos + probeOffset), vProbeOr);
     const v128_t eq = wasm_v128_and(
-      wasm_i8x16_eq(blockFirst, vFirst),
-      wasm_i8x16_eq(blockProbe, vProbe));
+      wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(label + pos), p.vFirstOr), p.vFirst),
+      wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(label + pos + p.probeOffset), p.vProbeOr), p.vProbe));
     std::uint32_t mask = static_cast<std::uint32_t>(wasm_i8x16_bitmask(eq));
     while (mask != 0u)
     {
       const int bit = __builtin_ctz(mask);
-      if (matchMiddleCaseInsensitive(label + pos + bit + 1, lowerKw + 1, verifyLen))
+      if (matchMiddleCaseInsensitive(label + pos + bit + 1, p.kw + 1, p.verifyLen))
         return true;
-      if (kwLen >= 8 && ++falsePositives > 8)
-        return fallbackKmp(pos + bit + 1);
+      if (p.kwLen >= 8 && ++falsePositives > 8) [[unlikely]]
+        return fallbackKmpCI(label + pos + bit + 1, labelLen - (pos + bit + 1), p.kw, p.kwLen);
       mask &= (mask - 1u);
     }
   }
@@ -787,13 +1012,13 @@ inline bool containsAsciiKmpCaseInsensitive(
 
   for (; pos <= lastPos; ++pos)
   {
-    if (kAsciiLowerLut[label[pos]] == first &&
-        kAsciiLowerLut[label[pos + probeOffset]] == probe)
+    if (kAsciiLowerLut[label[pos]] == p.first &&
+        kAsciiLowerLut[label[pos + p.probeOffset]] == p.probe)
     {
-      if (matchMiddleCaseInsensitive(label + pos + 1, lowerKw + 1, verifyLen))
+      if (matchMiddleCaseInsensitive(label + pos + 1, p.kw + 1, p.verifyLen))
         return true;
-      if (kwLen >= 8 && ++falsePositives > 8)
-        return fallbackKmp(pos + 1);
+      if (p.kwLen >= 8 && ++falsePositives > 8) [[unlikely]]
+        return fallbackKmpCI(label + pos + 1, labelLen - (pos + 1), p.kw, p.kwLen);
     }
   }
   return false;
@@ -842,98 +1067,6 @@ void estimateRowHeightsBuffer(std::span<const std::int32_t> textLengths,
   }
 }
 
-[[gnu::always_inline]] inline int hexDigitValue(unsigned char c) noexcept
-{
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-
-// Returns 0 for format mismatch (empty output), 1 for valid, -1 for invalid hex digits
-int parseHexRgb(std::string_view hex, std::uint32_t& rgbValue) noexcept
-{
-  if (hex.size() != 7 || hex[0] != '#')
-    return 0;
-
-  std::uint32_t value = 0;
-  for (std::size_t i = 1; i < 7; ++i)
-  {
-    const int d = hexDigitValue(static_cast<unsigned char>(hex[i]));
-    if (d < 0)
-      return -1;
-    value = (value << 4) | static_cast<std::uint32_t>(d);
-  }
-  rgbValue = value;
-  return 1;
-}
-
-void appendFixed1(char*& cursor, double value) noexcept
-{
-  const long long tenths = static_cast<long long>(std::llround(value * 10.0));
-  unsigned long long absTenths = tenths < 0 ? static_cast<unsigned long long>(-tenths)
-                                            : static_cast<unsigned long long>(tenths);
-  if (tenths < 0)
-    *cursor++ = '-';
-  unsigned long long intPart = absTenths / 10ULL;
-  const unsigned long long fracPart = absTenths % 10ULL;
-  char digits[20];
-  int len = 0;
-  do
-  {
-    digits[len++] = static_cast<char>('0' + (intPart % 10ULL));
-    intPart /= 10ULL;
-  } while (intPart > 0);
-  while (len > 0)
-    *cursor++ = digits[--len];
-  *cursor++ = '.';
-  *cursor++ = static_cast<char>('0' + fracPart);
-}
-} // namespace
-
-extern "C"
-{
-EMSCRIPTEN_KEEPALIVE void sort_numbers_buffer(double* data,
-                                              std::size_t len,
-                                              int ascending)
-{
-  sortNumbersBuffer({data, len}, ascending != 0);
-}
-
-EMSCRIPTEN_KEEPALIVE void sort_number_indices_buffer(
-  const double* values,
-  std::uint32_t* indices,
-  std::size_t len,
-  int ascending)
-{
-  sortNumberIndicesBuffer({values, len}, {indices, len}, ascending != 0);
-}
-
-EMSCRIPTEN_KEEPALIVE void sort_ascii_indices_buffer(
-  const unsigned char* labels,
-  const std::int32_t* offsets,
-  const std::int32_t* lengths,
-  std::uint32_t* indices,
-  std::size_t count,
-  int ascending)
-{
-  sortAsciiIndicesBuffer(labels, offsets, lengths, indices, count, ascending != 0);
-}
-
-EMSCRIPTEN_KEEPALIVE void estimate_row_heights_buffer(
-  const std::int32_t* lengths,
-  std::size_t len,
-  double rowWidth,
-  double charWidth,
-  double lineHeight,
-  double padding,
-  double* out)
-{
-  estimateRowHeightsBuffer(
-    {lengths, len}, rowWidth, charWidth, lineHeight, padding, {out, len});
-}
-
-// Check if offsets are monotonically non-decreasing (SIMD128 fast verify, ~0.02ms for 100k)
 bool areOffsetsNonDecreasing(const std::int32_t* offsets,
                              const std::int32_t* lengths,
                              std::int32_t count) noexcept
@@ -956,11 +1089,13 @@ bool areOffsetsNonDecreasing(const std::int32_t* offsets,
   std::int32_t lowHint,
   std::int32_t bytePos) noexcept
 {
-  // Fast exponential search from lowHint (matches are scanned monotonically left-to-right)
   std::int32_t lo = lowHint;
   if (lo + 1 < count && offsets[lo + 1] <= bytePos)
   {
-    std::int32_t step = 1;
+    // 1-step sequential fast path (common on high-hit filters)
+    if (lo + 2 >= count || bytePos < offsets[lo + 2])
+      return lo + 1;
+    std::int32_t step = 2;
     while (lo + step < count && offsets[lo + step] <= bytePos)
     {
       lo += step;
@@ -979,7 +1114,7 @@ bool areOffsetsNonDecreasing(const std::int32_t* offsets,
   return lo;
 }
 
-EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
+std::int32_t filterAsciiIndicesImpl(
   const unsigned char* labels,
   const std::int32_t* offsets,
   const std::int32_t* lengths,
@@ -987,7 +1122,8 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
   const unsigned char* keyword,
   std::int32_t keywordLength,
   int caseSensitive,
-  std::int32_t* out)
+  bool assumeMonotonic,
+  std::int32_t* out) noexcept
 {
   if (count <= 0)
     return 0;
@@ -999,219 +1135,87 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
     return count;
   }
 
-  // Flat-buffer continuous SIMD128 scan when offsets are non-overlapping & ordered
-  // (always true for createAsciiFilterIndex). Scans 64 bytes/iter, touching offsets[] ONLY on hits!
+  unsigned char stackLower[256];
+  std::vector<unsigned char> heapLower;
+  const unsigned char* kw = keyword;
+  if (caseSensitive == 0)
+  {
+    unsigned char* lowerBuf = stackLower;
+    if (keywordLength > 256)
+    {
+      heapLower.resize(static_cast<std::size_t>(keywordLength));
+      lowerBuf = heapLower.data();
+    }
+    for (std::int32_t k = 0; k < keywordLength; ++k)
+      lowerBuf[k] = toAsciiLower(keyword[k]);
+    kw = lowerBuf;
+  }
+
+  const PreparedAsciiPattern pat = prepareAsciiPattern(kw, keywordLength, caseSensitive != 0);
+
 #ifdef __wasm_simd128__
-  if (count >= 64 && areOffsetsNonDecreasing(offsets, lengths, count))
+  if (count >= 64 && (assumeMonotonic || areOffsetsNonDecreasing(offsets, lengths, count)))
   {
     const std::int32_t totalBytes = offsets[count - 1] + lengths[count - 1];
-    if (totalBytes >= keywordLength)
-    {
-      unsigned char stackLower[256];
-      std::vector<unsigned char> heapLower;
-      const unsigned char* kw = keyword;
-      if (caseSensitive == 0)
-      {
-        unsigned char* lowerBuf = stackLower;
-        if (keywordLength > 256)
-        {
-          heapLower.resize(static_cast<std::size_t>(keywordLength));
-          lowerBuf = heapLower.data();
-        }
-        for (std::int32_t k = 0; k < keywordLength; ++k)
-          lowerBuf[k] = toAsciiLower(keyword[k]);
-        kw = lowerBuf;
-      }
+    if (totalBytes < keywordLength)
+      return 0;
 
-      const unsigned char first = kw[0];
-      const std::int32_t probeOffset = keywordLength > 1 ? selectProbeOffset(kw, keywordLength) : 0;
-      const unsigned char probe = kw[probeOffset];
-      const std::int32_t verifyLen = (probeOffset == keywordLength - 1) ? (keywordLength - 2) : (keywordLength - 1);
-      const std::int32_t limit = totalBytes - keywordLength;
-      const v128_t vFirst = wasm_i8x16_splat(static_cast<std::int8_t>(first));
-      const v128_t vProbe = wasm_i8x16_splat(static_cast<std::int8_t>(probe));
+    const std::int32_t limit = totalBytes - keywordLength;
+    std::int32_t matchedCount = 0;
+    std::int32_t rowHint = 0;
+    std::int32_t lastEmittedRow = -1;
+    std::int32_t skipUntil = offsets[0];
+    std::int32_t pos = offsets[0];
+    std::int32_t falsePositives = 0;
+    const std::int32_t fpBudget = keywordLength >= 8 ? std::max<std::int32_t>(64, (totalBytes / keywordLength) * 2) : 0;
 
-      std::int32_t matchedCount = 0;
-      std::int32_t rowHint = 0;
-      std::int32_t lastEmittedRow = -1;
-      std::int32_t skipUntil = offsets[0];
-      std::int32_t pos = offsets[0];
-      std::int32_t falsePositives = 0;
-      const std::int32_t fpBudget = keywordLength >= 8 ? std::max<std::int32_t>(64, (totalBytes / keywordLength) * 2) : 0;
-
-      auto handleHit = [&](std::int32_t hitPos) noexcept -> std::int32_t {
-        const std::int32_t row = findRowForBytePos(offsets, count, rowHint, hitPos);
-        rowHint = row;
-        if (row == lastEmittedRow)
-          return skipUntil;
-        const std::int32_t rowEnd = offsets[row] + lengths[row];
-        if (hitPos >= offsets[row] && hitPos + keywordLength <= rowEnd)
-        {
-          out[matchedCount++] = row;
-          lastEmittedRow = row;
-          skipUntil = (row + 1 < count) ? offsets[row + 1] : (limit + 1);
-        }
+    auto handleHit = [&](std::int32_t hitPos) noexcept -> std::int32_t {
+      const std::int32_t row = findRowForBytePos(offsets, count, rowHint, hitPos);
+      rowHint = row;
+      if (row == lastEmittedRow)
         return skipUntil;
-      };
+      const std::int32_t rowEnd = offsets[row] + lengths[row];
+      if (hitPos >= offsets[row] && hitPos + keywordLength <= rowEnd)
+      {
+        out[matchedCount++] = row;
+        lastEmittedRow = row;
+        skipUntil = (row + 1 < count) ? offsets[row + 1] : (limit + 1);
+      }
+      return skipUntil;
+    };
 
-      auto finishRemainingWithKmp = [&](std::int32_t hitPos) noexcept -> std::int32_t {
-        const std::int32_t curRow = findRowForBytePos(offsets, count, rowHint, hitPos);
-        const std::int32_t startRow = (curRow == lastEmittedRow) ? (curRow + 1) : curRow;
-        std::int32_t stackPi[256];
-        std::vector<std::int32_t> heapPi;
-        std::int32_t* pi = stackPi;
-        if (keywordLength > 256)
-        {
-          heapPi.resize(static_cast<std::size_t>(keywordLength));
-          pi = heapPi.data();
-        }
-        buildKmpPrefix(kw, keywordLength, pi);
-        if (caseSensitive != 0)
-        {
-          for (std::int32_t r = startRow; r < count; ++r)
-          {
-            if (containsAsciiKmpCaseSensitive(labels + offsets[r], lengths[r], kw, keywordLength, pi))
-              out[matchedCount++] = r;
-          }
-        }
-        else
-        {
-          for (std::int32_t r = startRow; r < count; ++r)
-          {
-            if (containsAsciiKmpCaseInsensitive(labels + offsets[r], lengths[r], kw, keywordLength, pi))
-              out[matchedCount++] = r;
-          }
-        }
-        return matchedCount;
-      };
-
+    auto finishRemainingWithKmp = [&](std::int32_t hitPos) noexcept -> std::int32_t {
+      const std::int32_t curRow = findRowForBytePos(offsets, count, rowHint, hitPos);
+      const std::int32_t startRow = (curRow == lastEmittedRow) ? (curRow + 1) : curRow;
       if (caseSensitive != 0)
       {
-        if (keywordLength == 1)
+        for (std::int32_t r = startRow; r < count; ++r)
         {
-          while (pos + 63 <= limit)
-          {
-            const v128_t e0 = wasm_i8x16_eq(wasm_v128_load(labels + pos), vFirst);
-            const v128_t e1 = wasm_i8x16_eq(wasm_v128_load(labels + pos + 16), vFirst);
-            const v128_t e2 = wasm_i8x16_eq(wasm_v128_load(labels + pos + 32), vFirst);
-            const v128_t e3 = wasm_i8x16_eq(wasm_v128_load(labels + pos + 48), vFirst);
-            const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
-            const std::int32_t nextBlockPos = pos + 64;
-            if (wasm_v128_any_true(any))
-            {
-              const std::uint32_t masks[4] = {
-                static_cast<std::uint32_t>(wasm_i8x16_bitmask(e0)),
-                static_cast<std::uint32_t>(wasm_i8x16_bitmask(e1)),
-                static_cast<std::uint32_t>(wasm_i8x16_bitmask(e2)),
-                static_cast<std::uint32_t>(wasm_i8x16_bitmask(e3)),
-              };
-              for (int lane = 0; lane < 4; ++lane)
-              {
-                std::uint32_t m = masks[lane];
-                while (m != 0u)
-                {
-                  const std::int32_t hit = pos + (lane << 4) + __builtin_ctz(m);
-                  m &= (m - 1u);
-                  if (hit < skipUntil)
-                    continue;
-                  if (handleHit(hit) >= nextBlockPos)
-                    goto next_cs1_block;
-                }
-              }
-            }
-          next_cs1_block:
-            pos = std::max(nextBlockPos, skipUntil);
-          }
-          for (; pos <= limit; ++pos)
-          {
-            if (labels[pos] == first)
-            {
-              const std::int32_t nextPos = handleHit(pos);
-              if (nextPos > pos + 1)
-                pos = nextPos - 1;
-            }
-          }
-          return matchedCount;
+          if (fallbackKmpCS(labels + offsets[r], lengths[r], kw, keywordLength))
+            out[matchedCount++] = r;
         }
-
-        while (pos + 63 <= limit)
-        {
-          const v128_t e0 = wasm_v128_and(
-            wasm_i8x16_eq(wasm_v128_load(labels + pos), vFirst),
-            wasm_i8x16_eq(wasm_v128_load(labels + pos + probeOffset), vProbe));
-          const v128_t e1 = wasm_v128_and(
-            wasm_i8x16_eq(wasm_v128_load(labels + pos + 16), vFirst),
-            wasm_i8x16_eq(wasm_v128_load(labels + pos + 16 + probeOffset), vProbe));
-          const v128_t e2 = wasm_v128_and(
-            wasm_i8x16_eq(wasm_v128_load(labels + pos + 32), vFirst),
-            wasm_i8x16_eq(wasm_v128_load(labels + pos + 32 + probeOffset), vProbe));
-          const v128_t e3 = wasm_v128_and(
-            wasm_i8x16_eq(wasm_v128_load(labels + pos + 48), vFirst),
-            wasm_i8x16_eq(wasm_v128_load(labels + pos + 48 + probeOffset), vProbe));
-          const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
-          const std::int32_t nextBlockPos = pos + 64;
-          if (wasm_v128_any_true(any))
-          {
-            const std::uint32_t masks[4] = {
-              static_cast<std::uint32_t>(wasm_i8x16_bitmask(e0)),
-              static_cast<std::uint32_t>(wasm_i8x16_bitmask(e1)),
-              static_cast<std::uint32_t>(wasm_i8x16_bitmask(e2)),
-              static_cast<std::uint32_t>(wasm_i8x16_bitmask(e3)),
-            };
-            for (int lane = 0; lane < 4; ++lane)
-            {
-              std::uint32_t m = masks[lane];
-              while (m != 0u)
-              {
-                const std::int32_t hit = pos + (lane << 4) + __builtin_ctz(m);
-                m &= (m - 1u);
-                if (hit < skipUntil)
-                  continue;
-                if (matchMiddleCaseSensitive(labels + hit + 1, kw + 1, verifyLen))
-                {
-                  if (handleHit(hit) >= nextBlockPos)
-                    goto next_cs_block;
-                }
-                else if (fpBudget > 0 && ++falsePositives > fpBudget)
-                {
-                  return finishRemainingWithKmp(hit);
-                }
-              }
-            }
-          }
-        next_cs_block:
-          pos = std::max(nextBlockPos, skipUntil);
-        }
-        for (; pos <= limit; ++pos)
-        {
-          if (labels[pos] == first && labels[pos + probeOffset] == probe)
-          {
-            if (matchMiddleCaseSensitive(labels + pos + 1, kw + 1, verifyLen))
-            {
-              const std::int32_t nextPos = handleHit(pos);
-              if (nextPos > pos + 1)
-                pos = nextPos - 1;
-            }
-            else if (fpBudget > 0 && ++falsePositives > fpBudget)
-            {
-              return finishRemainingWithKmp(pos);
-            }
-          }
-        }
-        return matchedCount;
       }
+      else
+      {
+        for (std::int32_t r = startRow; r < count; ++r)
+        {
+          if (fallbackKmpCI(labels + offsets[r], lengths[r], kw, keywordLength))
+            out[matchedCount++] = r;
+        }
+      }
+      return matchedCount;
+    };
 
-      // Case-insensitive continuous 64-byte SIMD128 scan using (b | 0x20) == c for ASCII alpha
-      const bool firstIsAlpha = first >= static_cast<std::uint8_t>('a') && first <= static_cast<std::uint8_t>('z');
-      const v128_t vFirstOr = wasm_i8x16_splat(firstIsAlpha ? 0x20 : 0);
+    if (caseSensitive != 0)
+    {
       if (keywordLength == 1)
       {
         while (pos + 63 <= limit)
         {
-          const v128_t e0 = wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos), vFirstOr), vFirst);
-          const v128_t e1 = wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 16), vFirstOr), vFirst);
-          const v128_t e2 = wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 32), vFirstOr), vFirst);
-          const v128_t e3 = wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 48), vFirstOr), vFirst);
+          const v128_t e0 = wasm_i8x16_eq(wasm_v128_load(labels + pos), pat.vFirst);
+          const v128_t e1 = wasm_i8x16_eq(wasm_v128_load(labels + pos + 16), pat.vFirst);
+          const v128_t e2 = wasm_i8x16_eq(wasm_v128_load(labels + pos + 32), pat.vFirst);
+          const v128_t e3 = wasm_i8x16_eq(wasm_v128_load(labels + pos + 48), pat.vFirst);
           const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
           const std::int32_t nextBlockPos = pos + 64;
           if (wasm_v128_any_true(any))
@@ -1232,16 +1236,16 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
                 if (hit < skipUntil)
                   continue;
                 if (handleHit(hit) >= nextBlockPos)
-                  goto next_ci1_block;
+                  goto next_cs1_block;
               }
             }
           }
-        next_ci1_block:
+        next_cs1_block:
           pos = std::max(nextBlockPos, skipUntil);
         }
         for (; pos <= limit; ++pos)
         {
-          if (kAsciiLowerLut[labels[pos]] == first)
+          if (labels[pos] == pat.first)
           {
             const std::int32_t nextPos = handleHit(pos);
             if (nextPos > pos + 1)
@@ -1251,22 +1255,20 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
         return matchedCount;
       }
 
-      const bool probeIsAlpha = probe >= static_cast<std::uint8_t>('a') && probe <= static_cast<std::uint8_t>('z');
-      const v128_t vProbeOr = wasm_i8x16_splat(probeIsAlpha ? 0x20 : 0);
       while (pos + 63 <= limit)
       {
         const v128_t e0 = wasm_v128_and(
-          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos), vFirstOr), vFirst),
-          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + probeOffset), vProbeOr), vProbe));
+          wasm_i8x16_eq(wasm_v128_load(labels + pos), pat.vFirst),
+          wasm_i8x16_eq(wasm_v128_load(labels + pos + pat.probeOffset), pat.vProbe));
         const v128_t e1 = wasm_v128_and(
-          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 16), vFirstOr), vFirst),
-          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 16 + probeOffset), vProbeOr), vProbe));
+          wasm_i8x16_eq(wasm_v128_load(labels + pos + 16), pat.vFirst),
+          wasm_i8x16_eq(wasm_v128_load(labels + pos + 16 + pat.probeOffset), pat.vProbe));
         const v128_t e2 = wasm_v128_and(
-          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 32), vFirstOr), vFirst),
-          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 32 + probeOffset), vProbeOr), vProbe));
+          wasm_i8x16_eq(wasm_v128_load(labels + pos + 32), pat.vFirst),
+          wasm_i8x16_eq(wasm_v128_load(labels + pos + 32 + pat.probeOffset), pat.vProbe));
         const v128_t e3 = wasm_v128_and(
-          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 48), vFirstOr), vFirst),
-          wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 48 + probeOffset), vProbeOr), vProbe));
+          wasm_i8x16_eq(wasm_v128_load(labels + pos + 48), pat.vFirst),
+          wasm_i8x16_eq(wasm_v128_load(labels + pos + 48 + pat.probeOffset), pat.vProbe));
         const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
         const std::int32_t nextBlockPos = pos + 64;
         if (wasm_v128_any_true(any))
@@ -1286,33 +1288,32 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
               m &= (m - 1u);
               if (hit < skipUntil)
                 continue;
-              if (matchMiddleCaseInsensitive(labels + hit + 1, kw + 1, verifyLen))
+              if (matchMiddleCaseSensitive(labels + hit + 1, kw + 1, pat.verifyLen))
               {
                 if (handleHit(hit) >= nextBlockPos)
-                  goto next_ci_block;
+                  goto next_cs_block;
               }
-              else if (fpBudget > 0 && ++falsePositives > fpBudget)
+              else if (fpBudget > 0 && ++falsePositives > fpBudget) [[unlikely]]
               {
                 return finishRemainingWithKmp(hit);
               }
             }
           }
         }
-      next_ci_block:
+      next_cs_block:
         pos = std::max(nextBlockPos, skipUntil);
       }
       for (; pos <= limit; ++pos)
       {
-        if (kAsciiLowerLut[labels[pos]] == first &&
-            kAsciiLowerLut[labels[pos + probeOffset]] == probe)
+        if (labels[pos] == pat.first && labels[pos + pat.probeOffset] == pat.probe)
         {
-          if (matchMiddleCaseInsensitive(labels + pos + 1, kw + 1, verifyLen))
+          if (matchMiddleCaseSensitive(labels + pos + 1, kw + 1, pat.verifyLen))
           {
             const std::int32_t nextPos = handleHit(pos);
             if (nextPos > pos + 1)
               pos = nextPos - 1;
           }
-          else if (fpBudget > 0 && ++falsePositives > fpBudget)
+          else if (fpBudget > 0 && ++falsePositives > fpBudget) [[unlikely]]
           {
             return finishRemainingWithKmp(pos);
           }
@@ -1320,7 +1321,120 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
       }
       return matchedCount;
     }
-    return 0;
+
+    if (keywordLength == 1)
+    {
+      while (pos + 63 <= limit)
+      {
+        const v128_t e0 = wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos), pat.vFirstOr), pat.vFirst);
+        const v128_t e1 = wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 16), pat.vFirstOr), pat.vFirst);
+        const v128_t e2 = wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 32), pat.vFirstOr), pat.vFirst);
+        const v128_t e3 = wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 48), pat.vFirstOr), pat.vFirst);
+        const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
+        const std::int32_t nextBlockPos = pos + 64;
+        if (wasm_v128_any_true(any))
+        {
+          const std::uint32_t masks[4] = {
+            static_cast<std::uint32_t>(wasm_i8x16_bitmask(e0)),
+            static_cast<std::uint32_t>(wasm_i8x16_bitmask(e1)),
+            static_cast<std::uint32_t>(wasm_i8x16_bitmask(e2)),
+            static_cast<std::uint32_t>(wasm_i8x16_bitmask(e3)),
+          };
+          for (int lane = 0; lane < 4; ++lane)
+          {
+            std::uint32_t m = masks[lane];
+            while (m != 0u)
+            {
+              const std::int32_t hit = pos + (lane << 4) + __builtin_ctz(m);
+              m &= (m - 1u);
+              if (hit < skipUntil)
+                continue;
+              if (handleHit(hit) >= nextBlockPos)
+                goto next_ci1_block;
+            }
+          }
+        }
+      next_ci1_block:
+        pos = std::max(nextBlockPos, skipUntil);
+      }
+      for (; pos <= limit; ++pos)
+      {
+        if (kAsciiLowerLut[labels[pos]] == pat.first)
+        {
+          const std::int32_t nextPos = handleHit(pos);
+          if (nextPos > pos + 1)
+            pos = nextPos - 1;
+        }
+      }
+      return matchedCount;
+    }
+
+    while (pos + 63 <= limit)
+    {
+      const v128_t e0 = wasm_v128_and(
+        wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos), pat.vFirstOr), pat.vFirst),
+        wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + pat.probeOffset), pat.vProbeOr), pat.vProbe));
+      const v128_t e1 = wasm_v128_and(
+        wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 16), pat.vFirstOr), pat.vFirst),
+        wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 16 + pat.probeOffset), pat.vProbeOr), pat.vProbe));
+      const v128_t e2 = wasm_v128_and(
+        wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 32), pat.vFirstOr), pat.vFirst),
+        wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 32 + pat.probeOffset), pat.vProbeOr), pat.vProbe));
+      const v128_t e3 = wasm_v128_and(
+        wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 48), pat.vFirstOr), pat.vFirst),
+        wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(labels + pos + 48 + pat.probeOffset), pat.vProbeOr), pat.vProbe));
+      const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
+      const std::int32_t nextBlockPos = pos + 64;
+      if (wasm_v128_any_true(any))
+      {
+        const std::uint32_t masks[4] = {
+          static_cast<std::uint32_t>(wasm_i8x16_bitmask(e0)),
+          static_cast<std::uint32_t>(wasm_i8x16_bitmask(e1)),
+          static_cast<std::uint32_t>(wasm_i8x16_bitmask(e2)),
+          static_cast<std::uint32_t>(wasm_i8x16_bitmask(e3)),
+        };
+        for (int lane = 0; lane < 4; ++lane)
+        {
+          std::uint32_t m = masks[lane];
+          while (m != 0u)
+          {
+            const std::int32_t hit = pos + (lane << 4) + __builtin_ctz(m);
+            m &= (m - 1u);
+            if (hit < skipUntil)
+              continue;
+            if (matchMiddleCaseInsensitive(labels + hit + 1, kw + 1, pat.verifyLen))
+            {
+              if (handleHit(hit) >= nextBlockPos)
+                goto next_ci_block;
+            }
+            else if (fpBudget > 0 && ++falsePositives > fpBudget) [[unlikely]]
+            {
+              return finishRemainingWithKmp(hit);
+            }
+          }
+        }
+      }
+    next_ci_block:
+      pos = std::max(nextBlockPos, skipUntil);
+    }
+    for (; pos <= limit; ++pos)
+    {
+      if (kAsciiLowerLut[labels[pos]] == pat.first &&
+          kAsciiLowerLut[labels[pos + pat.probeOffset]] == pat.probe)
+      {
+        if (matchMiddleCaseInsensitive(labels + pos + 1, kw + 1, pat.verifyLen))
+        {
+          const std::int32_t nextPos = handleHit(pos);
+          if (nextPos > pos + 1)
+            pos = nextPos - 1;
+        }
+        else if (fpBudget > 0 && ++falsePositives > fpBudget) [[unlikely]]
+        {
+          return finishRemainingWithKmp(pos);
+        }
+      }
+    }
+    return matchedCount;
   }
 #endif
 
@@ -1329,35 +1443,295 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
   {
     for (std::int32_t i = 0; i < count; ++i)
     {
-      if (containsAsciiPreparedCaseSensitive(
-            labels + offsets[i], lengths[i], keyword, keywordLength))
-      {
+      if (containsPreparedCS(labels + offsets[i], lengths[i], pat))
         out[matchedCount++] = i;
-      }
     }
     return matchedCount;
   }
 
-  unsigned char stackLower[256];
-  std::vector<unsigned char> heapLower;
-  unsigned char* lowerKw = stackLower;
-  if (keywordLength > 256)
-  {
-    heapLower.resize(static_cast<std::size_t>(keywordLength));
-    lowerKw = heapLower.data();
-  }
-  for (std::int32_t k = 0; k < keywordLength; ++k)
-    lowerKw[k] = toAsciiLower(keyword[k]);
-
   for (std::int32_t i = 0; i < count; ++i)
   {
-    if (containsAsciiPreparedCaseInsensitive(
-          labels + offsets[i], lengths[i], lowerKw, keywordLength))
-    {
+    if (containsPreparedCI(labels + offsets[i], lengths[i], pat))
       out[matchedCount++] = i;
-    }
   }
   return matchedCount;
+}
+
+// SIMD128 raw ASCII document search returning flat [start, end, ...] offset pairs.
+// Flags: bit 0 = caseSensitive, bit 1 = wholeWord.
+// Returns number of matched occurrences (up to maxMatches); sets negative -(count+1) if truncated.
+std::int32_t searchRawAsciiImpl(
+  const unsigned char* haystack,
+  std::int32_t hayLen,
+  const unsigned char* needle,
+  std::int32_t needleLen,
+  int flags,
+  std::int32_t maxMatches,
+  std::uint32_t* outStarts) noexcept
+{
+  if (needleLen <= 0 || hayLen < needleLen || maxMatches <= 0)
+    return 0;
+
+  const bool caseSensitive = (flags & 1) != 0;
+  const bool wholeWord = (flags & 2) != 0;
+
+  unsigned char stackLower[256];
+  std::vector<unsigned char> heapLower;
+  const unsigned char* kw = needle;
+  if (!caseSensitive)
+  {
+    unsigned char* lowerBuf = stackLower;
+    if (needleLen > 256)
+    {
+      heapLower.resize(static_cast<std::size_t>(needleLen));
+      lowerBuf = heapLower.data();
+    }
+    for (std::int32_t k = 0; k < needleLen; ++k)
+      lowerBuf[k] = toAsciiLower(needle[k]);
+    kw = lowerBuf;
+  }
+
+  const PreparedAsciiPattern pat = prepareAsciiPattern(kw, needleLen, caseSensitive);
+  const std::int32_t limit = hayLen - needleLen;
+  std::int32_t matched = 0;
+  std::int32_t pos = 0;
+
+  auto acceptHit = [&](std::int32_t hit) noexcept -> bool {
+    if (wholeWord)
+    {
+      if (hit > 0 && kAsciiWordLut[haystack[hit - 1]] != 0u)
+        return false;
+      const std::int32_t end = hit + needleLen;
+      if (end < hayLen && kAsciiWordLut[haystack[end]] != 0u)
+        return false;
+    }
+    if (matched >= maxMatches)
+      return true; // signals truncation
+    outStarts[matched++] = static_cast<std::uint32_t>(hit);
+    return false;
+  };
+
+#ifdef __wasm_simd128__
+  if (caseSensitive)
+  {
+    while (pos + 63 <= limit)
+    {
+      const v128_t e0 = needleLen == 1
+        ? wasm_i8x16_eq(wasm_v128_load(haystack + pos), pat.vFirst)
+        : wasm_v128_and(
+            wasm_i8x16_eq(wasm_v128_load(haystack + pos), pat.vFirst),
+            wasm_i8x16_eq(wasm_v128_load(haystack + pos + pat.probeOffset), pat.vProbe));
+      const v128_t e1 = needleLen == 1
+        ? wasm_i8x16_eq(wasm_v128_load(haystack + pos + 16), pat.vFirst)
+        : wasm_v128_and(
+            wasm_i8x16_eq(wasm_v128_load(haystack + pos + 16), pat.vFirst),
+            wasm_i8x16_eq(wasm_v128_load(haystack + pos + 16 + pat.probeOffset), pat.vProbe));
+      const v128_t e2 = needleLen == 1
+        ? wasm_i8x16_eq(wasm_v128_load(haystack + pos + 32), pat.vFirst)
+        : wasm_v128_and(
+            wasm_i8x16_eq(wasm_v128_load(haystack + pos + 32), pat.vFirst),
+            wasm_i8x16_eq(wasm_v128_load(haystack + pos + 32 + pat.probeOffset), pat.vProbe));
+      const v128_t e3 = needleLen == 1
+        ? wasm_i8x16_eq(wasm_v128_load(haystack + pos + 48), pat.vFirst)
+        : wasm_v128_and(
+            wasm_i8x16_eq(wasm_v128_load(haystack + pos + 48), pat.vFirst),
+            wasm_i8x16_eq(wasm_v128_load(haystack + pos + 48 + pat.probeOffset), pat.vProbe));
+      const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
+      const std::int32_t nextBlock = pos + 64;
+      std::int32_t minNext = pos;
+      if (wasm_v128_any_true(any))
+      {
+        const std::uint32_t masks[4] = {
+          static_cast<std::uint32_t>(wasm_i8x16_bitmask(e0)),
+          static_cast<std::uint32_t>(wasm_i8x16_bitmask(e1)),
+          static_cast<std::uint32_t>(wasm_i8x16_bitmask(e2)),
+          static_cast<std::uint32_t>(wasm_i8x16_bitmask(e3)),
+        };
+        for (int lane = 0; lane < 4; ++lane)
+        {
+          std::uint32_t m = masks[lane];
+          while (m != 0u)
+          {
+            const std::int32_t hit = pos + (lane << 4) + __builtin_ctz(m);
+            m &= (m - 1u);
+            if (hit < minNext)
+              continue;
+            if (needleLen == 1 || matchMiddleCaseSensitive(haystack + hit + 1, kw + 1, pat.verifyLen))
+            {
+              if (acceptHit(hit))
+                return -(matched + 1);
+              minNext = hit + needleLen;
+              if (minNext >= nextBlock)
+                goto next_raw_cs;
+            }
+          }
+        }
+      }
+    next_raw_cs:
+      pos = std::max(nextBlock, minNext);
+    }
+  }
+  else
+  {
+    while (pos + 63 <= limit)
+    {
+      const v128_t e0 = needleLen == 1
+        ? wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(haystack + pos), pat.vFirstOr), pat.vFirst)
+        : wasm_v128_and(
+            wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(haystack + pos), pat.vFirstOr), pat.vFirst),
+            wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(haystack + pos + pat.probeOffset), pat.vProbeOr), pat.vProbe));
+      const v128_t e1 = needleLen == 1
+        ? wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(haystack + pos + 16), pat.vFirstOr), pat.vFirst)
+        : wasm_v128_and(
+            wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(haystack + pos + 16), pat.vFirstOr), pat.vFirst),
+            wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(haystack + pos + 16 + pat.probeOffset), pat.vProbeOr), pat.vProbe));
+      const v128_t e2 = needleLen == 1
+        ? wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(haystack + pos + 32), pat.vFirstOr), pat.vFirst)
+        : wasm_v128_and(
+            wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(haystack + pos + 32), pat.vFirstOr), pat.vFirst),
+            wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(haystack + pos + 32 + pat.probeOffset), pat.vProbeOr), pat.vProbe));
+      const v128_t e3 = needleLen == 1
+        ? wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(haystack + pos + 48), pat.vFirstOr), pat.vFirst)
+        : wasm_v128_and(
+            wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(haystack + pos + 48), pat.vFirstOr), pat.vFirst),
+            wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(haystack + pos + 48 + pat.probeOffset), pat.vProbeOr), pat.vProbe));
+      const v128_t any = wasm_v128_or(wasm_v128_or(e0, e1), wasm_v128_or(e2, e3));
+      const std::int32_t nextBlock = pos + 64;
+      std::int32_t minNext = pos;
+      if (wasm_v128_any_true(any))
+      {
+        const std::uint32_t masks[4] = {
+          static_cast<std::uint32_t>(wasm_i8x16_bitmask(e0)),
+          static_cast<std::uint32_t>(wasm_i8x16_bitmask(e1)),
+          static_cast<std::uint32_t>(wasm_i8x16_bitmask(e2)),
+          static_cast<std::uint32_t>(wasm_i8x16_bitmask(e3)),
+        };
+        for (int lane = 0; lane < 4; ++lane)
+        {
+          std::uint32_t m = masks[lane];
+          while (m != 0u)
+          {
+            const std::int32_t hit = pos + (lane << 4) + __builtin_ctz(m);
+            m &= (m - 1u);
+            if (hit < minNext)
+              continue;
+            if (needleLen == 1 || matchMiddleCaseInsensitive(haystack + hit + 1, kw + 1, pat.verifyLen))
+            {
+              if (acceptHit(hit))
+                return -(matched + 1);
+              minNext = hit + needleLen;
+              if (minNext >= nextBlock)
+                goto next_raw_ci;
+            }
+          }
+        }
+      }
+    next_raw_ci:
+      pos = std::max(nextBlock, minNext);
+    }
+  }
+#endif
+
+  for (; pos <= limit; ++pos)
+  {
+    const bool hitOk = caseSensitive
+      ? (haystack[pos] == pat.first &&
+         (needleLen == 1 ||
+          (haystack[pos + pat.probeOffset] == pat.probe &&
+           matchMiddleCaseSensitive(haystack + pos + 1, kw + 1, pat.verifyLen))))
+      : (kAsciiLowerLut[haystack[pos]] == pat.first &&
+         (needleLen == 1 ||
+          (kAsciiLowerLut[haystack[pos + pat.probeOffset]] == pat.probe &&
+           matchMiddleCaseInsensitive(haystack + pos + 1, kw + 1, pat.verifyLen))));
+    if (hitOk)
+    {
+      if (acceptHit(pos))
+        return -(matched + 1);
+      pos += needleLen - 1;
+    }
+  }
+  return matched;
+}
+} // namespace
+
+extern "C"
+{
+EMSCRIPTEN_KEEPALIVE const char* ep_wasm_version_ptr() noexcept
+{
+  return kEpWasmVersion;
+}
+
+EMSCRIPTEN_KEEPALIVE std::int32_t ep_wasm_version_len() noexcept
+{
+  return static_cast<std::int32_t>(sizeof(kEpWasmVersion) - 1);
+}
+
+EMSCRIPTEN_KEEPALIVE void sort_numbers_buffer(double* data,
+                                              std::size_t len,
+                                              int ascending) noexcept
+{
+  sortNumbersBuffer({data, len}, ascending != 0);
+}
+
+EMSCRIPTEN_KEEPALIVE void sort_number_indices_buffer(
+  const double* values,
+  std::uint32_t* indices,
+  std::size_t len,
+  int ascending) noexcept
+{
+  sortNumberIndicesBuffer({values, len}, {indices, len}, ascending != 0);
+}
+
+EMSCRIPTEN_KEEPALIVE void sort_ascii_indices_buffer(
+  const unsigned char* labels,
+  const std::int32_t* offsets,
+  const std::int32_t* lengths,
+  std::uint32_t* indices,
+  std::size_t count,
+  int ascending) noexcept
+{
+  sortAsciiIndicesBuffer(labels, offsets, lengths, indices, count, ascending != 0);
+}
+
+EMSCRIPTEN_KEEPALIVE void estimate_row_heights_buffer(
+  const std::int32_t* lengths,
+  std::size_t len,
+  double rowWidth,
+  double charWidth,
+  double lineHeight,
+  double padding,
+  double* out) noexcept
+{
+  estimateRowHeightsBuffer(
+    {lengths, len}, rowWidth, charWidth, lineHeight, padding, {out, len});
+}
+
+EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_buffer(
+  const unsigned char* labels,
+  const std::int32_t* offsets,
+  const std::int32_t* lengths,
+  std::int32_t count,
+  const unsigned char* keyword,
+  std::int32_t keywordLength,
+  int caseSensitive,
+  std::int32_t* out) noexcept
+{
+  return filterAsciiIndicesImpl(
+    labels, offsets, lengths, count, keyword, keywordLength, caseSensitive, false, out);
+}
+
+EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_indices_monotonic_buffer(
+  const unsigned char* labels,
+  const std::int32_t* offsets,
+  const std::int32_t* lengths,
+  std::int32_t count,
+  const unsigned char* keyword,
+  std::int32_t keywordLength,
+  int caseSensitive,
+  std::int32_t* out) noexcept
+{
+  return filterAsciiIndicesImpl(
+    labels, offsets, lengths, count, keyword, keywordLength, caseSensitive, true, out);
 }
 
 EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_candidate_indices_buffer(
@@ -1369,245 +1743,63 @@ EMSCRIPTEN_KEEPALIVE std::int32_t filter_ascii_candidate_indices_buffer(
   const unsigned char* keyword,
   std::int32_t keywordLength,
   int caseSensitive,
-  std::uint32_t* out)
+  std::uint32_t* out) noexcept
 {
+  if (candidateCount <= 0)
+    return 0;
   if (keywordLength <= 0)
   {
-    if (candidateCount > 0)
-      std::memcpy(out, candidates, static_cast<std::size_t>(candidateCount) * sizeof(std::uint32_t));
+    std::memcpy(out, candidates, static_cast<std::size_t>(candidateCount) * sizeof(std::uint32_t));
     return candidateCount;
   }
 
+  unsigned char stackLower[256];
+  std::vector<unsigned char> heapLower;
+  const unsigned char* kw = keyword;
+  if (caseSensitive == 0)
+  {
+    unsigned char* lowerBuf = stackLower;
+    if (keywordLength > 256)
+    {
+      heapLower.resize(static_cast<std::size_t>(keywordLength));
+      lowerBuf = heapLower.data();
+    }
+    for (std::int32_t k = 0; k < keywordLength; ++k)
+      lowerBuf[k] = toAsciiLower(keyword[k]);
+    kw = lowerBuf;
+  }
+
+  const PreparedAsciiPattern pat = prepareAsciiPattern(kw, keywordLength, caseSensitive != 0);
   std::int32_t matchedCount = 0;
   if (caseSensitive != 0)
   {
     for (std::int32_t pos = 0; pos < candidateCount; ++pos)
     {
       const std::uint32_t idx = candidates[pos];
-      if (containsAsciiPreparedCaseSensitive(
-            labels + offsets[idx], lengths[idx], keyword, keywordLength))
-      {
+      if (containsPreparedCS(labels + offsets[idx], lengths[idx], pat))
         out[matchedCount++] = idx;
-      }
     }
     return matchedCount;
   }
 
-  unsigned char stackLower[256];
-  std::vector<unsigned char> heapLower;
-  unsigned char* lowerKw = stackLower;
-  if (keywordLength > 256)
-  {
-    heapLower.resize(static_cast<std::size_t>(keywordLength));
-    lowerKw = heapLower.data();
-  }
-  for (std::int32_t k = 0; k < keywordLength; ++k)
-    lowerKw[k] = toAsciiLower(keyword[k]);
-
   for (std::int32_t pos = 0; pos < candidateCount; ++pos)
   {
     const std::uint32_t idx = candidates[pos];
-    if (containsAsciiPreparedCaseInsensitive(
-          labels + offsets[idx], lengths[idx], lowerKw, keywordLength))
-    {
+    if (containsPreparedCI(labels + offsets[idx], lengths[idx], pat))
       out[matchedCount++] = idx;
-    }
   }
   return matchedCount;
 }
+
+EMSCRIPTEN_KEEPALIVE std::int32_t search_raw_ascii_buffer(
+  const unsigned char* haystack,
+  std::int32_t hayLen,
+  const unsigned char* needle,
+  std::int32_t needleLen,
+  int flags,
+  std::int32_t maxMatches,
+  std::uint32_t* outStarts) noexcept
+{
+  return searchRawAsciiImpl(haystack, hayLen, needle, needleLen, flags, maxMatches, outStarts);
 }
-
-// ─────────────────────────────────
-// § 1  大型数组排序（字符串）
-// ─────────────────────────────────
-
-void sortStrings(val arr, bool ascending)
-{
-  const unsigned len = arr["length"].as<unsigned>();
-  std::vector<std::string> buf(len);
-  for (unsigned i = 0; i < len; ++i)
-    buf[i] = arr[i].as<std::string>();
-
-  if (ascending)
-    std::sort(buf.begin(), buf.end(), std::less<>{});
-  else
-    std::sort(buf.begin(), buf.end(), std::greater<>{});
-
-  for (unsigned i = 0; i < len; ++i)
-    arr.set(i, val(buf[i]));
-}
-
-// ─────────────────────────────────
-// § 2  关键词过滤，返回命中下标数组
-// ─────────────────────────────────
-
-val filterIndices(val arr, std::string keyword, bool caseSensitive)
-{
-  const unsigned len = arr["length"].as<unsigned>();
-  val result = val::array();
-  unsigned resultLen = 0;
-
-  if (caseSensitive)
-  {
-    for (unsigned i = 0; i < len; ++i)
-    {
-      std::string item = arr[i].as<std::string>();
-      if (item.find(keyword) != std::string::npos)
-        result.set(resultLen++, val(i));
-    }
-    return result;
-  }
-
-  for (char& ch : keyword)
-    ch = static_cast<char>(toAsciiLower(static_cast<unsigned char>(ch)));
-
-  for (unsigned i = 0; i < len; ++i)
-  {
-    std::string item = arr[i].as<std::string>();
-    if (containsAsciiPreparedCaseInsensitive(
-          reinterpret_cast<const unsigned char*>(item.data()),
-          static_cast<std::int32_t>(item.size()),
-          reinterpret_cast<const unsigned char*>(keyword.data()),
-          static_cast<std::int32_t>(keyword.size())))
-    {
-      result.set(resultLen++, val(i));
-    }
-  }
-  return result;
-}
-
-// ─────────────────────────────────
-// § 3  颜色空间互转（ColorPicker）
-// ─────────────────────────────────
-
-struct RGB
-{
-  double r, g, b;
-};
-struct HSL
-{
-  double h, s, l;
-};
-
-static double hue2rgb(double p, double q, double t) noexcept
-{
-  if (t < 0)
-    t += 1;
-  if (t > 1)
-    t -= 1;
-  if (t < 1.0 / 6)
-    return p + (q - p) * 6 * t;
-  if (t < 1.0 / 2)
-    return q;
-  if (t < 2.0 / 3)
-    return p + (q - p) * (2.0 / 3 - t) * 6;
-  return p;
-}
-
-RGB hslToRgb(double h, double s, double l) noexcept
-{
-  if (s == 0)
-    return {l, l, l};
-  double q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-  double p = 2 * l - q;
-  return {hue2rgb(p, q, h + 1.0 / 3),
-          hue2rgb(p, q, h),
-          hue2rgb(p, q, h - 1.0 / 3)};
-}
-
-HSL rgbToHsl(double r, double g, double b) noexcept
-{
-  const double minV = std::min({r, g, b});
-  const double maxV = std::max({r, g, b});
-  double h = 0, s = 0, l = (maxV + minV) / 2;
-  if (maxV != minV)
-  {
-    double d = maxV - minV;
-    s = l > 0.5 ? d / (2 - maxV - minV) : d / (maxV + minV);
-    if (maxV == r)
-      h = (g - b) / d + (g < b ? 6 : 0);
-    else if (maxV == g)
-      h = (b - r) / d + 2;
-    else
-      h = (r - g) / d + 4;
-    h /= 6;
-  }
-  return {h, s, l};
-}
-
-std::string hexToHsl(std::string hex)
-{
-  std::uint32_t rgbValue = 0;
-  const int status = parseHexRgb(hex, rgbValue);
-  if (status == 0)
-    return "";
-  if (status < 0)
-    return "__INVALID_HEX__";
-
-  const double r = ((rgbValue >> 16) & 0xFF) / 255.0;
-  const double g = ((rgbValue >> 8) & 0xFF) / 255.0;
-  const double b = (rgbValue & 0xFF) / 255.0;
-  const auto [h, s, l] = rgbToHsl(r, g, b);
-
-  char buf[64];
-  char* cur = buf;
-  std::memcpy(cur, "hsl(", 4);
-  cur += 4;
-  appendFixed1(cur, h * 360.0);
-  *cur++ = ',';
-  appendFixed1(cur, s * 100.0);
-  *cur++ = '%';
-  *cur++ = ',';
-  appendFixed1(cur, l * 100.0);
-  *cur++ = '%';
-  *cur++ = ')';
-  return std::string(buf, static_cast<std::size_t>(cur - buf));
-}
-
-std::string hslToHex(double h, double s, double l)
-{
-  constexpr char kHex[] = "0123456789ABCDEF";
-  const auto [r, g, b] = hslToRgb(h / 360.0, s / 100.0, l / 100.0);
-  const unsigned int ri = static_cast<unsigned int>(std::round(r * 255.0)) & 0xFFu;
-  const unsigned int gi = static_cast<unsigned int>(std::round(g * 255.0)) & 0xFFu;
-  const unsigned int bi = static_cast<unsigned int>(std::round(b * 255.0)) & 0xFFu;
-  char buf[7] = {
-    '#',
-    kHex[ri >> 4], kHex[ri & 0xFu],
-    kHex[gi >> 4], kHex[gi & 0xFu],
-    kHex[bi >> 4], kHex[bi & 0xFu],
-  };
-  return std::string(buf, 7);
-}
-
-// ─────────────────────────────────
-// § 4  任意精度小数舍入（InputNumber）
-// ─────────────────────────────────
-
-double roundToPrecision(double value, int precision) noexcept
-{
-  double factor = std::pow(10.0, precision);
-  return std::round(value * factor) / factor;
-}
-
-double clampAndRound(double value, double min, double max, int precision) noexcept
-{
-  double clamped = std::clamp(value, min, max);
-  return roundToPrecision(clamped, precision);
-}
-
-// ─────────────────────────────────
-// § 6  版本查询
-// ─────────────────────────────────
-std::string version() { return "1.0.0-es2022"; }
-
-EMSCRIPTEN_BINDINGS(ep_wasm)
-{
-  function("sortStrings", &sortStrings);
-  function("filterIndices", &filterIndices);
-  function("hexToHsl", &hexToHsl);
-  function("hslToHex", &hslToHex);
-  function("roundToPrecision", &roundToPrecision);
-  function("clampAndRound", &clampAndRound);
-  function("version", &version);
 }

@@ -175,6 +175,32 @@ public sealed class FsusMarkdownNativeEventMachine
     public string? Result;
   }
 
+  private static uint HashBoundedLargeValue(uint hash, string value, int selStart, int selEnd)
+  {
+    var len = value.Length;
+    var span = value.AsSpan();
+    hash = FsusMarkdownInputHelpers.HashInt(hash, len);
+    hash = FsusMarkdownInputHelpers.HashSpan(hash, span[..512]);
+    hash = FsusMarkdownInputHelpers.HashSpan(hash, span[(len - 512)..]);
+    var clampedStart = Math.Clamp(selStart, 0, len);
+    var clampedEnd = Math.Clamp(selEnd, 0, len);
+    var winStart = clampedStart > 512 ? clampedStart - 512 : 0;
+    var winEnd = clampedEnd + 512 < len ? clampedEnd + 512 : len;
+    if (winEnd > winStart)
+    {
+      hash = FsusMarkdownInputHelpers.HashSpan(hash, span[winStart..winEnd]);
+    }
+    var stride = (len - 1024) >> 6;
+    if (stride > 16)
+    {
+      for (int s = 0, pos = 512; s < 64 && pos + 16 < len - 512; s += 1, pos += stride)
+      {
+        hash = FsusMarkdownInputHelpers.HashSpan(hash, span.Slice(pos, 16));
+      }
+    }
+    return hash;
+  }
+
   public static string EventIdentity(FsusMarkdownNativeEventInput input)
   {
     var hash = FsusMarkdownInputHelpers.FnvOffsetBasis;
@@ -210,6 +236,15 @@ public sealed class FsusMarkdownNativeEventMachine
     hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
     if (input.Value is { Length: > 0 } value)
     {
+      if (value.Length > 4096)
+      {
+        var finalHash = HashBoundedLargeValue(
+          hash,
+          value,
+          selection?.Start ?? value.Length,
+          selection?.End ?? value.Length);
+        return FsusMarkdownInputHelpers.FormatBase36WithPrefix("native:", finalHash);
+      }
       if (value.Length >= 64)
       {
         var cache = identityCache ??= new EventIdentityCacheSlot[4];
@@ -239,7 +274,8 @@ public sealed class FsusMarkdownNativeEventMachine
 
   public FsusMarkdownNativeEventPlan Apply(FsusMarkdownNativeEventInput input)
   {
-    var identity = EventIdentity(input);
+    string? computedIdentity = null;
+    string Identity() => computedIdentity ??= EventIdentity(input);
     if (input.Revision is int revision)
     {
       Revision = revision;
@@ -254,7 +290,7 @@ public sealed class FsusMarkdownNativeEventMachine
           input.Revision is not null &&
           input.ExpectedRevision != input.Revision)))
     {
-      return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, identity,
+      return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, Identity(),
         freezeSmartInput: Freeze(), rejected: "stale-document", restoreDisplay: true));
     }
 
@@ -271,12 +307,12 @@ public sealed class FsusMarkdownNativeEventMachine
       var wasLive = Freeze();
       phase = wasLive ? FsusMarkdownNativePhase.Aborted : FsusMarkdownNativePhase.Idle;
       return Finish(input, Plan(wasLive ? FsusMarkdownNativeAction.Abort : FsusMarkdownNativeAction.Ignore,
-        phase, identity, freezeSmartInput: false, restoreDisplay: wasLive));
+        phase, Identity(), freezeSmartInput: false, restoreDisplay: wasLive));
     }
 
     if (input.Disabled)
     {
-      return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, identity,
+      return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, Identity(),
         freezeSmartInput: Freeze(), rejected: "disabled"));
     }
 
@@ -285,7 +321,7 @@ public sealed class FsusMarkdownNativeEventMachine
       phase = FsusMarkdownNativePhase.Composing;
       lastCommitValue = null;
       snapshot = null;
-      return Finish(input, Plan(FsusMarkdownNativeAction.Ignore, phase, identity,
+      return Finish(input, Plan(FsusMarkdownNativeAction.Ignore, phase, Identity(),
         freezeSmartInput: true));
     }
 
@@ -293,10 +329,10 @@ public sealed class FsusMarkdownNativeEventMachine
     {
       if (phase != FsusMarkdownNativePhase.Composing)
       {
-        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, identity,
+        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, Identity(),
           rejected: "orphaned-composition", restoreDisplay: true));
       }
-      return Finish(input, Plan(FsusMarkdownNativeAction.Ignore, phase, identity,
+      return Finish(input, Plan(FsusMarkdownNativeAction.Ignore, phase, Identity(),
         freezeSmartInput: true));
     }
 
@@ -305,20 +341,21 @@ public sealed class FsusMarkdownNativeEventMachine
       if (phase == FsusMarkdownNativePhase.Aborted)
       {
         phase = FsusMarkdownNativePhase.Draining;
-        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, identity,
+        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, Identity(),
           freezeSmartInput: false, rejected: "orphaned-composition", restoreDisplay: true));
       }
       if (phase != FsusMarkdownNativePhase.Composing)
       {
         if (!string.IsNullOrEmpty(input.Data))
         {
+          var id = Identity();
           phase = FsusMarkdownNativePhase.Idle;
           lastCommitValue = (input.PreviousValue ?? string.Empty) + input.Data;
-          lastIdentity = identity;
-          return Finish(input, Plan(FsusMarkdownNativeAction.Commit, phase, identity,
+          lastIdentity = id;
+          return Finish(input, Plan(FsusMarkdownNativeAction.Commit, phase, id,
             composition: true, freezeSmartInput: false, history: "separate", origin: "input"));
         }
-        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, identity,
+        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, Identity(),
           rejected: "orphaned-composition", restoreDisplay: true));
       }
       var endValue = input.Value ?? string.Empty;
@@ -327,20 +364,22 @@ public sealed class FsusMarkdownNativeEventMachine
       {
         if (!string.IsNullOrEmpty(input.Data))
         {
+          var id = Identity();
           phase = FsusMarkdownNativePhase.Idle;
           lastCommitValue = previous + input.Data;
-          lastIdentity = identity;
-          return Finish(input, Plan(FsusMarkdownNativeAction.Commit, phase, identity,
+          lastIdentity = id;
+          return Finish(input, Plan(FsusMarkdownNativeAction.Commit, phase, id,
             composition: true, freezeSmartInput: false, history: "separate", origin: "input"));
         }
         phase = FsusMarkdownNativePhase.Committing;
-        return Finish(input, Plan(FsusMarkdownNativeAction.Ignore, phase, identity,
+        return Finish(input, Plan(FsusMarkdownNativeAction.Ignore, phase, Identity(),
           freezeSmartInput: true));
       }
+      var commitId = Identity();
       phase = FsusMarkdownNativePhase.Idle;
       lastCommitValue = endValue;
-      lastIdentity = identity;
-      return Finish(input, Plan(FsusMarkdownNativeAction.Commit, phase, identity,
+      lastIdentity = commitId;
+      return Finish(input, Plan(FsusMarkdownNativeAction.Commit, phase, commitId,
         composition: true, freezeSmartInput: false, history: "separate", origin: "input"));
     }
 
@@ -348,10 +387,10 @@ public sealed class FsusMarkdownNativeEventMachine
     {
       if (Freeze())
       {
-        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, identity,
+        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, Identity(),
           freezeSmartInput: true, rejected: "composition-active"));
       }
-      lastClipboardIdentity = input.ClipboardIdentity ?? identity;
+      lastClipboardIdentity = input.ClipboardIdentity ?? Identity();
       lastIdentity = lastClipboardIdentity;
       return Finish(input, Plan(FsusMarkdownNativeAction.Ignore, phase, lastClipboardIdentity,
         origin: input.Kind == FsusMarkdownNativeEventKind.Paste ? "paste" : "drop"));
@@ -361,23 +400,23 @@ public sealed class FsusMarkdownNativeEventMachine
     {
       if (input.InputType == "historyUndo")
       {
-        return Finish(input, Plan(FsusMarkdownNativeAction.Undo, phase, identity,
+        return Finish(input, Plan(FsusMarkdownNativeAction.Undo, phase, Identity(),
           freezeSmartInput: Freeze(), preventDefault: true, rejected: "native-undo"));
       }
       if (input.InputType == "historyRedo")
       {
-        return Finish(input, Plan(FsusMarkdownNativeAction.Redo, phase, identity,
+        return Finish(input, Plan(FsusMarkdownNativeAction.Redo, phase, Identity(),
           freezeSmartInput: Freeze(), preventDefault: true));
       }
       if (phase == FsusMarkdownNativePhase.Draining)
       {
-        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, identity,
+        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, Identity(),
           restoreDisplay: true));
       }
       if (phase is FsusMarkdownNativePhase.Aborted or FsusMarkdownNativePhase.Idle &&
           IsCompositionInputType(input.InputType, input.IsComposing))
       {
-        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, identity,
+        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, Identity(),
           rejected: "orphaned-composition", restoreDisplay: true));
       }
       if (lastClipboardIdentity is not null &&
@@ -391,7 +430,7 @@ public sealed class FsusMarkdownNativeEventMachine
         input.InputType ?? "insertText",
         input.Selection ?? new FsusMarkdownEditorSelection(0, 0),
         input.PreviousValue ?? input.Value ?? string.Empty);
-      return Finish(input, Plan(FsusMarkdownNativeAction.Snapshot, phase, identity,
+      return Finish(input, Plan(FsusMarkdownNativeAction.Snapshot, phase, Identity(),
         freezeSmartInput: Freeze(), preventDefault: false, snapshot: snapshot));
     }
 
@@ -409,7 +448,7 @@ public sealed class FsusMarkdownNativeEventMachine
     {
       phase = FsusMarkdownNativePhase.Idle;
       snapshot = null;
-      return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, identity,
+      return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, Identity(),
         restoreDisplay: true));
     }
 
@@ -417,7 +456,7 @@ public sealed class FsusMarkdownNativeEventMachine
     {
       if (IsCompositionInputType(input.InputType, input.IsComposing))
       {
-        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, identity,
+        return Finish(input, Plan(FsusMarkdownNativeAction.Prevent, phase, Identity(),
           rejected: "orphaned-composition", restoreDisplay: true));
       }
       phase = FsusMarkdownNativePhase.Idle;
@@ -425,7 +464,7 @@ public sealed class FsusMarkdownNativeEventMachine
 
     if (phase == FsusMarkdownNativePhase.Composing)
     {
-      return Finish(input, Plan(FsusMarkdownNativeAction.Ignore, phase, identity,
+      return Finish(input, Plan(FsusMarkdownNativeAction.Ignore, phase, Identity(),
         freezeSmartInput: true, preventDefault: false, restoreDisplay: false));
     }
 
@@ -438,6 +477,7 @@ public sealed class FsusMarkdownNativeEventMachine
         composition: true, restoreDisplay: false));
     }
 
+    var identity = Identity();
     if (phase == FsusMarkdownNativePhase.Committing)
     {
       phase = FsusMarkdownNativePhase.Idle;

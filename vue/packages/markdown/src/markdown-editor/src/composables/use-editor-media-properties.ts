@@ -64,25 +64,37 @@ export const useEditorMediaProperties = (options: {
     breakMerge?: boolean,
   ) => void
 }) => {
+  let lastCrSource = ''
+  let lastCrResult = false
+  const sourceHasCr = (source: string): boolean => {
+    if (source === lastCrSource) return lastCrResult
+    lastCrSource = source
+    lastCrResult = source.includes('\r')
+    return lastCrResult
+  }
+
   const activeImage = computed(() => {
     void options.selectionTick.value
     if (options.currentMode.value === 'preview') return null
     const source = options.editorValue.value
     const selection = options.getSelection()
+    const hasCr = sourceHasCr(source)
     let paraStart = 0
     if (selection.start >= 2) {
       const prevLf = source.lastIndexOf('\n\n', selection.start - 2)
       if (prevLf >= 0) paraStart = prevLf + 2
     }
-    if (selection.start >= 4) {
+    if (hasCr && selection.start >= 4) {
       const prevCrLf = source.lastIndexOf('\r\n\r\n', selection.start - 4)
       if (prevCrLf >= 0 && prevCrLf + 4 > paraStart) paraStart = prevCrLf + 4
     }
     let paraEnd = source.length
     const nextLf = source.indexOf('\n\n', selection.end)
     if (nextLf >= 0) paraEnd = nextLf
-    const nextCrLf = source.indexOf('\r\n\r\n', selection.end)
-    if (nextCrLf >= 0 && nextCrLf < paraEnd) paraEnd = nextCrLf
+    if (hasCr) {
+      const nextCrLf = source.indexOf('\r\n\r\n', selection.end)
+      if (nextCrLf >= 0 && nextCrLf < paraEnd) paraEnd = nextCrLf
+    }
     const imgIdx = source.indexOf('![', paraStart)
     if (imgIdx < 0 || imgIdx >= paraEnd) return null
     const projection =

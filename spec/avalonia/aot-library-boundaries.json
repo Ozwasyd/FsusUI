@@ -19,15 +19,6 @@
       "code": "Avalonia.Native.MacOSNativeMenuCommands.PublicFields",
       "docs": "docs/avalonia/components/navigation.md",
       "test": "dotnet/FsusUI.Avalonia.HeadlessTests/FsusNativeMenuMacOSAdapterTests.cs"
-    },
-    {
-      "package": "FsusUI.Avalonia",
-      "member": "FsusMarkdownEditorShellContract.Capture",
-      "path": "dotnet/FsusUI.Avalonia/Controls/FsusMarkdownEditorProjectionSurface.cs",
-      "annotation": "GetMethod",
-      "code": "GetMethod(FsusMarkdownEditorProjectionState.Advance)",
-      "docs": "docs/avalonia/components/markdown-editor.md",
-      "test": "dotnet/FsusUI.Avalonia.Tests/Controls/FsusMarkdownEditorShellTests.cs"
     }
   ]
 }

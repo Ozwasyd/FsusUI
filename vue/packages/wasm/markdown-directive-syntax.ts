@@ -38,29 +38,67 @@ const createUtf16ToUtf8Converter = (source: string) => {
   if (isAscii) {
     return (utf16: number) => (utf16 < len ? utf16 : len)
   }
-  const table = new Uint32Array(len + 1)
+  // Checkpointed O(N/256) memory converter instead of dense 4*(len+1) Uint32Array (saves 8MB on 2M-char CJK docs)
+  const checkpoints = new Uint32Array((len >>> 8) + 2)
   let utf8 = 0
   let i = 0
   while (i < len) {
-    table[i] = utf8
+    if ((i & 255) === 0) {
+      checkpoints[i >>> 8] = utf8
+    }
     const code = source.charCodeAt(i)
-    if (code >= 0xd800 && code <= 0xdbff) {
-      table[i + 1] = utf8
-      utf8 += 4
-      i += 2
-    } else if (code <= 0x7f) {
+    if (code <= 0x7f) {
       utf8 += 1
       i += 1
     } else if (code <= 0x7ff) {
       utf8 += 2
       i += 1
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      utf8 += 4
+      i += 2
+      if ((i & 255) === 1 && i - 1 < len) {
+        // Surrogate straddled checkpoint boundary: store utf8 before low surrogate (= start of pair)
+        checkpoints[(i - 1) >>> 8] = utf8 - 4
+      }
     } else {
       utf8 += 3
       i += 1
     }
   }
-  table[len] = utf8
-  return (utf16: number) => table[utf16 < len ? utf16 : len]!
+  const totalUtf8 = utf8
+  return (utf16: number) => {
+    const target = utf16 < len ? utf16 : len
+    if (target === len) return totalUtf8
+    let cursor = target & ~255
+    let bytes = checkpoints[cursor >>> 8]!
+    // If cursor landed on a low surrogate that straddled the boundary, step back 1
+    if (cursor > 0) {
+      const c = source.charCodeAt(cursor)
+      if (c >= 0xdc00 && c <= 0xdfff) {
+        cursor -= 1
+      }
+    }
+    while (cursor < target) {
+      const code = source.charCodeAt(cursor)
+      if (code <= 0x7f) {
+        bytes += 1
+        cursor += 1
+      } else if (code <= 0x7ff) {
+        bytes += 2
+        cursor += 1
+      } else if (code >= 0xd800 && code <= 0xdbff) {
+        if (cursor + 1 === target) {
+          return bytes
+        }
+        bytes += 4
+        cursor += 2
+      } else {
+        bytes += 3
+        cursor += 1
+      }
+    }
+    return bytes
+  }
 }
 
 export interface PrecollectedMarkdownDirectives {

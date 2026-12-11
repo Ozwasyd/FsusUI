@@ -74,6 +74,40 @@ public sealed class FsusTableV2CellContainer : ContentControl
   private string? lastAutomationName;
   private int lastStatusRow = -1;
   private int lastStatusCol = -1;
+  private int lastBoundVersion = -1;
+  private double lastBoundWidth = double.NaN;
+  private double lastBoundHeight = double.NaN;
+  private double lastLeft = double.NaN;
+  private double lastTop = double.NaN;
+
+  internal bool IsBoundTo(
+    int rowIndex,
+    int columnIndex,
+    int contentVersion,
+    IDataTemplate? template,
+    double width,
+    double height) =>
+    contentVersion >= 0 &&
+    lastBoundVersion == contentVersion &&
+    RowIndex == rowIndex &&
+    ColumnIndex == columnIndex &&
+    ReferenceEquals(ContentTemplate, template) &&
+    lastBoundWidth == width &&
+    lastBoundHeight == height;
+
+  internal void UpdatePosition(double left, double top)
+  {
+    if (lastLeft != left)
+    {
+      lastLeft = left;
+      Canvas.SetLeft(this, left);
+    }
+    if (lastTop != top)
+    {
+      lastTop = top;
+      Canvas.SetTop(this, top);
+    }
+  }
 
   internal void Bind(
     int rowIndex,
@@ -81,10 +115,14 @@ public sealed class FsusTableV2CellContainer : ContentControl
     object? content,
     IDataTemplate? template,
     double width,
-    double height)
+    double height,
+    int contentVersion = -1)
   {
     RowIndex = rowIndex;
     ColumnIndex = columnIndex;
+    lastBoundVersion = contentVersion;
+    lastBoundWidth = width;
+    lastBoundHeight = height;
     if (Width != width) Width = width;
     if (Height != height) Height = height;
     if (!ReferenceEquals(ContentTemplate, template)) ContentTemplate = template;
@@ -112,6 +150,11 @@ public sealed class FsusTableV2CellContainer : ContentControl
     lastAutomationName = null;
     lastStatusRow = -1;
     lastStatusCol = -1;
+    lastBoundVersion = -1;
+    lastBoundWidth = double.NaN;
+    lastBoundHeight = double.NaN;
+    lastLeft = double.NaN;
+    lastTop = double.NaN;
     Content = null;
     ContentTemplate = null;
     DataContext = null;

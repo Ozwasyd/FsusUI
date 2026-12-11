@@ -161,6 +161,18 @@ export const authorizeMarkdownRuntimeResult = <TResult extends object>(
   return result as TResult & MarkdownSafeRenderAuthority
 }
 
+/**
+ * Fast O(1) authorization for monomorphic runtime results whose nested arrays
+ * and objects have already been frozen at construction time.
+ */
+export const authorizePreSealedMarkdownRuntimeResult = <TResult extends object>(
+  result: TResult,
+): TResult & MarkdownSafeRenderAuthority => {
+  Object.freeze(result)
+  markdownRuntimeAuthority.add(result)
+  return result as TResult & MarkdownSafeRenderAuthority
+}
+
 export const isMarkdownRuntimeAuthorizedResult = (
   result: unknown,
 ): result is

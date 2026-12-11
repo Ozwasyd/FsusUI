@@ -30,6 +30,7 @@ const packageInputPaths = [
   'scripts/check-avalonia-nuget-stable.mjs',
   'scripts/check-nuget-metadata.mjs',
   'scripts/check-nuget-package-smoke.mjs',
+  'scripts/compress-nuget-package.cs',
   'scripts/dotnet-package-verify.mjs',
   'spec/avalonia',
   'spec/components/contracts/v2/contract-v2.json',

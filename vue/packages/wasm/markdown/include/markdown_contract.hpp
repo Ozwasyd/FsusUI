@@ -125,18 +125,27 @@ struct render_request final {
   bool allow_mermaid{true};
 };
 
+struct rendered_chunk_span final {
+  std::uint32_t kind{10};
+  std::uint32_t start{0};
+  std::uint32_t end{0};
+};
+
 struct render_result final {
   std::string html;
   std::string normalized_source;
   std::vector<feature> features;
   std::vector<placeholder> placeholders;
   std::vector<syntax_node> syntax_nodes;
+  std::vector<rendered_chunk_span> chunk_spans;
   render_metadata metadata;
+  std::uint32_t source_fnv1a_hash{0};
 };
 
 inline constexpr std::string_view renderer_version = "markdown-wasm-contract@2026-07-29";
 
 void append_escaped_html(std::string& out, std::string_view input);
+[[nodiscard]] std::uint32_t compute_source_fnv1a_utf16(std::string_view normalized_utf8) noexcept;
 [[nodiscard]] std::string normalize_source(std::string_view input);
 [[nodiscard]] std::string escape_html(std::string_view input);
 [[nodiscard]] bool contains_feature(std::string_view source, feature kind);
@@ -151,12 +160,19 @@ void append_escaped_html(std::string& out, std::string_view input);
 [[nodiscard]] std::string render_html(const render_request& request);
 
 // Fast zero-copy export entry points (skip unused syntax_nodes & normalized_source copy)
-[[nodiscard]] std::string render_html_view(std::string_view source, bool allow_latex, bool allow_mermaid);
+[[nodiscard]] std::string render_html_view(
+  std::string_view source,
+  bool allow_latex,
+  bool allow_mermaid,
+  bool already_normalized = false
+);
 [[nodiscard]] render_result build_export_result(
   std::string_view source,
   bool allow_latex,
   bool allow_mermaid,
-  bool include_placeholders
+  bool include_placeholders,
+  bool include_chunks = false,
+  bool already_normalized = false
 );
 
 } // namespace fsusblog::wasm::markdown

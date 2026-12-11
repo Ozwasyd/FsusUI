@@ -1416,110 +1416,123 @@ export type MarkdownEditorLocaleMutationKind =
   | 'cross-language-fallback'
   | 'duplicate-labels'
 
+const resolvedLocaleTextObjects = /*#__PURE__*/ new WeakSet<MarkdownEditorLocaleText>()
+
 export const resolveMarkdownEditorLocaleText = (
   localeText?: MarkdownEditorLocaleTextOverride,
   base: MarkdownEditorLocaleText = defaultMarkdownEditorLocaleText,
-): MarkdownEditorLocaleText => ({
-  ...base,
-  ...localeText,
-  actions: {
-    ...base.actions,
-    ...localeText?.actions,
-  },
-  commands: {
-    ...base.commands,
-    ...localeText?.commands,
-  },
-  metrics: {
-    ...base.metrics,
-    ...localeText?.metrics,
-  },
-  modes: {
-    ...base.modes,
-    ...localeText?.modes,
-  },
-  pasteAsMarkdown: {
-    ...base.pasteAsMarkdown,
-    ...localeText?.pasteAsMarkdown,
-    disabledDescriptions: {
-      ...base.pasteAsMarkdown.disabledDescriptions,
-      ...localeText?.pasteAsMarkdown?.disabledDescriptions,
-    },
-  },
-  commandPalette: {
-    ...base.commandPalette,
-    ...localeText?.commandPalette,
-  },
-  search: { ...base.search, ...localeText?.search },
-  attachments: {
-    ...base.attachments,
-    ...localeText?.attachments,
+): MarkdownEditorLocaleText => {
+  if (!localeText || localeText === base) return base
+  if (
+    base === defaultMarkdownEditorLocaleText &&
+    resolvedLocaleTextObjects.has(localeText as MarkdownEditorLocaleText)
+  ) {
+    return localeText as MarkdownEditorLocaleText
+  }
+  const merged: MarkdownEditorLocaleText = {
+    ...base,
+    ...localeText,
     actions: {
-      ...base.attachments.actions,
-      ...localeText?.attachments?.actions,
+      ...base.actions,
+      ...localeText.actions,
     },
-  },
-  imageProperties: {
-    ...base.imageProperties,
-    ...localeText?.imageProperties,
-  },
-  embeds: {
-    ...base.embeds,
-    ...localeText?.embeds,
-    actions: {
-      ...base.embeds.actions,
-      ...localeText?.embeds?.actions,
+    commands: {
+      ...base.commands,
+      ...localeText.commands,
+    },
+    metrics: {
+      ...base.metrics,
+      ...localeText.metrics,
     },
     modes: {
-      ...base.embeds.modes,
-      ...localeText?.embeds?.modes,
+      ...base.modes,
+      ...localeText.modes,
     },
-    statuses: {
-      ...base.embeds.statuses,
-      ...localeText?.embeds?.statuses,
+    pasteAsMarkdown: {
+      ...base.pasteAsMarkdown,
+      ...localeText.pasteAsMarkdown,
+      disabledDescriptions: {
+        ...base.pasteAsMarkdown.disabledDescriptions,
+        ...localeText.pasteAsMarkdown?.disabledDescriptions,
+      },
     },
-  },
-  atomic: { ...base.atomic, ...localeText?.atomic },
-  commandGroups: {
-    ...base.commandGroups,
-    ...localeText?.commandGroups,
-  },
-  contextual: {
-    ...base.contextual,
-    ...localeText?.contextual,
-  },
-  surfaces: {
-    ...base.surfaces,
-    ...localeText?.surfaces,
-  },
-  textarea: {
-    ...base.textarea,
-    ...localeText?.textarea,
-  },
-  states: {
-    ...base.states,
-    ...localeText?.states,
-  },
-  results: {
-    ...base.results,
-    ...localeText?.results,
-  },
-  capabilities: {
-    ...base.capabilities,
-    ...localeText?.capabilities,
-  },
-  table: {
-    ...base.table,
-    ...localeText?.table,
-    actions: {
-      ...base.table.actions,
-      ...localeText?.table?.actions,
+    commandPalette: {
+      ...base.commandPalette,
+      ...localeText.commandPalette,
     },
-  },
-  capabilityAnnouncement:
-    localeText?.capabilityAnnouncement ?? base.capabilityAnnouncement,
-  overflowAria: localeText?.overflowAria ?? base.overflowAria,
-})
+    search: { ...base.search, ...localeText.search },
+    attachments: {
+      ...base.attachments,
+      ...localeText.attachments,
+      actions: {
+        ...base.attachments.actions,
+        ...localeText.attachments?.actions,
+      },
+    },
+    imageProperties: {
+      ...base.imageProperties,
+      ...localeText.imageProperties,
+    },
+    embeds: {
+      ...base.embeds,
+      ...localeText.embeds,
+      actions: {
+        ...base.embeds.actions,
+        ...localeText.embeds?.actions,
+      },
+      modes: {
+        ...base.embeds.modes,
+        ...localeText.embeds?.modes,
+      },
+      statuses: {
+        ...base.embeds.statuses,
+        ...localeText.embeds?.statuses,
+      },
+    },
+    atomic: { ...base.atomic, ...localeText.atomic },
+    commandGroups: {
+      ...base.commandGroups,
+      ...localeText.commandGroups,
+    },
+    contextual: {
+      ...base.contextual,
+      ...localeText.contextual,
+    },
+    surfaces: {
+      ...base.surfaces,
+      ...localeText.surfaces,
+    },
+    textarea: {
+      ...base.textarea,
+      ...localeText.textarea,
+    },
+    states: {
+      ...base.states,
+      ...localeText.states,
+    },
+    results: {
+      ...base.results,
+      ...localeText.results,
+    },
+    capabilities: {
+      ...base.capabilities,
+      ...localeText.capabilities,
+    },
+    table: {
+      ...base.table,
+      ...localeText.table,
+      actions: {
+        ...base.table.actions,
+        ...localeText.table?.actions,
+      },
+    },
+    capabilityAnnouncement:
+      localeText.capabilityAnnouncement ?? base.capabilityAnnouncement,
+    overflowAria: localeText.overflowAria ?? base.overflowAria,
+  }
+  resolvedLocaleTextObjects.add(merged)
+  return merged
+}
 
 export const resolveMarkdownEditorCommandCopy = (
   command: MarkdownEditorCommand,
@@ -1851,13 +1864,14 @@ const prefixSelectedLines = (
 }
 
 export const defaultMarkdownEditorCommands: readonly MarkdownEditorCommand[] =
-  /*#__PURE__*/ (() => [
+  /*#__PURE__*/ (() => {
+  const list: MarkdownEditorCommand[] = [
   {
     key: 'bold',
     label: 'bold',
     group: 'format',
     icon: 'bold',
-    keywords: ['bold'],
+    keywords: Object.freeze(['bold']),
     priority: 100,
     shortcut: 'Mod+B',
     when: () => true,
@@ -1877,7 +1891,7 @@ export const defaultMarkdownEditorCommands: readonly MarkdownEditorCommand[] =
     label: 'italic',
     group: 'format',
     icon: 'italic',
-    keywords: ['italic'],
+    keywords: Object.freeze(['italic']),
     priority: 90,
     shortcut: 'Mod+I',
     when: () => true,
@@ -1897,7 +1911,7 @@ export const defaultMarkdownEditorCommands: readonly MarkdownEditorCommand[] =
     label: 'heading',
     group: 'block',
     icon: 'heading',
-    keywords: ['heading'],
+    keywords: Object.freeze(['heading']),
     priority: 80,
     shortcut: 'Mod+Alt+H',
     when: () => true,
@@ -1978,7 +1992,7 @@ export const defaultMarkdownEditorCommands: readonly MarkdownEditorCommand[] =
     key: 'paste-as-markdown',
     label: 'paste-as-markdown',
     group: 'insert',
-    presentation: ['toolbar', 'palette'],
+    presentation: Object.freeze(['toolbar', 'palette'] as const),
     priority: 10,
     when: () => true,
     enabled: () => true,
@@ -1988,7 +2002,7 @@ export const defaultMarkdownEditorCommands: readonly MarkdownEditorCommand[] =
     key: 'link-properties',
     label: 'link-properties',
     group: 'format',
-    presentation: ['selection', 'palette'],
+    presentation: Object.freeze(['selection', 'palette'] as const),
     priority: 45,
     when: (context) => context.syntax?.type === 'link',
     enabled: (context) => context.syntax?.status === 'valid',
@@ -1998,7 +2012,7 @@ export const defaultMarkdownEditorCommands: readonly MarkdownEditorCommand[] =
     key: 'anchor-properties',
     label: 'anchor-properties',
     group: 'block',
-    presentation: ['selection', 'palette'],
+    presentation: Object.freeze(['selection', 'palette'] as const),
     priority: 35,
     when: (context) => context.syntax?.type === 'anchor',
     enabled: (context) => context.syntax?.status !== 'malformed',
@@ -2008,7 +2022,7 @@ export const defaultMarkdownEditorCommands: readonly MarkdownEditorCommand[] =
     key: 'anchor-insert',
     label: 'anchor-insert',
     group: 'block',
-    presentation: ['slash', 'palette'],
+    presentation: Object.freeze(['slash', 'palette'] as const),
     priority: 34,
     when: (context) =>
       context.syntax?.type !== 'anchor' &&
@@ -2017,7 +2031,21 @@ export const defaultMarkdownEditorCommands: readonly MarkdownEditorCommand[] =
     run: () => ({ focus: 'surface', surface: 'anchor-properties' }),
   },
   ...createMarkdownTableCommands(),
-])()
+  ]
+  for (let i = 0; i < list.length; i += 1) {
+    const cmd = list[i]!
+    if (cmd.keywords && !Object.isFrozen(cmd.keywords)) {
+      Object.freeze(cmd.keywords)
+    }
+    if (cmd.presentation && !Object.isFrozen(cmd.presentation)) {
+      Object.freeze(cmd.presentation)
+    }
+    if (!Object.isFrozen(cmd)) {
+      Object.freeze(cmd)
+    }
+  }
+  return Object.freeze(list)
+})()
 
 export const isMarkdownEditorCommandVisible = (
   command: MarkdownEditorCommand,

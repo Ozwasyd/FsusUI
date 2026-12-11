@@ -8,29 +8,18 @@ import type { FsusErrorDetail, FsusResult } from '@fsusui/core'
 import { resolveEpWasmAsset } from './runtime/assets'
 import { loadEmscriptenModule } from './runtime/emscripten'
 
-// ── Emscripten 生成的 JS glue 类型（运行时动态加载）──────────
+// ── Emscripten 生成的 JS glue 类型（纯 C ABI，零 embind 开销）──────────
 interface EpWasmPublicModule {
-  sortStrings(arr: string[], ascending: boolean): void
-  filterIndices(
-    arr: string[],
-    keyword: string,
-    caseSensitive: boolean,
-  ): number[]
-  hexToHsl(hex: string): string
-  hslToHex(h: number, s: number, l: number): string
-  roundToPrecision(value: number, precision: number): number
-  clampAndRound(
-    value: number,
-    min: number,
-    max: number,
-    precision: number,
-  ): number
-  version(): string
+  version?: () => string
+  _ep_wasm_version_ptr?: () => number
+  _ep_wasm_version_len?: () => number
 }
 
 interface EpWasmInternalModule {
   _malloc(size: number): number
   _free(ptr: number): void
+  _ep_wasm_version_ptr?: () => number
+  _ep_wasm_version_len?: () => number
   _sort_numbers_buffer(ptr: number, len: number, ascending: number): void
   _sort_number_indices_buffer(
     valuesPtr: number,
@@ -65,6 +54,16 @@ interface EpWasmInternalModule {
     caseSensitive: number,
     outPtr: number,
   ): number
+  _filter_ascii_indices_monotonic_buffer?: (
+    labelsPtr: number,
+    offsetsPtr: number,
+    lengthsPtr: number,
+    count: number,
+    keywordPtr: number,
+    keywordLength: number,
+    caseSensitive: number,
+    outPtr: number,
+  ) => number
   _filter_ascii_candidate_indices_buffer(
     labelsPtr: number,
     offsetsPtr: number,
@@ -76,6 +75,15 @@ interface EpWasmInternalModule {
     caseSensitive: number,
     outPtr: number,
   ): number
+  _search_raw_ascii_buffer?: (
+    haystackPtr: number,
+    hayLen: number,
+    needlePtr: number,
+    needleLen: number,
+    flags: number,
+    maxMatches: number,
+    outStartsPtr: number,
+  ) => number
   HEAPU8: Uint8Array
   HEAP32: Int32Array
   HEAPU32: Uint32Array
@@ -92,9 +100,39 @@ export * from './markdown-runtime'
 let _module: EpWasmModule | null = null
 let _internalModule: LoadedEpWasmModule | null = null
 let _scratchSession: WasmDataSession | null = null
+let _cachedVersion: string | null = null
 let _modulePromise: Promise<EpWasmModule> | null = null
 let _moduleError: unknown = null
 let _readiness: WasmReadiness = 'idle'
+
+function readModuleVersion(module: EpWasmModule): string {
+  if (module === _module && _cachedVersion !== null) {
+    return _cachedVersion
+  }
+  let resolved: string
+  if (
+    typeof module._ep_wasm_version_ptr === 'function' &&
+    typeof module._ep_wasm_version_len === 'function' &&
+    module.HEAPU8 instanceof Uint8Array
+  ) {
+    const ptr = module._ep_wasm_version_ptr()
+    const len = module._ep_wasm_version_len()
+    const heap = module.HEAPU8
+    let str = ''
+    for (let i = 0; i < len; i++) {
+      str += String.fromCharCode(heap[ptr + i]!)
+    }
+    resolved = str
+  } else if (typeof module.version === 'function') {
+    resolved = module.version()
+  } else {
+    resolved = '1.0.0-es2022'
+  }
+  if (module === _module) {
+    _cachedVersion = resolved
+  }
+  return resolved
+}
 
 const createWasmError = (message: string, error?: unknown) => {
   const suffix =
@@ -185,12 +223,14 @@ async function getModule(): Promise<EpWasmModule> {
       _module = module
       _internalModule = null
       _scratchSession = null
+      _cachedVersion = null
       _readiness = 'ready'
       return _module
     })().catch((error) => {
       _module = null
       _internalModule = null
       _scratchSession = null
+      _cachedVersion = null
       _moduleError = error
       _readiness = 'error'
       throw createWasmError('@fsusui/wasm failed to initialize.', error)
@@ -409,6 +449,7 @@ export class WasmDataSession {
   private reusedAllocationCount = 0
   private disposed = false
   private asciiCount = 0
+  private asciiMonotonic = false
 
   constructor(private readonly module: LoadedEpWasmModule) {
     this.heapBuffer = module.HEAPU8.buffer as ArrayBuffer
@@ -521,8 +562,74 @@ export class WasmDataSession {
       labelStart === 0 ? index.lengths : index.lengths.subarray(labelStart),
       (lengthsPtr >>> 2) + labelStart,
     )
-    this.asciiCount = index.lengths.length
+    const count = index.lengths.length
+    this.asciiCount = count
+    let monotonic = true
+    if (count > 1) {
+      const offs = index.offsets
+      const lens = index.lengths
+      if (offs[0]! < 0 || lens[0]! < 0) {
+        monotonic = false
+      } else {
+        for (let i = 1; i < count; i++) {
+          if (offs[i]! < offs[i - 1]! + lens[i - 1]! || lens[i]! < 0) {
+            monotonic = false
+            break
+          }
+        }
+      }
+    }
+    this.asciiMonotonic = monotonic
     return { labelsPtr, lengthsPtr, offsetsPtr }
+  }
+
+  /**
+   * Loads ASCII labels directly into persistent WASM linear memory in one pass,
+   * avoiding intermediate JS Uint8Array / Int32Array allocations and extra memcpy.
+   * Returns false without throwing if any label contains non-ASCII characters.
+   */
+  setAsciiLabels(labels: readonly string[]): boolean {
+    const count = labels.length
+    if (count === 0) {
+      this.asciiCount = 0
+      this.asciiMonotonic = true
+      return true
+    }
+    let totalLength = 0
+    for (let i = 0; i < count; i++) {
+      totalLength += labels[i]!.length
+    }
+    const labelsPtr = this.ensureBuffer('labels', totalLength, 0)
+    const offsetsPtr = this.ensureBuffer('offsets', count * 4, 0)
+    const lengthsPtr = this.ensureBuffer('lengths', count * 4, 0)
+
+    const heapU8 = this.module.HEAPU8
+    const heap32 = this.module.HEAP32
+    const offBase = offsetsPtr >>> 2
+    const lenBase = lengthsPtr >>> 2
+    let writePos = labelsPtr
+    let offset = 0
+    for (let i = 0; i < count; i++) {
+      const label = labels[i]!
+      const labelLen = label.length
+      heap32[offBase + i] = offset
+      heap32[lenBase + i] = labelLen
+      offset += labelLen
+      let orMask = 0
+      for (let j = 0; j < labelLen; j++) {
+        const code = label.charCodeAt(j)
+        orMask |= code
+        heapU8[writePos++] = code
+      }
+      if ((orMask & ~0x7f) !== 0) {
+        this.asciiCount = 0
+        this.asciiMonotonic = false
+        return false
+      }
+    }
+    this.asciiCount = count
+    this.asciiMonotonic = true
+    return true
   }
 
   private loadedAsciiPointers() {
@@ -615,6 +722,20 @@ export class WasmDataSession {
         lengthsPtr,
         candidatesPtr,
         candidates.length,
+        keywordPtr,
+        kwLen,
+        caseSensitive ? 1 : 0,
+        outPtr,
+      )
+    } else if (
+      this.asciiMonotonic &&
+      typeof this.module._filter_ascii_indices_monotonic_buffer === 'function'
+    ) {
+      matchedCount = this.module._filter_ascii_indices_monotonic_buffer(
+        labelsPtr,
+        offsetsPtr,
+        lengthsPtr,
+        count,
         keywordPtr,
         kwLen,
         caseSensitive ? 1 : 0,
@@ -1143,10 +1264,23 @@ export async function filterAsciiIndices(
   caseSensitive = false,
 ): Promise<FsusResult<number[]>> {
   if (_module !== null) {
-    return await wasmTryAsync(
-      () => filterAsciiIndicesWithModule(_module!, index, keyword, caseSensitive),
-      '@fsusui/wasm filterAsciiIndices failed.',
-    )
+    try {
+      return fsusOk(
+        filterAsciiIndicesWithModule(_module, index, keyword, caseSensitive),
+      )
+    } catch (error) {
+      return fsusErr(
+        error instanceof Error
+          ? createWasmResultError(
+              error.message || '@fsusui/wasm filterAsciiIndices failed.',
+              error,
+            )
+          : createWasmResultError(
+              '@fsusui/wasm filterAsciiIndices failed.',
+              error,
+            ),
+      )
+    }
   }
   return await wasmTryAsync(async () => {
     const m = await getModule()
@@ -1347,10 +1481,10 @@ export async function estimateRowHeights(
 // § 6  版本
 // ─────────────────────────────────
 export async function wasmVersion(): Promise<FsusResult<string>> {
-  if (_module !== null) return fsusOk(_module.version())
+  if (_module !== null) return fsusOk(readModuleVersion(_module))
   return await wasmTryAsync(async () => {
     const m = await getModule()
-    return m.version()
+    return readModuleVersion(m)
   }, '@fsusui/wasm wasmVersion failed.')
 }
 

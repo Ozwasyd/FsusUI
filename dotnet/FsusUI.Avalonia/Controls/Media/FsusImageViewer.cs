@@ -677,6 +677,35 @@ public class FsusImageViewer : ContentControl, IFsusOverlayLifecycle, IDisposabl
     FsusComponentClasses.Ensure(this, "fsus-open", IsOpen);
     AutomationProperties.SetName(this, FsusComponentClasses.ResolveName(AccessibleName, ActiveSource));
     AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Image);
+    SyncTransformAutomationCore();
+  }
+
+  private void SyncTransformAutomation()
+  {
+    if (!global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+    {
+      if (Application.Current?.ApplicationLifetime is not null)
+      {
+        global::Avalonia.Threading.Dispatcher.UIThread.Post(SyncTransformAutomationCore);
+      }
+      else
+      {
+        try
+        {
+          SyncTransformAutomationCore();
+        }
+        catch (InvalidOperationException)
+        {
+        }
+      }
+      return;
+    }
+
+    SyncTransformAutomationCore();
+  }
+
+  private void SyncTransformAutomationCore()
+  {
     AutomationProperties.SetItemStatus(
       this,
       Sources.Count == 0
@@ -723,7 +752,7 @@ public class FsusImageViewer : ContentControl, IFsusOverlayLifecycle, IDisposabl
   private void OnTransformChanged()
   {
     FsusComponentClasses.Ensure(this, "fsus-transformed", Zoom != 1 || Translation != default);
-    SyncState();
+    SyncTransformAutomation();
     TransformChanged?.Invoke(this, new FsusImageViewerTransformChangedEventArgs(Zoom, Translation));
   }
 

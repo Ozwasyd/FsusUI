@@ -27,8 +27,15 @@ const emit = defineEmits<{ change: [value: Array<string | number>] }>()
 const { t } = useFsusLocale()
 const leftQuery = ref('')
 const rightQuery = ref('')
+const leftScrollTop = ref(0)
+const rightScrollTop = ref(0)
 const leftCheckedSet = shallowRef<Set<string | number>>(new Set())
 const rightCheckedSet = shallowRef<Set<string | number>>(new Set())
+
+const VIRTUAL_THRESHOLD = 80
+const ITEM_HEIGHT = 32
+const VIEWPORT_HEIGHT = 240
+const OVERSCAN = 6
 
 const targetSet = computed(() => new Set(model.value))
 
@@ -66,30 +73,94 @@ const partitioned = computed(() => {
   return { src, tgt, srcIndexed, tgtIndexed }
 })
 
+let lastLeftFilter: {
+  indexedRef: Array<{ item: FsusTransferItem; lowerLabel: string }>
+  query: string
+  matches: Array<{ item: FsusTransferItem; lowerLabel: string }>
+} | null = null
+
+let lastRightFilter: {
+  indexedRef: Array<{ item: FsusTransferItem; lowerLabel: string }>
+  query: string
+  matches: Array<{ item: FsusTransferItem; lowerLabel: string }>
+} | null = null
+
 const sourceItems = computed(() => {
   const q = leftQuery.value.toLowerCase()
   const base = partitioned.value.src
   if (!q) return base
   const indexed = partitioned.value.srcIndexed
+  const candidates =
+    lastLeftFilter !== null &&
+    lastLeftFilter.indexedRef === indexed &&
+    q.includes(lastLeftFilter.query)
+      ? lastLeftFilter.matches
+      : indexed
   const out: FsusTransferItem[] = []
-  for (let i = 0; i < indexed.length; i += 1) {
-    const entry = indexed[i]!
-    if (entry.lowerLabel.includes(q)) out.push(entry.item)
+  const matchedEntries: Array<{ item: FsusTransferItem; lowerLabel: string }> = []
+  for (let i = 0; i < candidates.length; i += 1) {
+    const entry = candidates[i]!
+    if (entry.lowerLabel.includes(q)) {
+      out.push(entry.item)
+      matchedEntries.push(entry)
+    }
   }
+  lastLeftFilter = { indexedRef: indexed, query: q, matches: matchedEntries }
   return out
 })
+
 const targetItems = computed(() => {
   const q = rightQuery.value.toLowerCase()
   const base = partitioned.value.tgt
   if (!q) return base
   const indexed = partitioned.value.tgtIndexed
+  const candidates =
+    lastRightFilter !== null &&
+    lastRightFilter.indexedRef === indexed &&
+    q.includes(lastRightFilter.query)
+      ? lastRightFilter.matches
+      : indexed
   const out: FsusTransferItem[] = []
-  for (let i = 0; i < indexed.length; i += 1) {
-    const entry = indexed[i]!
-    if (entry.lowerLabel.includes(q)) out.push(entry.item)
+  const matchedEntries: Array<{ item: FsusTransferItem; lowerLabel: string }> = []
+  for (let i = 0; i < candidates.length; i += 1) {
+    const entry = candidates[i]!
+    if (entry.lowerLabel.includes(q)) {
+      out.push(entry.item)
+      matchedEntries.push(entry)
+    }
   }
+  lastRightFilter = { indexedRef: indexed, query: q, matches: matchedEntries }
   return out
 })
+
+const leftVirtualized = computed(() => sourceItems.value.length > VIRTUAL_THRESHOLD)
+const rightVirtualized = computed(() => targetItems.value.length > VIRTUAL_THRESHOLD)
+
+const computeWindow = (items: FsusTransferItem[], scrollTop: number) => {
+  const total = items.length
+  const start = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT) - OVERSCAN)
+  const visibleCount = Math.ceil(VIEWPORT_HEIGHT / ITEM_HEIGHT) + OVERSCAN * 2
+  const end = Math.min(total, start + visibleCount)
+  return {
+    totalHeight: total * ITEM_HEIGHT,
+    topOffset: start * ITEM_HEIGHT,
+    items: items.slice(start, end),
+  }
+}
+
+const leftWindow = computed(() =>
+  leftVirtualized.value ? computeWindow(sourceItems.value, leftScrollTop.value) : null,
+)
+const rightWindow = computed(() =>
+  rightVirtualized.value ? computeWindow(targetItems.value, rightScrollTop.value) : null,
+)
+
+const onLeftScroll = (e: Event) => {
+  leftScrollTop.value = (e.target as HTMLElement).scrollTop
+}
+const onRightScroll = (e: Event) => {
+  rightScrollTop.value = (e.target as HTMLElement).scrollTop
+}
 
 const toggleKey = (side: 'left' | 'right', key: string | number) => {
   const bucket = side === 'left' ? leftCheckedSet : rightCheckedSet
@@ -134,17 +205,35 @@ const moveLeft = () => {
           :placeholder="t('transfer.filterPlaceholder')"
         />
       </div>
-      <div class="fsus-transfer__list">
+      <div class="fsus-transfer__list" @scroll.passive="onLeftScroll">
         <div v-if="sourceItems.length === 0" class="fsus-transfer__empty">{{ t('transfer.noData') }}</div>
-        <FsusCheckbox
-          v-for="item in sourceItems"
-          :key="String(item.key)"
-          v-memo="[item.key, leftCheckedSet.has(item.key), item.disabled, item.label]"
-          :model-value="leftCheckedSet.has(item.key)"
-          :disabled="item.disabled"
-          :label="item.label"
-          @update:model-value="toggleKey('left', item.key)"
-        />
+        <div
+          v-else-if="leftWindow"
+          :style="{ height: `${leftWindow.totalHeight}px`, position: 'relative' }"
+        >
+          <div :style="{ transform: `translateY(${leftWindow.topOffset}px)`, display: 'flex', flexDirection: 'column', gap: 'var(--fsus-space-1)' }">
+            <FsusCheckbox
+              v-for="item in leftWindow.items"
+              :key="String(item.key)"
+              v-memo="[item.key, leftCheckedSet.has(item.key), item.disabled, item.label]"
+              :model-value="leftCheckedSet.has(item.key)"
+              :disabled="item.disabled"
+              :label="item.label"
+              @update:model-value="toggleKey('left', item.key)"
+            />
+          </div>
+        </div>
+        <template v-else>
+          <FsusCheckbox
+            v-for="item in sourceItems"
+            :key="String(item.key)"
+            v-memo="[item.key, leftCheckedSet.has(item.key), item.disabled, item.label]"
+            :model-value="leftCheckedSet.has(item.key)"
+            :disabled="item.disabled"
+            :label="item.label"
+            @update:model-value="toggleKey('left', item.key)"
+          />
+        </template>
       </div>
     </section>
 
@@ -178,17 +267,35 @@ const moveLeft = () => {
           :placeholder="t('transfer.filterPlaceholder')"
         />
       </div>
-      <div class="fsus-transfer__list">
+      <div class="fsus-transfer__list" @scroll.passive="onRightScroll">
         <div v-if="targetItems.length === 0" class="fsus-transfer__empty">{{ t('transfer.noData') }}</div>
-        <FsusCheckbox
-          v-for="item in targetItems"
-          :key="String(item.key)"
-          v-memo="[item.key, rightCheckedSet.has(item.key), item.disabled, item.label]"
-          :model-value="rightCheckedSet.has(item.key)"
-          :disabled="item.disabled"
-          :label="item.label"
-          @update:model-value="toggleKey('right', item.key)"
-        />
+        <div
+          v-else-if="rightWindow"
+          :style="{ height: `${rightWindow.totalHeight}px`, position: 'relative' }"
+        >
+          <div :style="{ transform: `translateY(${rightWindow.topOffset}px)`, display: 'flex', flexDirection: 'column', gap: 'var(--fsus-space-1)' }">
+            <FsusCheckbox
+              v-for="item in rightWindow.items"
+              :key="String(item.key)"
+              v-memo="[item.key, rightCheckedSet.has(item.key), item.disabled, item.label]"
+              :model-value="rightCheckedSet.has(item.key)"
+              :disabled="item.disabled"
+              :label="item.label"
+              @update:model-value="toggleKey('right', item.key)"
+            />
+          </div>
+        </div>
+        <template v-else>
+          <FsusCheckbox
+            v-for="item in targetItems"
+            :key="String(item.key)"
+            v-memo="[item.key, rightCheckedSet.has(item.key), item.disabled, item.label]"
+            :model-value="rightCheckedSet.has(item.key)"
+            :disabled="item.disabled"
+            :label="item.label"
+            @update:model-value="toggleKey('right', item.key)"
+          />
+        </template>
       </div>
     </section>
   </div>

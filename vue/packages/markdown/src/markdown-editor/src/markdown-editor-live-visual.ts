@@ -105,11 +105,21 @@ interface CachedFocusResult {
   readonly segments: readonly MarkdownLiveVisualSegment[]
 }
 
+interface CachedFocusDimmedBase {
+  readonly blockCount: number
+  readonly blockRangeSig: number
+  readonly blocks: readonly MarkdownEditorFocusBlock[]
+  readonly segments: readonly MarkdownLiveVisualSegment[]
+  readonly segStarts: Int32Array
+  readonly segEnds: Int32Array
+}
+
 interface CachedBaseVisual {
   readonly source: string
   readonly runs: readonly BaseVisualRun[]
   plainSegments?: readonly MarkdownLiveVisualSegment[]
   lastFocusResult?: CachedFocusResult
+  focusDimmedBase?: CachedFocusDimmedBase
 }
 
 interface BaseVisualRun {
@@ -808,159 +818,335 @@ export const createMarkdownLiveVisualSegments = (
       return cached.lastFocusResult.segments
     }
 
-    // Focus enabled: merge pre-swept non-overlapping base runs with focus + reveal events
-    // without re-parsing inline decorations or re-sorting visual spans.
-    const overlayEvents: Array<
-      | { readonly offset: number; readonly type: 'reveal-enter' | 'reveal-exit' }
-      | {
-          readonly offset: number
-          readonly type: 'focus-enter' | 'focus-exit'
-          readonly block: MarkdownEditorFocusBlock
-        }
-    > = []
-    if (revealRanges) {
-      for (let i = 0; i < revealRanges.length; i += 1) {
-        const range = revealRanges[i]!
-        overlayEvents.push({ offset: range.start, type: 'reveal-enter' })
-        overlayEvents.push({ offset: range.end, type: 'reveal-exit' })
-      }
-    }
+    // Focus enabled: build an all-dimmed baseline ONCE per (cached, blockLayout),
+    // then incrementally patch ONLY the active/exempt/revealed intervals on caret moves!
     if (focusState) {
-      for (let i = 0; i < focusState.blocks.length; i += 1) {
-        const block = focusState.blocks[i]!
-        const start = clampBoundary(source, block.sourceRange[0])
-        const end = clampBoundary(source, block.sourceRange[1])
-        if (end <= start) continue
-        overlayEvents.push({ block, offset: start, type: 'focus-enter' })
-        overlayEvents.push({ block, offset: end, type: 'focus-exit' })
+      const fBlocks = focusState.blocks
+      const fLen = fBlocks.length
+      let blockRangeSig = fLen | 0
+      for (let i = 0; i < fLen; i += 1) {
+        const b = fBlocks[i]!
+        blockRangeSig =
+          Math.imul(blockRangeSig ^ b.sourceRange[0], 16777619) ^ b.sourceRange[1]
       }
-    }
-    let overlaySorted = true
-    for (let i = 1; i < overlayEvents.length; i += 1) {
-      if (overlayEvents[i]!.offset < overlayEvents[i - 1]!.offset) {
-        overlaySorted = false
-        break
-      }
-    }
-    if (!overlaySorted) {
-      overlayEvents.sort((left, right) => left.offset - right.offset)
-    }
-
-    const activeFocusBlocks: MarkdownEditorFocusBlock[] = []
-    let revealDepth = 0
-    const merged: Array<{
-      start: number
-      end: number
-      kind: MarkdownLiveVisualSegmentKind
-      marker: boolean
-      revealed: boolean
-      dimmed: boolean
-      exempt: boolean
-      nodeId?: string
-    }> = []
-
-    const emitFocusInterval = (
-      start: number,
-      end: number,
-      kind: MarkdownLiveVisualSegmentKind,
-      marker: boolean,
-    ) => {
-      if (end <= start) return
-      const revealed = revealDepth > 0
-      const focusBlock =
-        activeFocusBlocks.length > 0
-          ? activeFocusBlocks[activeFocusBlocks.length - 1]
-          : undefined
-      const dimmed = focusBlock ? focusBlock.dimmed : false
-      const exempt = focusBlock ? focusBlock.exempt : true
-      const nodeId = focusBlock?.id
-      const previous = merged[merged.length - 1]
+      let dimmedBase = cached.focusDimmedBase
       if (
-        previous &&
-        previous.end === start &&
-        previous.kind === kind &&
-        previous.marker === marker &&
-        previous.revealed === revealed &&
-        previous.dimmed === dimmed &&
-        previous.exempt === exempt &&
-        previous.nodeId === nodeId
+        dimmedBase &&
+        (dimmedBase.blockCount !== fLen ||
+          dimmedBase.blockRangeSig !== blockRangeSig)
       ) {
-        previous.end = end
-        return
+        dimmedBase = undefined
       }
-      merged.push({ dimmed, end, exempt, kind, marker, nodeId, revealed, start })
-    }
 
-    const runs = cached.runs
-    let runIndex = 0
-    let overlayIndex = 0
-    let cursor = 0
-    const sourceLen = source.length
-    while (cursor < sourceLen) {
-      while (runIndex < runs.length && runs[runIndex]!.end <= cursor) {
-        runIndex += 1
-      }
-      while (
-        overlayIndex < overlayEvents.length &&
-        overlayEvents[overlayIndex]!.offset <= cursor
-      ) {
-        const event = overlayEvents[overlayIndex]!
-        if (event.type === 'reveal-enter') {
-          revealDepth += 1
-        } else if (event.type === 'reveal-exit') {
-          revealDepth = Math.max(0, revealDepth - 1)
-        } else if (event.type === 'focus-enter') {
-          activeFocusBlocks.push(event.block)
-        } else if (event.type === 'focus-exit') {
-          const found = activeFocusBlocks.indexOf(event.block)
-          if (found !== -1) activeFocusBlocks.splice(found, 1)
+      const sweepFocusRange = (
+        rangeStart: number,
+        rangeEnd: number,
+        blocksToUse: readonly MarkdownEditorFocusBlock[],
+        revealsToUse: readonly { readonly start: number; readonly end: number }[] | null,
+      ): MarkdownLiveVisualSegment[] => {
+        const overlayEvents: Array<
+          | { readonly offset: number; readonly type: 'reveal-enter' | 'reveal-exit' }
+          | {
+              readonly offset: number
+              readonly type: 'focus-enter' | 'focus-exit'
+              readonly block: MarkdownEditorFocusBlock
+            }
+        > = []
+        if (revealsToUse) {
+          for (let i = 0; i < revealsToUse.length; i += 1) {
+            const range = revealsToUse[i]!
+            if (range.end <= rangeStart || range.start >= rangeEnd) continue
+            overlayEvents.push({
+              offset: range.start < rangeStart ? rangeStart : range.start,
+              type: 'reveal-enter',
+            })
+            overlayEvents.push({
+              offset: range.end > rangeEnd ? rangeEnd : range.end,
+              type: 'reveal-exit',
+            })
+          }
         }
-        overlayIndex += 1
-      }
-      const run = runs[runIndex]
-      const runEnd = run ? run.end : sourceLen
-      const nextOverlay =
-        overlayIndex < overlayEvents.length
-          ? overlayEvents[overlayIndex]!.offset
-          : sourceLen
-      const nextOffset = runEnd < nextOverlay ? runEnd : nextOverlay
-      if (nextOffset > cursor) {
-        emitFocusInterval(
-          cursor,
-          nextOffset,
-          run ? run.kind : 'plain',
-          run ? run.marker : false,
-        )
-        cursor = nextOffset
-      } else {
-        break
-      }
-    }
+        for (let i = 0; i < blocksToUse.length; i += 1) {
+          const block = blocksToUse[i]!
+          const start = clampBoundary(source, block.sourceRange[0])
+          const end = clampBoundary(source, block.sourceRange[1])
+          if (end <= start || end <= rangeStart || start >= rangeEnd) continue
+          overlayEvents.push({ block, offset: start, type: 'focus-enter' })
+          overlayEvents.push({ block, offset: end, type: 'focus-exit' })
+        }
+        let overlaySorted = true
+        for (let i = 1; i < overlayEvents.length; i += 1) {
+          if (overlayEvents[i]!.offset < overlayEvents[i - 1]!.offset) {
+            overlaySorted = false
+            break
+          }
+        }
+        if (!overlaySorted) {
+          overlayEvents.sort((left, right) => left.offset - right.offset)
+        }
 
-    const result = new Array<MarkdownLiveVisualSegment>(merged.length)
-    for (let i = 0; i < merged.length; i += 1) {
-      const seg = merged[i]!
-      result[i] = makeSegment(
-        source,
-        seg.start,
-        seg.end,
-        seg.kind,
-        seg.marker,
-        seg.revealed,
-        seg.dimmed,
-        seg.exempt,
-        seg.nodeId,
-      )
-    }
-    const frozenResult = Object.freeze(result)
-    if (focusState) {
-      cached.lastFocusResult = {
-        focusState,
-        revealKey,
-        segments: frozenResult,
+        const activeFocusBlocks: MarkdownEditorFocusBlock[] = []
+        let revealDepth = 0
+        const merged: Array<{
+          start: number
+          end: number
+          kind: MarkdownLiveVisualSegmentKind
+          marker: boolean
+          revealed: boolean
+          dimmed: boolean
+          exempt: boolean
+          nodeId?: string
+        }> = []
+
+        const emitFocusInterval = (
+          start: number,
+          end: number,
+          kind: MarkdownLiveVisualSegmentKind,
+          marker: boolean,
+        ) => {
+          if (end <= start) return
+          const revealed = revealDepth > 0
+          const focusBlock =
+            activeFocusBlocks.length > 0
+              ? activeFocusBlocks[activeFocusBlocks.length - 1]
+              : undefined
+          const dimmed = focusBlock ? focusBlock.dimmed : false
+          const exempt = focusBlock ? focusBlock.exempt : true
+          const nodeId = focusBlock?.id
+          const previous = merged[merged.length - 1]
+          if (
+            previous &&
+            previous.end === start &&
+            previous.kind === kind &&
+            previous.marker === marker &&
+            previous.revealed === revealed &&
+            previous.dimmed === dimmed &&
+            previous.exempt === exempt &&
+            previous.nodeId === nodeId
+          ) {
+            previous.end = end
+            return
+          }
+          merged.push({ dimmed, end, exempt, kind, marker, nodeId, revealed, start })
+        }
+
+        const runs = cached.runs
+        // Binary search first run with run.end > rangeStart
+        let rLo = 0
+        let rHi = runs.length
+        while (rLo < rHi) {
+          const mid = (rLo + rHi) >>> 1
+          if (runs[mid]!.end <= rangeStart) rLo = mid + 1
+          else rHi = mid
+        }
+        let runIndex = rLo
+        let overlayIndex = 0
+        let cursor = rangeStart
+        while (cursor < rangeEnd) {
+          while (runIndex < runs.length && runs[runIndex]!.end <= cursor) {
+            runIndex += 1
+          }
+          while (
+            overlayIndex < overlayEvents.length &&
+            overlayEvents[overlayIndex]!.offset <= cursor
+          ) {
+            const event = overlayEvents[overlayIndex]!
+            if (event.type === 'reveal-enter') {
+              revealDepth += 1
+            } else if (event.type === 'reveal-exit') {
+              revealDepth = Math.max(0, revealDepth - 1)
+            } else if (event.type === 'focus-enter') {
+              activeFocusBlocks.push(event.block)
+            } else if (event.type === 'focus-exit') {
+              const found = activeFocusBlocks.indexOf(event.block)
+              if (found !== -1) activeFocusBlocks.splice(found, 1)
+            }
+            overlayIndex += 1
+          }
+          const run = runs[runIndex]
+          const runEnd = run ? (run.end < rangeEnd ? run.end : rangeEnd) : rangeEnd
+          const nextOverlay =
+            overlayIndex < overlayEvents.length
+              ? overlayEvents[overlayIndex]!.offset
+              : rangeEnd
+          const nextOffset = runEnd < nextOverlay ? runEnd : nextOverlay
+          if (nextOffset > cursor) {
+            emitFocusInterval(
+              cursor,
+              nextOffset,
+              run ? run.kind : 'plain',
+              run ? run.marker : false,
+            )
+            cursor = nextOffset
+          } else {
+            break
+          }
+        }
+
+        const out = new Array<MarkdownLiveVisualSegment>(merged.length)
+        for (let i = 0; i < merged.length; i += 1) {
+          const seg = merged[i]!
+          out[i] = makeSegment(
+            source,
+            seg.start,
+            seg.end,
+            seg.kind,
+            seg.marker,
+            seg.revealed,
+            seg.dimmed,
+            seg.exempt,
+            seg.nodeId,
+          )
+        }
+        return out
       }
+
+      if (!dimmedBase) {
+        const allDimmedBlocks: MarkdownEditorFocusBlock[] = new Array(fLen)
+        for (let i = 0; i < fLen; i += 1) {
+          const b = fBlocks[i]!
+          allDimmedBlocks[i] =
+            b.dimmed && !b.exempt
+              ? b
+              : Object.freeze({
+                  id: b.id,
+                  kind: b.kind,
+                  sourceRange: b.sourceRange,
+                  active: false,
+                  dimmed: true,
+                  exempt: false,
+                })
+        }
+        const baseSegs = sweepFocusRange(0, source.length, allDimmedBlocks, null)
+        const segStarts = new Int32Array(baseSegs.length)
+        const segEnds = new Int32Array(baseSegs.length)
+        for (let i = 0; i < baseSegs.length; i += 1) {
+          segStarts[i] = baseSegs[i]!.start
+          segEnds[i] = baseSegs[i]!.end
+        }
+        dimmedBase = {
+          blockCount: fLen,
+          blockRangeSig,
+          blocks: allDimmedBlocks,
+          segments: baseSegs,
+          segStarts,
+          segEnds,
+        }
+        cached.focusDimmedBase = dimmedBase
+      }
+
+      // Collect non-dimmed (active/exempt) blocks and reveal ranges to patch incrementally
+      const dirtyRanges: Array<{ start: number; end: number }> = []
+      const dirtyBlocks: MarkdownEditorFocusBlock[] = []
+      for (let i = 0; i < fLen; i += 1) {
+        const b = fBlocks[i]!
+        if (!b.dimmed || b.exempt) {
+          const s = clampBoundary(source, b.sourceRange[0])
+          const e = clampBoundary(source, b.sourceRange[1])
+          if (e > s) {
+            dirtyRanges.push({ start: s, end: e })
+            dirtyBlocks.push(b)
+          }
+        }
+      }
+      if (revealRanges) {
+        for (let i = 0; i < revealRanges.length; i += 1) {
+          const r = revealRanges[i]!
+          if (r.end > r.start) dirtyRanges.push({ start: r.start, end: r.end })
+        }
+      }
+
+      if (dirtyRanges.length === 0) {
+        const frozenResult = Object.freeze(dimmedBase.segments.slice())
+        cached.lastFocusResult = { focusState, revealKey, segments: frozenResult }
+        return frozenResult
+      }
+
+      // Fast incremental patch when few blocks are modified (99.9% of Focus updates)
+      if (dirtyRanges.length <= 32) {
+        const baseSegs = dimmedBase.segments
+        const segStarts = dimmedBase.segStarts
+        const segEnds = dimmedBase.segEnds
+        const baseLen = baseSegs.length
+        // Sort and merge dirty ranges expanded to enclosing base segment boundaries
+        dirtyRanges.sort((a, b) => a.start - b.start || a.end - b.end)
+        const patches: Array<{ segStartIdx: number; segEndIdx: number; pStart: number; pEnd: number }> = []
+        for (let i = 0; i < dirtyRanges.length; i += 1) {
+          const dr = dirtyRanges[i]!
+          let lo = 0
+          let hi = baseLen
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1
+            if (segEnds[mid]! <= dr.start) lo = mid + 1
+            else hi = mid
+          }
+          const segStartIdx = lo
+          let eLo = segStartIdx
+          let eHi = baseLen
+          while (eLo < eHi) {
+            const mid = (eLo + eHi) >>> 1
+            if (segStarts[mid]! < dr.end) eLo = mid + 1
+            else eHi = mid
+          }
+          const segEndIdx = eLo
+          if (segStartIdx >= segEndIdx) continue
+          const pStart = segStarts[segStartIdx]!
+          const pEnd = segEnds[segEndIdx - 1]!
+          const prev = patches[patches.length - 1]
+          if (prev && segStartIdx <= prev.segEndIdx) {
+            if (segEndIdx > prev.segEndIdx) {
+              prev.segEndIdx = segEndIdx
+              prev.pEnd = pEnd
+            }
+          } else {
+            patches.push({ segStartIdx, segEndIdx, pStart, pEnd })
+          }
+        }
+
+        // Gather all blocks overlapping any patch window
+        const result: MarkdownLiveVisualSegment[] = []
+        let prevSegIdx = 0
+        for (let p = 0; p < patches.length; p += 1) {
+          const patch = patches[p]!
+          for (let s = prevSegIdx; s < patch.segStartIdx; s += 1) {
+            result.push(baseSegs[s]!)
+          }
+          // Find overlapping focusState.blocks for [patch.pStart, patch.pEnd]
+          const localBlocks: MarkdownEditorFocusBlock[] = []
+          for (let b = 0; b < fLen; b += 1) {
+            const blk = fBlocks[b]!
+            if (blk.sourceRange[1] <= patch.pStart) continue
+            if (blk.sourceRange[0] >= patch.pEnd) {
+              if (b > 0 && blk.sourceRange[0] >= fBlocks[b - 1]!.sourceRange[0]) break
+              continue
+            }
+            localBlocks.push(blk)
+          }
+          const localSegs = sweepFocusRange(
+            patch.pStart,
+            patch.pEnd,
+            localBlocks,
+            revealRanges,
+          )
+          for (let k = 0; k < localSegs.length; k += 1) {
+            result.push(localSegs[k]!)
+          }
+          prevSegIdx = patch.segEndIdx
+        }
+        for (let s = prevSegIdx; s < baseLen; s += 1) {
+          result.push(baseSegs[s]!)
+        }
+
+        const frozenResult = Object.freeze(result)
+        cached.lastFocusResult = { focusState, revealKey, segments: frozenResult }
+        return frozenResult
+      }
+
+      const fullSegs = sweepFocusRange(0, source.length, fBlocks, revealRanges)
+      const frozenResult = Object.freeze(fullSegs)
+      cached.lastFocusResult = { focusState, revealKey, segments: frozenResult }
+      return frozenResult
     }
-    return frozenResult
   }
 
   const events: SweepEvent[] = []

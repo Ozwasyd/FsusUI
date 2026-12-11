@@ -1455,6 +1455,7 @@ const setMode = (mode: MarkdownEditorMode) => {
   kernel.store.breakMergeGroup()
   const nextMode = normalizeModeForLayout(mode)
   const retained = retainMarkdownLiveSelection({
+    anchorMap: editorAnchorMap.value,
     documentIdentity,
     mode: nextMode,
     projection: editorProjection.value,

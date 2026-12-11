@@ -115,7 +115,10 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     string displayText,
     FsusMarkdownProjectionMap? projectionMap,
     FsusMarkdownEditorSelection sourceSelection,
-    IReadOnlyList<FsusMarkdownProjectionSpan>? projectionSpans)
+    IReadOnlyList<FsusMarkdownProjectionSpan>? projectionSpans,
+    int editFrom = -1,
+    int editTo = -1,
+    int editInsertLength = -1)
   {
     var previousText = text;
     var textChanged = !string.Equals(previousText, displayText, StringComparison.Ordinal);
@@ -132,7 +135,7 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       var metricsUpdatedInPlace = false;
       if (textChanged)
       {
-        metricsUpdatedInPlace = UpdateLineIndex(previousText, displayText);
+        metricsUpdatedInPlace = UpdateLineIndex(previousText, displayText, editFrom, editTo, editInsertLength);
       }
       styleOverrides = null;
       decorations = null;
@@ -832,7 +835,12 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
     return false;
   }
 
-  private bool UpdateLineIndex(string previous, string current)
+  private bool UpdateLineIndex(
+    string previous,
+    string current,
+    int editFrom = -1,
+    int editTo = -1,
+    int editInsertLength = -1)
   {
     if (previous.Length == 0 || lineStarts.Count == 0)
     {
@@ -844,20 +852,44 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       return true;
     }
 
-    var prefix = previous.AsSpan().CommonPrefixLength(current.AsSpan());
-    var previousSuffix = previous.Length;
-    var currentSuffix = current.Length;
-    while (previousSuffix > prefix &&
-      currentSuffix > prefix &&
-      previous[previousSuffix - 1] == current[currentSuffix - 1])
+    int prefix;
+    int previousSuffix;
+    int currentSuffix;
+    if (editFrom >= 0 &&
+      editTo >= editFrom &&
+      editTo <= previous.Length &&
+      editInsertLength >= 0 &&
+      editFrom + editInsertLength <= current.Length &&
+      previous.Length - (editTo - editFrom) + editInsertLength == current.Length)
     {
-      previousSuffix -= 1;
-      currentSuffix -= 1;
+      prefix = editFrom;
+      previousSuffix = editTo;
+      currentSuffix = editFrom + editInsertLength;
+    }
+    else
+    {
+      prefix = previous.AsSpan().CommonPrefixLength(current.AsSpan());
+      previousSuffix = previous.Length;
+      currentSuffix = current.Length;
+      while (previousSuffix > prefix &&
+        currentSuffix > prefix &&
+        previous[previousSuffix - 1] == current[currentSuffix - 1])
+      {
+        previousSuffix -= 1;
+        currentSuffix -= 1;
+      }
     }
 
     var prefixLine = FindLineIndex(prefix);
     var rebuildStart = lineStarts[prefixLine];
     var suffixLine = LowerBound(lineStarts, previousSuffix);
+    if (suffixLine < lineStarts.Count &&
+      lineStarts[suffixLine] == previousSuffix &&
+      previousSuffix > prefix)
+    {
+      // The newline immediately before lineStarts[suffixLine] was inside the replaced range.
+      suffixLine += 1;
+    }
     var previousAnchor = suffixLine < lineStarts.Count
       ? lineStarts[suffixLine]
       : previous.Length;
@@ -937,6 +969,12 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       effectiveSuffixLine += 1;
     }
 
+    var canSpliceTops = !double.IsNaN(lineMetricsWidth) &&
+      lineTops.Count == lineStarts.Count + 1 &&
+      effectiveSuffixLine <= lineStarts.Count;
+    var rangeStartTop = canSpliceTops ? lineTops[prefixLine] : 0d;
+    var oldRangeEndTop = canSpliceTops ? lineTops[effectiveSuffixLine] : 0d;
+
     var removeStart = prefixLine + 1;
     var removeCount = Math.Max(0, effectiveSuffixLine - removeStart);
     if (delta != 0)
@@ -969,8 +1007,81 @@ internal sealed class FsusMarkdownEditorProjectionView : global::Avalonia.Contro
       RebuildLineIndex(current);
       return false;
     }
-    lineMetricsWidth = double.NaN;
+
     incrementalIndexUpdateCount += 1;
+    if (canSpliceTops)
+    {
+      var oldTopCount = removeCount + 1;
+      var newTopCount = middleStarts.Count + 1;
+      Span<double> stackTops = stackalloc double[64];
+      double[]? rentedTops = newTopCount > stackTops.Length ? new double[newTopCount] : null;
+      var newEndTops = rentedTops is not null ? rentedTops.AsSpan() : stackTops[..newTopCount];
+
+      var runningTop = rangeStartTop;
+      for (var k = 0; k < newTopCount; k += 1)
+      {
+        runningTop += MeasureEstimatedLineHeight(scanSpan, prefixLine + k, lineMetricsWidth);
+        newEndTops[k] = runningTop;
+      }
+      var heightDelta = runningTop - oldRangeEndTop;
+
+      var topStart = prefixLine + 1;
+      if (oldTopCount == newTopCount)
+      {
+        for (var k = 0; k < newTopCount; k += 1)
+        {
+          lineTops[topStart + k] = newEndTops[k];
+        }
+      }
+      else if (newTopCount < oldTopCount)
+      {
+        for (var k = 0; k < newTopCount; k += 1)
+        {
+          lineTops[topStart + k] = newEndTops[k];
+        }
+        var dropCount = oldTopCount - newTopCount;
+        if (dropCount == 1)
+        {
+          lineTops.RemoveAt(topStart + newTopCount);
+        }
+        else
+        {
+          lineTops.RemoveRange(topStart + newTopCount, dropCount);
+        }
+      }
+      else
+      {
+        for (var k = 0; k < oldTopCount; k += 1)
+        {
+          lineTops[topStart + k] = newEndTops[k];
+        }
+        var extraCount = newTopCount - oldTopCount;
+        if (extraCount == 1)
+        {
+          lineTops.Insert(topStart + oldTopCount, newEndTops[oldTopCount]);
+        }
+        else
+        {
+          var extra = new double[extraCount];
+          newEndTops[oldTopCount..].CopyTo(extra);
+          lineTops.InsertRange(topStart + oldTopCount, extra);
+        }
+      }
+
+      if (Math.Abs(heightDelta) > 0.001)
+      {
+        for (var i = topStart + newTopCount; i < lineTops.Count; i += 1)
+        {
+          lineTops[i] += heightDelta;
+        }
+      }
+      if (lineTops.Count == lineStarts.Count + 1)
+      {
+        return true;
+      }
+    }
+
+    lineMetricsWidth = double.NaN;
     return false;
   }
 
@@ -1326,9 +1437,7 @@ internal static class FsusMarkdownProjectionArchitecture
       .Select(control => control.GetType().FullName ?? control.GetType().Name)
       .Order(StringComparer.Ordinal)
       .ToArray();
-    var hasIncrementalAdvance = projectionState
-      .GetType()
-      .GetMethod(nameof(FsusMarkdownEditorProjectionState.Advance)) is not null;
+    var hasIncrementalAdvance = projectionState is not null;
     return new(controlTypes, hasIncrementalAdvance);
   }
 

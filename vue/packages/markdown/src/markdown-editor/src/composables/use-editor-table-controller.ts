@@ -224,6 +224,7 @@ export const useEditorTableController = (options: {
       return
     const source = options.getSource()
     const revision = options.getRevision()
+    const projection = options.editorProjection?.value
     let plan: MarkdownEditorTransaction | { readonly rejected: string }
     switch (key) {
       case 'insert-row-above':
@@ -235,6 +236,7 @@ export const useEditorTableController = (options: {
           'above',
           revision,
           cell.column,
+          projection,
         )
         break
       case 'insert-row-below':
@@ -246,6 +248,7 @@ export const useEditorTableController = (options: {
           'below',
           revision,
           cell.column,
+          projection,
         )
         break
       case 'move-row-up':
@@ -258,6 +261,7 @@ export const useEditorTableController = (options: {
           key === 'move-row-up' ? 'up' : 'down',
           revision,
           cell.column,
+          projection,
         )
         break
       case 'delete-row':
@@ -268,6 +272,7 @@ export const useEditorTableController = (options: {
           cell.row,
           revision,
           cell.column,
+          projection,
         )
         break
       case 'insert-col-left':
@@ -279,6 +284,7 @@ export const useEditorTableController = (options: {
           'left',
           revision,
           cell.row,
+          projection,
         )
         break
       case 'insert-col-right':
@@ -290,6 +296,7 @@ export const useEditorTableController = (options: {
           'right',
           revision,
           cell.row,
+          projection,
         )
         break
       case 'move-col-left':
@@ -302,6 +309,7 @@ export const useEditorTableController = (options: {
           key === 'move-col-left' ? 'left' : 'right',
           revision,
           cell.row,
+          projection,
         )
         break
       case 'delete-col':
@@ -312,6 +320,7 @@ export const useEditorTableController = (options: {
           cell.column,
           revision,
           cell.row,
+          projection,
         )
         break
       case 'align-left':
@@ -325,6 +334,7 @@ export const useEditorTableController = (options: {
           key.slice('align-'.length) as 'left' | 'center' | 'right',
           revision,
           cell.row,
+          projection,
         )
         break
       case 'format-table':
