@@ -274,15 +274,22 @@ export const FsusSelect = defineComponent({
       return [...base, ...createdOptions.value.filter((o) => !seen.has(o.value))]
     })
 
-    const optionLabelMap = computed(() => {
-      const map = new Map<FsusSelectPrimitive, string>()
-      const list = allOptions.value
-      for (let i = 0; i < list.length; i += 1) {
-        const o = list[i]!
-        if (!map.has(o.value)) map.set(o.value, o.label)
+    const windowSize = computed(() => Math.ceil(props.maxDropdownHeight / props.itemHeight) + 4)
+
+    // Resolve selections in the first window without reading the whole list.
+    // Keep option references so a label change only invalidates its consumers.
+    const indexOptions = (limit: number) => {
+      const map = new Map<FsusSelectPrimitive, FsusSelectOption>()
+      let count = 0
+      for (const option of allOptions.value) {
+        const key = option.value
+        if (!map.has(key)) map.set(key, option)
+        if (++count >= limit) break
       }
       return map
-    })
+    }
+    const firstOptions = computed(() => indexOptions(windowSize.value))
+    const optionIndex = computed(() => indexOptions(Infinity))
 
     const searchableOptions = computed(() => {
       const allowCreate = props.allowCreate
@@ -363,7 +370,7 @@ export const FsusSelect = defineComponent({
         if (previous && previous.start === 0 && previous.end === len) return previous
         return { start: 0, end: len }
       }
-      const visibleCount = Math.ceil(props.maxDropdownHeight / props.itemHeight) + 4
+      const visibleCount = windowSize.value
       const start = Math.max(0, Math.floor(scrollTop.value / props.itemHeight) - 2)
       const end = Math.min(len, start + visibleCount)
       if (previous && previous.start === start && previous.end === end) return previous
@@ -643,9 +650,8 @@ export const FsusSelect = defineComponent({
         return defaultSlotVNodes
       }
       let lazySlotLabelMap: Map<FsusSelectPrimitive, string> | null = null
-      const labelMap = hasValue ? optionLabelMap.value : null
       const resolveLabel = (val: FsusSelectPrimitive) => {
-        const mapped = labelMap?.get(val)
+        const mapped = (firstOptions.value.get(val) ?? optionIndex.value.get(val))?.label
         if (mapped !== undefined) return mapped
         if (props.options.length === 0) {
           if (lazySlotLabelMap === null) {
