@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { h, nextTick } from 'vue'
+import { computed, h, markRaw, nextTick, reactive, ref, type DebuggerEvent } from 'vue'
+import { filterTableRows, hasTreeChildren, sortTableRows } from '../table/row-model'
 import {
   FsusAutoResizer,
   FsusTable,
@@ -497,5 +498,105 @@ describe('FsusTable characterization baseline (#1153)', () => {
       },
     })
     expect(resizer.find('.fsus-auto-resizer .dims').text()).toBe('0x0')
+  })
+})
+
+describe('Reactive table row preparation', () => {
+  it('tracks row order without one array subscription per index', () => {
+    const source = Array.from({ length: 512 }, (_, id) => ({
+      id,
+      score: id % 4,
+      children: [] as number[],
+    }))
+    const data = reactive(source)
+    const keys = new Set<unknown>()
+    const debug = {
+      onTrack({ target, key }: DebuggerEvent) {
+        if (target === source) keys.add(key)
+      },
+    }
+    const sorted = computed(
+      () => sortTableRows(data, 'score', 'asc'),
+      debug,
+    )
+    const filtered = computed(
+      () => filterTableRows(data, [{ key: 'score', label: 'Score' }], { score: [1] }),
+      debug,
+    )
+    const tree = computed(
+      () => hasTreeChildren(data, 'children'),
+      debug,
+    )
+    expect(sorted.value[0]).toBe(data[0])
+    expect(sorted.value[1]).toBe(data[4])
+    expect(filtered.value).toHaveLength(128)
+    expect(filtered.value[0]).toBe(data[1])
+    expect(tree.value).toBe(false)
+    expect(keys.size).toBeGreaterThan(0)
+    expect(keys.size).toBeLessThan(5)
+
+    data[4]!.score = -1
+    data[1] = { id: 700, score: 0, children: [2] }
+    expect(sorted.value[0]).toBe(data[4])
+    expect(filtered.value).toHaveLength(127)
+    expect(tree.value).toBe(true)
+    data[1]!.children.pop()
+    data.reverse()
+    expect(tree.value).toBe(false)
+    expect(filtered.value[0]?.id).toBe(509)
+    expect(sorted.value[0]?.id).toBe(4)
+    expect(sorted.value[1]?.id).toBe(508)
+    data.push({ id: 512, score: 1, children: [42] })
+    expect(filtered.value.at(-1)).toBe(data.at(-1))
+    expect(tree.value).toBe(true)
+    data.pop()
+    expect(tree.value).toBe(false)
+  })
+
+  it('preserves indexed refs, marked rows, receiver and argument order', () => {
+    const first = Object.assign(ref('first'), { score: 2, children: [1] })
+    const second = markRaw({ score: 1, children: [] })
+    const data = reactive([first, second])
+    expect(sortTableRows(data, 'score', 'asc')[1]).toBe(first)
+    expect(sortTableRows(data, 'score', 'asc')[0]).toBe(second)
+    expect(hasTreeChildren(data, 'children')).toBe(true)
+    const observed: unknown[] = []
+    const column: FsusTableColumnDef = {
+      key: 'score',
+      label: 'Score',
+      filterMethod(value, row, owner) {
+        expect(owner).toBe(this)
+        observed.push(row, value)
+        return row.score === value
+      },
+    }
+    const rows = filterTableRows(data, [column], { score: [1, 2] })
+    expect(observed).toEqual([first, 1, first, 2, second, 1])
+    expect(rows[0]).toBe(first)
+    expect(rows[1]).toBe(second)
+  })
+
+  it('sees row replacements and filter edits made by an earlier callback', () => {
+    const rows = reactive([{ score: 1 }, { score: 2 }, { score: 3 }, { score: 4 }])
+    const values = reactive([1])
+    const gate: FsusTableColumnDef = {
+      key: 'gate',
+      label: 'Gate',
+      filterMethod(_value, row, column) {
+        if (row.score === 1) {
+          rows[1] = { score: 5 }
+          values.push(5)
+        } else if (row.score === 5) {
+          column.filterMethod = () => false
+          values.push(3)
+        }
+        return true
+      },
+    }
+    const result = filterTableRows(rows, [gate, { key: 'score', label: 'Score' }], {
+      gate: [true],
+      score: values,
+    })
+    expect(result).toEqual([rows[0], rows[1]])
   })
 })

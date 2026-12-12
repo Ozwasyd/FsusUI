@@ -1,4 +1,4 @@
-import type { VNode } from 'vue'
+import { isReactive, isRef, type VNode } from 'vue'
 import { getByPath } from '@fsusui/core'
 import type {
   FsusSortOrder,
@@ -326,6 +326,11 @@ const tryRadixSortAsciiStringIndices = (
   return idx
 }
 
+// Vue tracks an iterated array as a whole. An array index preserves a ref
+// row's identity, while iteration can return a proxy around that ref.
+const iteratedRow = (item: Record<string, any>, index: number, rows: Record<string, any>[]) =>
+  isRef(item) ? rows[index]! : item
+
 export const filterTableRows = (
   data: Record<string, any>[],
   leafColumns: FsusTableColumnDef[],
@@ -369,8 +374,10 @@ export const filterTableRows = (
 
   const filterCount = compiled.length
   const out: Record<string, any>[] = []
-  for (let r = 0; r < data.length; r += 1) {
-    const row = data[r]!
+  let index = 0
+  for (const item of data) {
+    const row = iteratedRow(item, index, data)
+    index += 1
     let matchesAll = true
     for (let f = 0; f < filterCount; f += 1) {
       const entry = compiled[f]!
@@ -412,13 +419,15 @@ export const filterTableRows = (
 }
 
 export const sortTableRows = (
-  data: Record<string, any>[],
+  rows: Record<string, any>[],
   sortKey: string,
   sortOrder: FsusSortOrder,
 ): Record<string, any>[] => {
-  if (!sortKey || !sortOrder) return data
-  const n = data.length
-  if (n <= 1) return [...data]
+  if (!sortKey || !sortOrder) return rows
+  const n = rows.length
+  if (n <= 1) return [...rows]
+  // Key extraction and the final permutation both read these rows.
+  const data = isReactive(rows) ? rows.map(iteratedRow) : rows
 
   const ascending = sortOrder === 'asc'
   const dir = ascending ? 1 : -1
@@ -667,8 +676,17 @@ export const sortTableRows = (
 }
 
 export const hasTreeChildren = (rows: Record<string, any>[], childrenKey: string): boolean => {
-  for (let i = 0; i < rows.length; i += 1) {
-    const kids = rows[i]![childrenKey]
+  if (!isReactive(rows)) {
+    for (let i = 0; i < rows.length; i += 1) {
+      const kids = rows[i]![childrenKey]
+      if (Array.isArray(kids) && kids.length > 0) return true
+    }
+    return false
+  }
+  let index = 0
+  for (const item of rows) {
+    const kids = iteratedRow(item, index, rows)[childrenKey]
+    index += 1
     if (Array.isArray(kids) && kids.length > 0) return true
   }
   return false
