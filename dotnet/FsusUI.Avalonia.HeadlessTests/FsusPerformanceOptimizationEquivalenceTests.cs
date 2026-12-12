@@ -145,6 +145,27 @@ public class FsusPerformanceOptimizationEquivalenceTests
     }
   }
 
+  [Fact]
+  public void GraphemeBoundaryAndSnapMatchStringInfoInLongUninterruptedRuns()
+  {
+    // Lookups can start inside a surrogate pair, a flag run, or a cluster
+    // whose significant preceding character is many code units away.
+    foreach (var unit in new[]
+    {
+      "👩🏿‍💻", "👨‍👩‍👧‍👦", "🇫🇷🇮", "🇮", "😃‍", "⚡️", "e\u0301", "\u0308",
+      "क्‍ष", "क्", "가\u11A8", "\u1100", "\u0600", "คำ", "ກຳ",
+      "\uD800", "\uDC00", "\uD83C🇫\uDDE6", "👩🏿‍💻\r\n",
+    })
+    {
+      var run = string.Concat(Enumerable.Repeat(unit, 19));
+      AssertGraphemeEquivalence(run);
+      AssertGraphemeEquivalence("a\u0600🇮" + run + "🇫\u0301b");
+    }
+
+    AssertGraphemeEquivalence("👩" + new string('\u0308', 97) + "\u200D👧\uFE0F");
+    AssertGraphemeEquivalence("\u0600" + new string('\u1100', 89) + "\u1161\u11A8a");
+  }
+
   private static List<string> ReferenceStableSortKeys(
     IEnumerable<FsusDataTableRow> source,
     string columnKey,
