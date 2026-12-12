@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowReactive } from 'vue'
+import { computed, isReactive, isShallow, ref, shallowReactive } from 'vue'
 import { useFsusLocale } from '@fsusui/core'
 import { FsusIconArrowLeft, FsusIconArrowRight } from '@fsusui/icons'
 import FsusButton from '../button/button-base.vue'
@@ -33,6 +33,7 @@ const leftCheckedSet = shallowReactive(new Set<string | number>())
 const rightCheckedSet = shallowReactive(new Set<string | number>())
 
 const VIRTUAL_THRESHOLD = 80
+const KEY_CACHE_THRESHOLD = 2048
 const ITEM_HEIGHT = 32
 const VIEWPORT_HEIGHT = 240
 const OVERSCAN = 6
@@ -40,8 +41,28 @@ const OVERSCAN = 6
 const targetSet = computed(() => new Set(model.value))
 
 const searching = computed(() => filterable && Boolean(leftQuery.value || rightQuery.value))
+
+// Keep array order and keys independent of target membership. A key
+// change can reuse the label index. Plain arrays can change between
+// moves without invalidating a computed value.
+const trackedItems = computed(() => {
+  if (data.length < KEY_CACHE_THRESHOLD || !isReactive(data) || isShallow(data)) return
+  const items = new Array<FsusTransferItem>(data.length)
+  let i = 0
+  for (const item of data) items[i++] = item
+  return items
+})
+// Read raw rows again on every partition, including markRaw entries
+// inside otherwise reactive data.
+const trackedKeys = computed(() =>
+  trackedItems.value?.map((item) => (isReactive(item) ? item.key : undefined)),
+)
+
 const indexedData = computed(() =>
-  data.map((item) => ({ item, lowerLabel: item.label.toLowerCase() })),
+  (trackedItems.value ?? data).map((item) => ({
+    item,
+    lowerLabel: item.label.toLowerCase(),
+  })),
 )
 
 const partitioned = computed(() => {
@@ -50,17 +71,25 @@ const partitioned = computed(() => {
   const srcIndexed: Array<{ item: FsusTransferItem; lowerLabel: string }> = []
   const tgtIndexed: Array<{ item: FsusTransferItem; lowerLabel: string }> = []
   const tSet = targetSet.value
+  const items = trackedItems.value
+  const keys = trackedKeys.value
   const indexed = searching.value ? indexedData.value : null
   if (indexed) {
     for (let i = 0; i < indexed.length; i += 1) {
       const entry = indexed[i]!
-      if (tSet.has(entry.item.key)) {
+      if (tSet.has(keys?.[i] ?? entry.item.key)) {
         tgt.push(entry.item)
         tgtIndexed.push(entry)
       } else {
         src.push(entry.item)
         srcIndexed.push(entry)
       }
+    }
+  } else if (items && keys) {
+    for (let i = 0; i < keys.length; i += 1) {
+      const item = items[i]!
+      if (tSet.has(keys[i] ?? item.key)) tgt.push(item)
+      else src.push(item)
     }
   } else {
     for (const item of data) {

@@ -10,7 +10,7 @@
   "baselines": {
     "web": {
       "path": "spec/baselines/vue-current.json",
-      "hash": "e83f02faa00a8c977f4575a20342c3cc1679530a09fdfafc619b0f2f7386da71",
+      "hash": "97bbc50afa3a95b67757a92c7d46a44e9cc86dddb1018c6acb9e04eb619c4f9a",
       "packageVersion": "2.0.1"
     },
     "avalonia": {
