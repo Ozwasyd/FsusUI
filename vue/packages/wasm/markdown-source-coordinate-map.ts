@@ -96,60 +96,15 @@ const findLineIndex = (starts: readonly number[], rawOffset: number): number => 
 const isSimpleStandaloneGraphemeUnit = (code: number): boolean =>
   (code >= 0x20 && code <= 0x7e) || (code >= 0x4e00 && code <= 0x9fff)
 
-const graphemeBoundaryInLine = (
-  rawSource: string,
-  lineStart: number,
-  lineEnd: number,
-  rawOffset: number,
-): MarkdownSourceGraphemeBoundary => {
-  if (rawSource.length === 0) {
-    return { start: 0, end: 0 }
-  }
-  const segmenter = getGraphemeSegmenter()
-  if (!segmenter) {
-    return { start: 0, end: rawSource.length }
-  }
-  // O(1) UAX #29 fast-path for standalone ASCII / CJK ideographs with simple neighbors.
-  const targetPos = rawOffset === rawSource.length ? rawSource.length - 1 : rawOffset
-  if (targetPos >= lineStart && targetPos < lineEnd) {
-    const c = rawSource.charCodeAt(targetPos)
-    if (
-      isSimpleStandaloneGraphemeUnit(c) &&
-      (targetPos === lineStart ||
-        isSimpleStandaloneGraphemeUnit(rawSource.charCodeAt(targetPos - 1))) &&
-      (targetPos + 1 >= lineEnd ||
-        isSimpleStandaloneGraphemeUnit(rawSource.charCodeAt(targetPos + 1)))
-    ) {
-      return { start: targetPos, end: targetPos + 1 }
-    }
-  }
-  // O(1) random-access ICU break query via Intl.Segmenter.Segments.containing()
-  const slice = rawSource.slice(lineStart, lineEnd)
-  const localTarget = rawOffset - lineStart
-  const segments = segmenter.segment(slice)
-  if (localTarget >= 0 && localTarget < slice.length) {
-    const seg = segments.containing(localTarget)
-    if (seg) {
-      return {
-        start: lineStart + seg.index,
-        end: lineStart + seg.index + seg.segment.length,
-      }
-    }
-  } else if (rawOffset === rawSource.length && slice.length > 0) {
-    const seg = segments.containing(slice.length - 1)
-    if (seg) {
-      return {
-        start: lineStart + seg.index,
-        end: lineStart + seg.index + seg.segment.length,
-      }
-    }
-  }
-  return { start: rawOffset, end: rawOffset }
-}
+const isWellFormed =
+  'isWellFormed' in String.prototype &&
+  typeof String.prototype.isWellFormed === 'function'
+    ? String.prototype.isWellFormed
+    : undefined
 
-// 4-slot ring cache keyed by immutable rawSource string identity (eliminates duplicate
-// full-document scans across createMarkdownEditorProjection, createMarkdownAnchorMap, technical preview)
-const coordMapCache: Array<{ rawSource: string; map: MarkdownSourceCoordinateMap }> = []
+// A projection and its anchors share the same immutable input. Probe the
+// newest entry first, especially for equal-length edits with a long prefix.
+const coordMapCache: MarkdownSourceCoordinateMap[] = []
 let coordMapCacheNext = 0
 
 export const createMarkdownSourceCoordinateMap = (
@@ -159,47 +114,28 @@ export const createMarkdownSourceCoordinateMap = (
     throw new MarkdownRuntimeError('protocol', 'raw source must be a string')
   }
   for (let i = 0; i < coordMapCache.length; i += 1) {
-    if (coordMapCache[i]!.rawSource === rawSource) {
-      return coordMapCache[i]!.map
-    }
+    const cached = coordMapCache[(coordMapCacheNext - 1 - i) & 3]!
+    if (cached.rawSource === rawSource) return cached
   }
 
+  const map = buildCoordinateMap(rawSource)
+  coordMapCache[coordMapCacheNext] = map
+  coordMapCacheNext = (coordMapCacheNext + 1) & 3
+  return map
+}
+
+const buildCoordinateMap = (rawSource: string): MarkdownSourceCoordinateMap => {
   const rawLen = rawSource.length
   const hasBom = rawLen > 0 && rawSource.charCodeAt(0) === 0xfeff
-  let hasCr = false
-  let hasNonAscii = hasBom
-  const rawLineStarts: number[] = [0]
-
-  // Single linear pass: validate UTF-16 surrogates, detect ASCII/LF fast path, collect line starts
-  for (let index = 0; index < rawLen; index += 1) {
-    const code = rawSource.charCodeAt(index)
-    if (code <= 0x7f) {
-      if (code === 0x0a) {
-        rawLineStarts.push(index + 1)
-      } else if (code === 0x0d) {
-        hasCr = true
-        if (index + 1 < rawLen && rawSource.charCodeAt(index + 1) === 0x0a) {
-          rawLineStarts.push(index + 2)
-          index += 1
-        } else {
-          rawLineStarts.push(index + 1)
-        }
-      }
-      continue
-    }
-    hasNonAscii = true
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = index + 1 < rawLen ? rawSource.charCodeAt(index + 1) : 0
-      if (next < 0xdc00 || next > 0xdfff) {
-        throw new MarkdownRuntimeError(
-          'protocol',
-          `invalid unpaired UTF-16 surrogate at offset ${index}`,
-        )
-      }
-      index += 1
-      continue
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) {
+  const hasCr = rawSource.includes('\r')
+  if (
+    isWellFormed
+      ? !isWellFormed.call(rawSource)
+      : /[\ud800-\udfff]/.test(rawSource)
+  ) {
+    // Unicode mode skips valid surrogate pairs, including on pre-ES2024 engines.
+    const index = rawSource.search(/[\ud800-\udfff]/u)
+    if (index !== -1) {
       throw new MarkdownRuntimeError(
         'protocol',
         `invalid unpaired UTF-16 surrogate at offset ${index}`,
@@ -207,10 +143,46 @@ export const createMarkdownSourceCoordinateMap = (
     }
   }
 
+  const normalizedSource =
+    !hasBom && !hasCr ? rawSource : normalizeMarkdownSource(rawSource)
+  const normLen = normalizedSource.length
+  const collapsed: number[] = hasBom ? [0] : []
+  if (hasCr) {
+    let index = rawSource.indexOf('\r\n')
+    while (index !== -1) {
+      collapsed.push(index)
+      index = rawSource.indexOf('\r\n', index + 2)
+    }
+  }
+  if (rawLen - collapsed.length !== normLen) {
+    throw new MarkdownRuntimeError(
+      'invariant',
+      'coordinate map drifted from normalizeMarkdownSource',
+    )
+  }
+
+  // Projection only needs ranges. Build line starts on the first line query,
+  // restoring the BOM and each collapsed CR as we traverse normalized LFs.
+  let lineStarts: number[] | undefined
+  const getLineStarts = () => {
+    if (lineStarts) return lineStarts
+    const starts = [0]
+    let skipped = hasBom ? 1 : 0
+    let index = normalizedSource.indexOf('\n')
+    while (index !== -1) {
+      if (collapsed[skipped] === index + skipped) skipped += 1
+      starts.push(index + skipped + 1)
+      index = normalizedSource.indexOf('\n', index + 1)
+    }
+    lineStarts = starts
+    return starts
+  }
+
   const toRawLineColumn = (
     rawOffset: MarkdownSourceOffset,
   ): MarkdownSourceLineColumn => {
     assertIntegerOffset(rawOffset, 'raw offset', rawLen)
+    const rawLineStarts = getLineStarts()
     const lineIndex = findLineIndex(rawLineStarts, rawOffset)
     return { line: lineIndex + 1, column: rawOffset - rawLineStarts[lineIndex]! }
   }
@@ -228,6 +200,7 @@ export const createMarkdownSourceCoordinateMap = (
         `column ${String(lineColumn.column)} is outside the map`,
       )
     }
+    const rawLineStarts = getLineStarts()
     const start = rawLineStarts[lineColumn.line - 1]
     if (start === undefined) {
       throw new MarkdownRuntimeError(
@@ -246,139 +219,12 @@ export const createMarkdownSourceCoordinateMap = (
     return offset
   }
 
-  // Fast path: clean ASCII LF-only documents (no BOM, no CR, no non-ASCII).
-  // Raw offsets, normalized offsets, and UTF-8 offsets are exact 1:1 identities,
-  // and every ASCII code point is its own UAX #29 grapheme cluster.
-  if (!hasBom && !hasCr && !hasNonAscii) {
-    const identityOffset = (offset: MarkdownSourceOffset, label: string) => {
-      assertIntegerOffset(offset, label, rawLen)
-      return offset
-    }
+  // UTF-16 range mapping does not require an ASCII scan.
+  let nonAscii: boolean | undefined
+  const hasNonAscii = () =>
+    (nonAscii ??= hasBom || /[\u0080-\uffff]/.test(rawSource))
 
-    const toNormalizedOffset = (rawOffset: MarkdownSourceOffset) =>
-      identityOffset(rawOffset, 'raw offset')
-
-    const rawCaretsAtNormalized = (normalizedOffset: MarkdownSourceOffset) => {
-      assertIntegerOffset(normalizedOffset, 'normalized offset', rawLen)
-      return Object.freeze([normalizedOffset])
-    }
-
-    const collapsedRawRangeAtNormalized = (
-      normalizedOffset: MarkdownSourceOffset,
-    ): MarkdownSourceRange => {
-      assertIntegerOffset(normalizedOffset, 'normalized offset', rawLen)
-      return Object.freeze({ start: normalizedOffset, end: normalizedOffset })
-    }
-
-    const toUniqueRawOffset = (normalizedOffset: MarkdownSourceOffset) =>
-      identityOffset(normalizedOffset, 'normalized offset')
-
-    const toRawOffset = (
-      normalizedOffset: MarkdownSourceOffset,
-      _options?: { readonly affinity?: MarkdownSourceAffinity },
-    ) => identityOffset(normalizedOffset, 'normalized offset')
-
-    const toNormalizedRange = (
-      rawRange: MarkdownSourceRange,
-    ): MarkdownSourceRange => {
-      assertIntegerOffset(rawRange.start, 'raw offset', rawLen)
-      assertIntegerOffset(rawRange.end, 'raw offset', rawLen)
-      return rawRange.start <= rawRange.end
-        ? { start: rawRange.start, end: rawRange.end }
-        : { start: rawRange.end, end: rawRange.start }
-    }
-
-    const toRawRange = (
-      normalizedRange: MarkdownSourceRange,
-      _options?: {
-        readonly affinity?: MarkdownSourceAffinity
-        readonly expandCollapsed?: boolean
-      },
-    ): MarkdownSourceRange => {
-      assertIntegerOffset(normalizedRange.start, 'normalized offset', rawLen)
-      assertIntegerOffset(normalizedRange.end, 'normalized offset', rawLen)
-      return normalizedRange.start <= normalizedRange.end
-        ? { start: normalizedRange.start, end: normalizedRange.end }
-        : { start: normalizedRange.end, end: normalizedRange.start }
-    }
-
-    const toRawUtf8Offset = (rawOffset: MarkdownSourceOffset) =>
-      identityOffset(rawOffset, 'raw offset')
-
-    const toRawOffsetFromUtf8 = (utf8Offset: MarkdownSourceUtf8Offset) => {
-      if (!Number.isInteger(utf8Offset) || utf8Offset < 0 || utf8Offset > rawLen) {
-        throw new MarkdownRuntimeError(
-          'protocol',
-          `UTF-8 offset ${String(utf8Offset)} is outside the map`,
-        )
-      }
-      return utf8Offset
-    }
-
-    const graphemeBoundaryAt = (
-      rawOffset: MarkdownSourceOffset,
-    ): MarkdownSourceGraphemeBoundary => {
-      assertIntegerOffset(rawOffset, 'raw offset', rawLen)
-      if (rawLen === 0) return { start: 0, end: 0 }
-      if (getGraphemeSegmenter() === null) return { start: 0, end: rawLen }
-      if (rawOffset === rawLen) return { start: rawLen - 1, end: rawLen }
-      return { start: rawOffset, end: rawOffset + 1 }
-    }
-
-    return Object.freeze({
-      rawSource,
-      normalizedSource: rawSource,
-      toNormalizedOffset,
-      rawCaretsAtNormalized,
-      collapsedRawRangeAtNormalized,
-      toUniqueRawOffset,
-      toRawOffset,
-      toNormalizedRange,
-      toRawRange,
-      toRawLineColumn,
-      toRawOffsetFromLineColumn,
-      toRawUtf8Offset,
-      toRawOffsetFromUtf8,
-      graphemeBoundaryAt,
-    })
-  }
-
-  // General path: BOM, CR/CRLF, or non-ASCII characters present.
-  const normalizedSource =
-    !hasBom && !hasCr ? rawSource : normalizeMarkdownSource(rawSource)
-  const normLen = normalizedSource.length
-
-  // Compact sparse collapsed-offset index (only BOM at 0 + '\r' of every CRLF pair).
-  // Eliminates 3 * 4 * rawLen dense Uint32Array allocations on CRLF documents while
-  // supporting O(log R) exact raw <-> normalized mapping!
-  let collapsedOffsets: number[] | null = null
-  if (hasBom || hasCr) {
-    const list: number[] = []
-    let idx = 0
-    if (hasBom) {
-      list.push(0)
-      idx = 1
-    }
-    while (idx < rawLen) {
-      if (
-        rawSource.charCodeAt(idx) === 0x0d &&
-        idx + 1 < rawLen &&
-        rawSource.charCodeAt(idx + 1) === 0x0a
-      ) {
-        list.push(idx)
-        idx += 2
-        continue
-      }
-      idx += 1
-    }
-    if (rawLen - list.length !== normLen) {
-      throw new MarkdownRuntimeError(
-        'invariant',
-        'coordinate map drifted from normalizeMarkdownSource',
-      )
-    }
-    if (list.length > 0) collapsedOffsets = list
-  }
+  const collapsedOffsets = collapsed.length > 0 ? collapsed : null
 
   // Lazy 64-char checkpoint UTF-16 <-> UTF-8 tables (64x less memory than dense tables)
   const UTF8_STRIDE = 64
@@ -525,10 +371,10 @@ export const createMarkdownSourceCoordinateMap = (
       readonly expandCollapsed?: boolean
     },
   ): MarkdownSourceRange => {
-    const start = options?.expandCollapsed
+    const start = collapsedOffsets && options?.expandCollapsed
       ? toRawOffset(normalizedRange.start, { affinity: 'backward' })
       : toRawOffset(normalizedRange.start, options)
-    const end = options?.expandCollapsed
+    const end = collapsedOffsets && options?.expandCollapsed
       ? toRawOffset(normalizedRange.end, { affinity: 'forward' })
       : toRawOffset(normalizedRange.end, options)
     return start <= end ? { start, end } : { start: end, end: start }
@@ -536,7 +382,7 @@ export const createMarkdownSourceCoordinateMap = (
 
   const toRawUtf8Offset = (rawOffset: MarkdownSourceOffset) => {
     assertIntegerOffset(rawOffset, 'raw offset', rawLen)
-    if (!hasNonAscii) return rawOffset
+    if (!hasNonAscii()) return rawOffset
     if (
       rawOffset > 0 &&
       rawOffset < rawLen &&
@@ -591,7 +437,7 @@ export const createMarkdownSourceCoordinateMap = (
         `UTF-8 offset ${String(utf8Offset)} is outside the map`,
       )
     }
-    if (!hasNonAscii) {
+    if (!hasNonAscii()) {
       if (utf8Offset > rawLen) {
         throw new MarkdownRuntimeError(
           'protocol',
@@ -640,23 +486,48 @@ export const createMarkdownSourceCoordinateMap = (
     )
   }
 
+  // Keep ICU's segments for just the last complex line in this immutable map.
+  let segmentedLine = -1
+  let segments: Intl.Segments | undefined
   const graphemeBoundaryAt = (
     rawOffset: MarkdownSourceOffset,
   ): MarkdownSourceGraphemeBoundary => {
     assertIntegerOffset(rawOffset, 'raw offset', rawLen)
     if (rawLen === 0) return { start: 0, end: 0 }
-    // When rawOffset === rawLen and rawSource ends with a newline, the final grapheme
-    // lives on the previous line; otherwise it lives on the line containing rawOffset.
-    let lineIndex = findLineIndex(rawLineStarts, rawOffset)
-    if (rawOffset === rawLen && rawLineStarts[lineIndex] === rawLen && lineIndex > 0) {
-      lineIndex -= 1
+    const segmenter = getGraphemeSegmenter()
+    if (!segmenter) return { start: 0, end: rawLen }
+
+    // At EOF the last grapheme may be a newline on the preceding line.
+    const targetPos = rawOffset === rawLen ? rawLen - 1 : rawOffset
+    if (!hasCr && !hasNonAscii()) {
+      return { start: targetPos, end: targetPos + 1 }
     }
+    const rawLineStarts = getLineStarts()
+    const lineIndex = findLineIndex(rawLineStarts, targetPos)
     const lineStart = rawLineStarts[lineIndex]!
     const lineEnd = rawLineStarts[lineIndex + 1] ?? rawLen
-    return graphemeBoundaryInLine(rawSource, lineStart, lineEnd, rawOffset)
+    // O(1) UAX #29 fast-path for standalone ASCII / CJK ideographs with simple neighbors.
+    if (
+      isSimpleStandaloneGraphemeUnit(rawSource.charCodeAt(targetPos)) &&
+      (targetPos === lineStart ||
+        isSimpleStandaloneGraphemeUnit(rawSource.charCodeAt(targetPos - 1))) &&
+      (targetPos + 1 >= lineEnd ||
+        isSimpleStandaloneGraphemeUnit(rawSource.charCodeAt(targetPos + 1)))
+    ) {
+      return { start: targetPos, end: targetPos + 1 }
+    }
+
+    if (segmentedLine !== lineIndex || !segments) {
+      segments = segmenter.segment(rawSource.slice(lineStart, lineEnd))
+      segmentedLine = lineIndex
+    }
+    const seg = segments.containing(targetPos - lineStart)
+    if (!seg) return { start: rawOffset, end: rawOffset }
+    const start = lineStart + seg.index
+    return { start, end: start + seg.segment.length }
   }
 
-  const map = Object.freeze({
+  return Object.freeze({
     rawSource,
     normalizedSource,
     toNormalizedOffset,
@@ -672,11 +543,4 @@ export const createMarkdownSourceCoordinateMap = (
     toRawOffsetFromUtf8,
     graphemeBoundaryAt,
   })
-  if (coordMapCache.length < 4) {
-    coordMapCache.push({ rawSource, map })
-  } else {
-    coordMapCache[coordMapCacheNext] = { rawSource, map }
-  }
-  coordMapCacheNext = (coordMapCacheNext + 1) & 3
-  return map
 }

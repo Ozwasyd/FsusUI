@@ -28,6 +28,59 @@ const assertEveryRawCaret = (raw: string) => {
 }
 
 describe('Markdown source coordinate map contract', () => {
+  it('shares a bounded set of frozen maps across ASCII and Unicode sources', () => {
+    const raw = '# First\n\nbody'
+    const first = createMarkdownSourceCoordinateMap(raw)
+    expect(Object.isFrozen(first)).toBe(true)
+    expect(createMarkdownSourceCoordinateMap(raw)).toBe(first)
+
+    const edit = createMarkdownSourceCoordinateMap('# First\n body')
+    expect(edit).not.toBe(first)
+    expect(edit.toRawLineColumn(9)).toEqual({ line: 2, column: 1 })
+    expect(first.toRawLineColumn(9)).toEqual({ line: 3, column: 0 })
+    expect(() => createMarkdownSourceCoordinateMap('bad\uDC00')).toThrow(/surrogate/)
+    const unicode = createMarkdownSourceCoordinateMap('序章\r\n')
+    createMarkdownSourceCoordinateMap('## Heading\n')
+    expect(createMarkdownSourceCoordinateMap('序章\r\n')).toBe(unicode)
+    expect(createMarkdownSourceCoordinateMap(raw)).toBe(first)
+    createMarkdownSourceCoordinateMap('last revision')
+    expect(createMarkdownSourceCoordinateMap(raw)).not.toBe(first)
+  })
+
+  it.each(['', 'plain\n\n', '\uFEFF\r\nA\rB\n中\r\n👩‍💻\r\n', 'A\r\r\n\n'])(
+    'round-trips raw line columns across every caret in %j',
+    (raw) => {
+      const map = createMarkdownSourceCoordinateMap(raw)
+      const breaks = Array.from(
+        raw.matchAll(/\r\n?|\n/g),
+        (match) => match.index! + match[0].length,
+      )
+      expect(map.toRawOffsetFromLineColumn({ line: 1, column: 0 })).toBe(0)
+      for (let offset = 0; offset <= raw.length; offset += 1) {
+        const preceding = breaks.filter((start) => start <= offset)
+        const position = {
+          line: preceding.length + 1,
+          column: offset - (preceding.at(-1) ?? 0),
+        }
+        expect(map.toRawLineColumn(offset)).toEqual(position)
+        expect(map.toRawOffsetFromLineColumn(position)).toBe(offset)
+      }
+    },
+  )
+
+  it('keeps grapheme boundaries correct across line changes, CRLF and EOF', () => {
+    const raw = '👩‍💻e\u0301\r\n文🇨🇳\n'
+    const map = createMarkdownSourceCoordinateMap(raw)
+    const segments = new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(raw)
+    for (const offset of [1, 4, 5, 6, 7, 8, 9, 10, 13, raw.length, 2, 5]) {
+      const expected = segments.containing(Math.min(offset, raw.length - 1))!
+      expect(map.graphemeBoundaryAt(offset)).toEqual({
+        start: expected.index,
+        end: expected.index + expected.segment.length,
+      })
+    }
+  })
+
   it('accounts for every raw UTF-16 caret including BOM and CRLF interiors', () => {
     const raw = '\uFEFFheader\r\n\r\n中\t  \\  \r\n👩‍💻e\u0301\n'
     const map = assertEveryRawCaret(raw)
