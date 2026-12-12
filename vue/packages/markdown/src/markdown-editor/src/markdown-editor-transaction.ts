@@ -168,6 +168,79 @@ const mapMarkdownEditorOffset = (
   return offset + delta
 }
 
+// For sorted, non-overlapping edits, both affinities and removed UTF-16
+// units can be resolved from the two boundaries of a range.
+const indexPositionChanges = (changes: readonly MarkdownEditorChange[]) => {
+  // Interleave the cumulative displacement and removed length before each edit.
+  const prefix = new Float64Array(2 * (changes.length + 1))
+  let previousTo = 0
+  let delta = 0
+  let removed = 0
+  let maxDelta = 0
+  for (let i = 0; i < changes.length; i += 1) {
+    const { from, to, insert } = changes[i]!
+    if (
+      !Number.isSafeInteger(from) ||
+      !Number.isSafeInteger(to) ||
+      from < previousTo ||
+      to < from ||
+      typeof insert !== 'string'
+    ) {
+      return null
+    }
+    previousTo = to
+    delta += insert.length - (to - from)
+    if (!Number.isSafeInteger(delta)) return null
+    maxDelta = Math.max(maxDelta, delta)
+    removed += to - from
+    prefix[2 * i + 2] = delta
+    prefix[2 * i + 3] = removed
+  }
+
+  const firstChange = (offset: number, skipTouching: boolean) => {
+    let lo = 0
+    let hi = changes.length
+    while (lo < hi) {
+      const mid = lo + ((hi - lo) >>> 1)
+      const to = changes[mid]!.to
+      if (skipTouching ? to <= offset : to < offset) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+
+  const map = (offset: number, association: MarkdownEditorPositionAssociation) => {
+    // A replacement ending exactly at the offset wins over the next edit.
+    let lo = firstChange(offset, false)
+    const first = changes[lo]
+    const displacement = prefix[2 * lo]!
+    const before = prefix[2 * lo + 1]!
+    if (!first || offset < first.from) {
+      return { mapped: offset + displacement, removed: before }
+    }
+    const removed = before + (offset - first.from)
+    if (association < 0) {
+      return { mapped: first.from + displacement, removed }
+    }
+    // Right affinity crosses all coincident insertions and a replacement
+    // starting there. Preserve the original order of additions at large offsets.
+    if (first.from === first.to) {
+      let hi = changes.length
+      while (lo + 1 < hi) {
+        const mid = lo + ((hi - lo) >>> 1)
+        if (changes[mid]!.from === offset) lo = mid
+        else hi = mid
+      }
+      if (changes[lo]!.from === changes[lo]!.to) {
+        return { mapped: offset + prefix[2 * lo + 2]!, removed }
+      }
+    }
+    const last = changes[lo]!
+    return { mapped: last.from + prefix[2 * lo]! + last.insert.length, removed }
+  }
+  return { firstChange, map, maxDelta, prefix }
+}
+
 const assertRebaseOffset = (value: number, label: string, max: number) => {
   if (!Number.isInteger(value) || value < 0 || value > max) {
     throw new MarkdownRuntimeError(
@@ -182,6 +255,10 @@ export const createMarkdownEditorPositionMap = (
   options: MarkdownEditorPositionMapOptions = {},
 ): MarkdownEditorPositionMap => {
   const frozenChanges = cloneChanges(changes)
+  // Most transactions are small or never queried. A null index keeps the
+  // sequential path for those inputs and malformed stand-alone maps.
+  let indexed: ReturnType<typeof indexPositionChanges> | undefined =
+    frozenChanges.length < 16 ? null : undefined
   const mapRange = (
     range: MarkdownEditorCommandAnchor,
   ): MarkdownEditorMappedRange => {
@@ -194,11 +271,18 @@ export const createMarkdownEditorPositionMap = (
       return Object.freeze({ deleted: true, partiallyDeleted: false })
     }
 
+    if (indexed === undefined) indexed = indexPositionChanges(frozenChanges)
+    const left = indexed?.map(range.start, -1)
+    const right = indexed?.map(range.end, 1)
     let deletedUnits = 0
-    for (const change of frozenChanges) {
-      const overlapStart = Math.max(range.start, change.from)
-      const overlapEnd = Math.min(range.end, change.to)
-      if (overlapEnd > overlapStart) deletedUnits += overlapEnd - overlapStart
+    if (left && right) {
+      deletedUnits = right.removed - left.removed
+    } else {
+      for (const change of frozenChanges) {
+        const overlapStart = Math.max(range.start, change.from)
+        const overlapEnd = Math.min(range.end, change.to)
+        if (overlapEnd > overlapStart) deletedUnits += overlapEnd - overlapStart
+      }
     }
     const length = range.end - range.start
     const deleted = length > 0 && deletedUnits >= length
@@ -208,13 +292,36 @@ export const createMarkdownEditorPositionMap = (
       return Object.freeze({ deleted: true, partiallyDeleted: false })
     }
 
-    const start = mapMarkdownEditorOffset(frozenChanges, range.start, -1)
-    const end = mapMarkdownEditorOffset(frozenChanges, range.end, 1)
+    const start =
+      left?.mapped ?? mapMarkdownEditorOffset(frozenChanges, range.start, -1)
+    const end =
+      right?.mapped ?? mapMarkdownEditorOffset(frozenChanges, range.end, 1)
     return Object.freeze({
       deleted: false,
       partiallyDeleted,
       range: Object.freeze({ end: Math.max(start, end), start }),
     })
+  }
+
+  let orderedChanges: readonly MarkdownEditorChange[] = frozenChanges
+  if (frozenChanges.length > 1) {
+    let sorted = true
+    for (let i = 1; i < frozenChanges.length; i += 1) {
+      const prev = frozenChanges[i - 1]!
+      const cur = frozenChanges[i]!
+      if (
+        prev.from > cur.from ||
+        (prev.from === cur.from && prev.to > cur.to)
+      ) {
+        sorted = false
+        break
+      }
+    }
+    if (!sorted) {
+      orderedChanges = [...frozenChanges].sort(
+        (left, right) => left.from - right.from || left.to - right.to,
+      )
+    }
   }
 
   let initialSourceLength: number
@@ -227,35 +334,13 @@ export const createMarkdownEditorPositionMap = (
       if (c.from > maximumOffset) maximumOffset = c.from
       if (c.to > maximumOffset) maximumOffset = c.to
     }
-    const sorted =
-      frozenChanges.length > 1
-        ? [...frozenChanges].sort((l, r) => l.from - r.from || l.to - r.to)
-        : frozenChanges
     let syntheticLength = Math.max(maximumOffset + 1, 1)
-    for (let i = 0; i < sorted.length; i += 1) {
-      const c = sorted[i]!
+    for (let i = 0; i < orderedChanges.length; i += 1) {
+      const c = orderedChanges[i]!
       syntheticLength =
         Math.max(c.to + 1, syntheticLength + c.insert.length) - (c.to - c.from)
     }
     initialSourceLength = Math.max(syntheticLength, maximumOffset + 1, 1)
-  }
-
-  let orderedChanges: readonly MarkdownEditorChange[] = frozenChanges
-  if (frozenChanges.length > 1) {
-    let sorted = true
-    for (let i = 1; i < frozenChanges.length; i += 1) {
-      const prev = frozenChanges[i - 1]!
-      const cur = frozenChanges[i]!
-      if (prev.from > cur.from || (prev.from === cur.from && prev.to > cur.to)) {
-        sorted = false
-        break
-      }
-    }
-    if (!sorted) {
-      orderedChanges = [...frozenChanges].sort(
-        (left, right) => left.from - right.from || left.to - right.to,
-      )
-    }
   }
 
   return Object.freeze({
@@ -268,21 +353,49 @@ export const createMarkdownEditorPositionMap = (
       if (association !== -1 && association !== 1) {
         throw new RangeError('position map association must be -1 or 1')
       }
-      return mapMarkdownEditorOffset(frozenChanges, offset, association)
+      if (indexed === undefined) indexed = indexPositionChanges(frozenChanges)
+      return (
+        indexed?.map(offset, association).mapped ??
+        mapMarkdownEditorOffset(frozenChanges, offset, association)
+      )
     },
     mapRange,
     rebase(anchor: MarkdownEditorCommandAnchor) {
-      // Exact pure-arithmetic equivalent of anchorMap.remapRange (O(K), zero
-      // anchor-map reconstruction and zero 100k source string slicing/retention).
+      // Keep anchorMap.remapRange semantics for overlaps and deleted points.
       let curStart = anchor.start
       let curEnd = anchor.end
       let sourceLen = initialSourceLength
       let status: 'mapped' | 'partial' = 'mapped'
       let delta = 0
 
-      for (let index = 0; index < orderedChanges.length; index += 1) {
+      if (indexed === undefined) indexed = indexPositionChanges(frozenChanges)
+      // Only skip edits when every ordered boundary is valid in its version
+      // of the document. Otherwise retain validation and error order below.
+      let index = 0
+      const bounded =
+        indexed &&
+        orderedChanges[orderedChanges.length - 1]!.to <= sourceLen &&
+        Number.isSafeInteger(sourceLen + indexed.maxDelta)
+      if (indexed && bounded) {
+        assertRebaseOffset(curStart, 'remap start', sourceLen)
+        assertRebaseOffset(curEnd, 'remap end', sourceLen)
+        const start = Math.min(curStart, curEnd)
+        curEnd = Math.max(curStart, curEnd)
+        curStart = start
+        // Edits ending at or before the anchor translate both ends equally.
+        index = indexed.firstChange(start, true)
+        delta = indexed.prefix[2 * index]!
+        if (delta !== 0) {
+          curStart += delta
+          curEnd += delta
+          sourceLen += delta
+        }
+      }
+
+      for (; index < orderedChanges.length; index += 1) {
         const change = orderedChanges[index]!
         const from = change.from + delta
+        if (bounded && from > curEnd) break
         const to = change.to + delta
 
         assertRebaseOffset(curStart, 'remap start', sourceLen)

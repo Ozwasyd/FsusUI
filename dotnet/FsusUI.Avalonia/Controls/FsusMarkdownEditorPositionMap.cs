@@ -93,9 +93,9 @@ public sealed class FsusMarkdownEditorPositionMap
     {
       return Array.Empty<FsusMarkdownEditorChange>();
     }
-    if (!cloneArray && changes is FsusMarkdownEditorChange[] arr)
+    if (changes is FsusMarkdownEditorChange[] arr)
     {
-      return arr;
+      return cloneArray ? (FsusMarkdownEditorChange[])arr.Clone() : arr;
     }
     var result = new FsusMarkdownEditorChange[count];
     for (var i = 0; i < count; i += 1)
@@ -196,7 +196,7 @@ public sealed class FsusMarkdownEditorPositionMap
   private sealed class Stage
   {
     private readonly FsusMarkdownEditorChange[] changes;
-    private readonly int[]? prefixDeltas;
+    private readonly (int Delta, int Removed)[]? prefix;
     public readonly bool IsSortedNonOverlapping;
     public readonly int MinFrom;
     public readonly int MaxTo;
@@ -227,27 +227,34 @@ public sealed class FsusMarkdownEditorPositionMap
       var sorted = true;
       var prevTo = -1;
       var runningDelta = 0;
-      var deltas = count >= 8 ? new int[count + 1] : null;
+      var removed = 0;
+      // Only nonnegative, disjoint intervals have a total removed length
+      // bounded by the largest source offset.
+      var deltas = count >= 8 && changes[0].From >= 0
+        ? new (int Delta, int Removed)[count + 1]
+        : null;
       for (var i = 0; i < count; i += 1)
       {
         var c = changes[i];
         if (c.From < prevTo || c.To < c.From)
         {
           sorted = false;
+          deltas = null;
         }
         prevTo = c.To;
         if (deltas is not null)
         {
-          deltas[i] = runningDelta;
+          deltas[i] = (runningDelta, removed);
+          removed += c.To - c.From;
         }
         runningDelta += c.Insert.Length - (c.To - c.From);
       }
       if (deltas is not null)
       {
-        deltas[count] = runningDelta;
+        deltas[count] = (runningDelta, removed);
       }
       IsSortedNonOverlapping = sorted;
-      prefixDeltas = sorted ? deltas : null;
+      prefix = deltas;
       MinFrom = sorted ? changes[0].From : 0;
       MaxTo = sorted ? changes[count - 1].To : int.MaxValue;
       TotalDelta = runningDelta;
@@ -290,43 +297,9 @@ public sealed class FsusMarkdownEditorPositionMap
         {
           return offset + TotalDelta;
         }
-        if (prefixDeltas is not null)
+        if (prefix is not null)
         {
-          // Binary search for the first change with change.To >= offset.
-          var lo = 0;
-          var hi = count;
-          while (lo < hi)
-          {
-            var mid = lo + ((hi - lo) >> 1);
-            if (arr[mid].To < offset)
-            {
-              lo = mid + 1;
-            }
-            else
-            {
-              hi = mid;
-            }
-          }
-          var d = prefixDeltas[lo];
-          for (var i = lo; i < count; i += 1)
-          {
-            var change = arr[i];
-            if (offset < change.From)
-            {
-              break;
-            }
-            if (change.From == change.To)
-            {
-              if (association < 0)
-              {
-                return change.From + d;
-              }
-              d += change.Insert.Length;
-              continue;
-            }
-            return change.From + d + (association > 0 ? change.Insert.Length : 0);
-          }
-          return offset + d;
+          return MapIndexed(offset, association, out _);
         }
       }
 
@@ -355,6 +328,59 @@ public sealed class FsusMarkdownEditorPositionMap
         return change.From + delta + (association > 0 ? change.Insert.Length : 0);
       }
       return offset + delta;
+    }
+
+    private int MapIndexed(int offset, int association, out int removed)
+    {
+      var arr = changes;
+      var sums = prefix!;
+      // The first change ending at or after the offset owns this boundary.
+      var lo = 0;
+      var hi = arr.Length;
+      while (lo < hi)
+      {
+        var mid = lo + ((hi - lo) >> 1);
+        if (arr[mid].To < offset)
+        {
+          lo = mid + 1;
+        }
+        else
+        {
+          hi = mid;
+        }
+      }
+      (var delta, removed) = sums[lo];
+      if (lo == arr.Length || offset < arr[lo].From)
+      {
+        return offset + delta;
+      }
+      var change = arr[lo];
+      removed += offset - change.From;
+      if (association < 0)
+      {
+        return change.From + delta;
+      }
+      // Right association consumes the entire run of insertions at one
+      // position, including a following replacement at that same position.
+      if (change.From == change.To && lo + 1 < arr.Length && arr[lo + 1].From == offset)
+      {
+        hi = arr.Length;
+        while (lo + 1 < hi)
+        {
+          var mid = lo + ((hi - lo) >> 1);
+          if (arr[mid].From == offset)
+          {
+            lo = mid;
+          }
+          else
+          {
+            hi = mid;
+          }
+        }
+        change = arr[lo];
+        delta = sums[lo].Delta;
+      }
+      return change.From + delta + change.Insert.Length;
     }
 
     public void MapRangeInPlace(
@@ -390,36 +416,13 @@ public sealed class FsusMarkdownEditorPositionMap
       }
 
       var deletedUnits = 0;
-      if (IsSortedNonOverlapping && count >= 8)
+      var start = rangeStart;
+      var end = rangeEnd;
+      if (prefix is not null)
       {
-        var lo = 0;
-        var hi = count;
-        while (lo < hi)
-        {
-          var mid = lo + ((hi - lo) >> 1);
-          if (arr[mid].To <= rangeStart)
-          {
-            lo = mid + 1;
-          }
-          else
-          {
-            hi = mid;
-          }
-        }
-        for (var i = lo; i < count; i += 1)
-        {
-          var change = arr[i];
-          if (change.From >= rangeEnd)
-          {
-            break;
-          }
-          var overlapStart = Math.Max(rangeStart, change.From);
-          var overlapEnd = Math.Min(rangeEnd, change.To);
-          if (overlapEnd > overlapStart)
-          {
-            deletedUnits += overlapEnd - overlapStart;
-          }
-        }
+        start = MapIndexed(rangeStart, -1, out var removedBeforeStart);
+        end = MapIndexed(rangeEnd, 1, out var removedBeforeEnd);
+        deletedUnits = removedBeforeEnd - removedBeforeStart;
       }
       else
       {
@@ -442,8 +445,11 @@ public sealed class FsusMarkdownEditorPositionMap
       {
         return;
       }
-      var start = Map(rangeStart, -1);
-      var end = Map(rangeEnd, 1);
+      if (prefix is null)
+      {
+        start = Map(rangeStart, -1);
+        end = Map(rangeEnd, 1);
+      }
       rangeStart = start;
       rangeEnd = Math.Max(start, end);
     }

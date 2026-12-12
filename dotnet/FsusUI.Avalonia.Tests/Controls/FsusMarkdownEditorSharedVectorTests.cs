@@ -86,6 +86,63 @@ public class FsusMarkdownEditorSharedVectorTests
   }
 
   [Fact]
+  public void PositionMapPreservesMixedEditAffinityAndOwnsItsInputSnapshot()
+  {
+    FsusMarkdownEditorChange[] changes =
+    [
+      new(1, 1, "𐍈"), new(1, 1, "Q"), new(1, 3, "y"), new(3, 5, ""),
+      new(5, 5, "X"), new(5, 7, "z"), new(10, 10, "🍙"), new(10, 10, "x"),
+      new(11, 12, ""), new(13, 14, ""), new(15, 16, ""), new(16, 18, "YZ"),
+      new(19, 19, "a"), new(20, 22, ""), new(23, 23, "B"), new(24, 25, "酒"),
+    ];
+    var map = FsusMarkdownEditorPositionMap.Create(changes);
+    Array.Fill(changes, new FsusMarkdownEditorChange(0, 0, "changed"));
+
+    // Right affinity crosses coincident insertions and a following replacement.
+    Assert.Equal(1, map.Map(1, -1));
+    Assert.Equal(5, map.Map(1, 1));
+    // A replacement ending at the offset takes precedence over the next edit.
+    Assert.Equal(4, map.Map(3, -1));
+    Assert.Equal(5, map.Map(3, 1));
+    Assert.Equal(5, map.Map(5, 1));
+    Assert.Equal(26, map.Map(26, 1));
+    Assert.Equal(new FsusMarkdownMappedRange(new(10, 13), false, false), map.MapRange(new(10, 10)));
+    Assert.Equal(new FsusMarkdownMappedRange(new(8, 9), false, false), map.MapRange(new(8, 9)));
+    Assert.Equal(new FsusMarkdownMappedRange(null, true, false), map.MapRange(new(1, 7)));
+    Assert.Equal(new FsusMarkdownMappedRange(null, true, false), map.MapRange(new(2, 4)));
+    Assert.Equal(new FsusMarkdownMappedRange(new(14, 15), false, true), map.MapRange(new(11, 14)));
+    Assert.Equal(new FsusMarkdownMappedRange(new(0, 26), false, true), map.MapRange(new(0, 26)));
+  }
+
+  [Theory]
+  [InlineData(5, 7, 1, 3)] // Out of order.
+  [InlineData(1, 5, 2, 7)] // Overlapping.
+  [InlineData(1, 3, 7, 5)] // Inverted.
+  [InlineData(-3, -2, -1, 2)] // Sorted, crossing zero.
+  [InlineData(-1, 3, 3, int.MaxValue)] // Removed lengths sum to one more than int.MaxValue.
+  [InlineData(0, 0, int.MaxValue, int.MaxValue)] // Mapped positions can wrap.
+  public void PaddingChangesWithEmptyInsertsPreservesSequentialMapping(
+    int firstFrom, int firstTo, int secondFrom, int secondTo)
+  {
+    // Stand-alone maps can receive changes the transaction store would reject.
+    FsusMarkdownEditorChange[] changes = [new(firstFrom, firstTo, "xy"), new(secondFrom, secondTo, "Z")];
+    var sequential = FsusMarkdownEditorPositionMap.Create(changes);
+    var padded = FsusMarkdownEditorPositionMap.Create(
+      [.. changes, .. Enumerable.Repeat(new FsusMarkdownEditorChange(secondTo, secondTo, ""), 6)]);
+    int[] offsets = [0, 1, 2, 3, 4, 5, 6, 7, 8, int.MaxValue - 1, int.MaxValue];
+    foreach (var start in offsets)
+    {
+      Assert.Equal(sequential.Map(start, -1), padded.Map(start, -1));
+      Assert.Equal(sequential.Map(start, 1), padded.Map(start, 1));
+      foreach (var end in offsets)
+      {
+        var range = new FsusMarkdownSourceRange(start, end);
+        Assert.Equal(sequential.MapRange(range), padded.MapRange(range));
+      }
+    }
+  }
+
+  [Fact]
   public void PropertyVectorsRoundTripUnicodeChangesAndMaps()
   {
     var random = new Random(339);
