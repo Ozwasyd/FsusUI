@@ -593,8 +593,61 @@ const isSplitSurrogateBoundary = (value: string, offset: number) => {
   )
 }
 
-const isSimpleStandaloneGraphemeChar = (code: number) =>
-  (code >= 0x20 && code <= 0x7e) || (code >= 0x4e00 && code <= 0x9fff)
+// Two of these Unicode scalars always have a break in between, except CRLF.
+// Exclude the combining marks in the Cyrillic and kana blocks and Hangul Jamo.
+const isSimpleGraphemeChar = (code: number) =>
+  code <= 0x02ff ||
+  (code >= 0x4e00 && code <= 0x9fff) ||
+  (code >= 0x0370 && code <= 0x0482) ||
+  (code >= 0x048a && code <= 0x052f) ||
+  (code >= 0x05d0 && code <= 0x05ea) ||
+  (code >= 0x0620 && code <= 0x064a) ||
+  (code >= 0x2010 && code <= 0x2027) ||
+  (code >= 0x2100 && code <= 0x27ff) ||
+  (code >= 0x3000 && code <= 0x3029) ||
+  (code >= 0x3041 && code <= 0x3096) ||
+  (code >= 0x30a0 && code <= 0x30ff) ||
+  (code >= 0x3400 && code <= 0x4dbf) ||
+  (code >= 0xac00 && code <= 0xd7a3) ||
+  (code >= 0xff01 && code <= 0xff9d)
+
+// GB9c, GB11 and GB12/13 can depend on unbounded left context. Exclude
+// Indic extenders/linkers, emoji extenders, ZWJ and regional indicators.
+// After a different scalar only the first cluster can depend on earlier text.
+const GRAPHEME_RESTART =
+  /[^\p{Grapheme_Extend}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d]/u
+const GRAPHEME_RADIUS = 16
+
+const isRegionalIndicator = (value: string, index: number) => {
+  const point = value.codePointAt(index)!
+  return point >= 0x1f1e6 && point <= 0x1f1ff
+}
+
+const findSegmentStart = (value: string, offset: number, end: number) => {
+  if (offset <= GRAPHEME_RADIUS) return 0
+  let start = offset - GRAPHEME_RADIUS
+  if (isSplitSurrogateBoundary(value, start)) start -= 1
+  const skip = value.slice(start, end).search(GRAPHEME_RESTART)
+  if (skip >= 0 && start + skip < offset) return start + skip
+  if (!isRegionalIndicator(value, start)) return -1
+
+  // GB12/13 pair consecutive regional indicators from the start of the run.
+  // Each indicator occupies two UTF-16 units. Align to a pair before slicing.
+  let first = start
+  while (first >= 2 && isRegionalIndicator(value, first - 2)) first -= 2
+  return start - ((start - first) % 4)
+}
+
+const snapCluster = (
+  start: number,
+  end: number,
+  offset: number,
+  affinity: 'nearest' | 'start' | 'end',
+) => {
+  if (start === offset || affinity === 'start') return start
+  if (affinity === 'end') return end
+  return offset - start <= end - offset ? start : end
+}
 
 const clampOffset = (value: string, offset: number) => {
   if (!Number.isFinite(offset)) return 0
@@ -610,15 +663,21 @@ const snapOffset = (
   const clamped = clampOffset(value, offset)
   if (clamped === 0 || clamped === len) return clamped
 
-  // O(1) UAX #29 fast-path: boundary is guaranteed when both neighbors are simple
-  // standalone BMP characters (printable ASCII / CJK), or around standalone LF.
   const prevCode = value.charCodeAt(clamped - 1)
   const nextCode = value.charCodeAt(clamped)
+  if (prevCode === 0x0d && nextCode === 0x0a) {
+    if (!segmenter) return clamped
+    return affinity === 'end' ? clamped + 1 : clamped - 1
+  }
+  // An accent or variation selector can end the preceding cluster without
+  // joining it to any of the simple characters above.
   if (
     prevCode === 0x0a ||
-    (nextCode === 0x0a && prevCode !== 0x0d) ||
-    (isSimpleStandaloneGraphemeChar(prevCode) &&
-      isSimpleStandaloneGraphemeChar(nextCode))
+    nextCode === 0x0a ||
+    (isSimpleGraphemeChar(nextCode) &&
+      (isSimpleGraphemeChar(prevCode) ||
+        (prevCode >= 0x0300 && prevCode <= 0x036f) ||
+        (prevCode >= 0xfe00 && prevCode <= 0xfe0f)))
   ) {
     return clamped
   }
@@ -630,8 +689,26 @@ const snapOffset = (
     return clamped - 1
   }
 
-  // Local enclosing-line O(1) random access via Intl.Segmenter.containing()
-  // (LF is always a mandatory UAX #29 grapheme break; keep CR+LF paired in line).
+  if (len > 2 * GRAPHEME_RADIUS) {
+    let end = Math.min(len, clamped + GRAPHEME_RADIUS)
+    if (isSplitSurrogateBoundary(value, end)) end += 1
+    const start = findSegmentStart(value, clamped, end)
+    if (start >= 0) {
+      const seg = segmenter
+        .segment(value.slice(start, end))
+        .containing(clamped - start)
+      if (seg && (start === 0 || seg.index > 0)) {
+        const from = start + seg.index
+        const to = from + seg.segment.length
+        if (end === len || to < end) {
+          return snapCluster(from, to, clamped, affinity)
+        }
+      }
+    }
+  }
+
+  // A cluster touching a clipped edge, or a run with no safe restart,
+  // needs the complete enclosing line. LF is always followed by a break.
   const prevNl = value.lastIndexOf('\n', clamped - 1)
   const lineStart = prevNl === -1 ? 0 : prevNl + 1
   const nextNl = value.indexOf('\n', clamped)
@@ -640,12 +717,8 @@ const snapOffset = (
   const localTarget = clamped - lineStart
   const seg = segmenter.segment(lineSlice).containing(localTarget)
   if (!seg) return clamped
-  const segStart = lineStart + seg.index
-  if (segStart === clamped) return clamped
-  const segEnd = segStart + seg.segment.length
-  if (affinity === 'start') return segStart
-  if (affinity === 'end') return segEnd
-  return clamped - segStart <= segEnd - clamped ? segStart : segEnd
+  const start = lineStart + seg.index
+  return snapCluster(start, start + seg.segment.length, clamped, affinity)
 }
 
 const isSelectionDirection = (
