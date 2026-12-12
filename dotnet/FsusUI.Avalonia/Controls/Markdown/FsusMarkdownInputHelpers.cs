@@ -41,9 +41,17 @@ internal static class FsusMarkdownInputHelpers
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   internal static uint HashSpan(uint hash, ReadOnlySpan<char> value)
   {
-    foreach (var unit in value)
+    var i = 0;
+    for (; i <= value.Length - 4; i += 4)
     {
-      hash = HashChar(hash, unit);
+      hash = HashChar(hash, value[i]);
+      hash = HashChar(hash, value[i + 1]);
+      hash = HashChar(hash, value[i + 2]);
+      hash = HashChar(hash, value[i + 3]);
+    }
+    for (; i < value.Length; i += 1)
+    {
+      hash = HashChar(hash, value[i]);
     }
     return hash;
   }
@@ -77,12 +85,14 @@ internal static class FsusMarkdownInputHelpers
   {
     // Seven base-36 digits cover every uint.
     var index = digits.Length;
-    do
+    const string alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+    while (hash >= 36)
     {
-      digits[--index] = "0123456789abcdefghijklmnopqrstuvwxyz"[(int)(hash % 36)];
-      hash /= 36;
+      var quotient = hash / 36;
+      digits[--index] = alphabet[(int)(hash - quotient * 36)];
+      hash = quotient;
     }
-    while (hash != 0);
+    digits[--index] = alphabet[(int)hash];
     return index;
   }
 
