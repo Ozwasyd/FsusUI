@@ -10,12 +10,12 @@
   "baselines": {
     "web": {
       "path": "spec/baselines/vue-current.json",
-      "hash": "be75b4b218ff6f470daf8b9505e4ff8c520d331f81394bada02ee6a712ab15c1",
+      "hash": "ecaea4acc788261ce304e2558de305b8dd00a152bcad7c18103146b1f5109e9c",
       "packageVersion": "2.0.1"
     },
     "avalonia": {
       "path": "spec/avalonia/semantic/FsusUI.Avalonia.semantic.json",
-      "hash": "8d4935d7aae61e534c24f354c6c66c185f1a4e6c322fc727b95727ec1313e4b0",
+      "hash": "cfc96b871816658b4616b14bbef1127129b09071ec62d367ad3143ea6a3a181b",
       "packageId": "FsusUI.Avalonia"
     },
     "avaloniaThemes": {
