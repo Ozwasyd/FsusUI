@@ -434,7 +434,7 @@ public sealed class FsusMarkdownEditorTransactionStore
     {
       return Reject("invalid-change", beforeRevision);
     }
-    var copiedChanges = CopyChanges(transaction.Changes);
+    var copiedChanges = FsusMarkdownEditorPositionMap.CopyChanges(transaction.Changes);
     var positionMap = FsusMarkdownEditorPositionMap.CreateOwned(copiedChanges);
     var externalUpdate = transaction.Origin == "external"
       ? transaction.ExternalUpdate ?? "reset"
@@ -832,22 +832,6 @@ public sealed class FsusMarkdownEditorTransactionStore
       totalRetainedUnits -= redo[i].RetainedUnits;
     }
     redo.Clear();
-  }
-
-  private static FsusMarkdownEditorChange[] CopyChanges(IReadOnlyList<FsusMarkdownEditorChange> changes)
-  {
-    if (changes is FsusMarkdownEditorChange[] existing)
-    {
-      var clone = new FsusMarkdownEditorChange[existing.Length];
-      Array.Copy(existing, clone, existing.Length);
-      return clone;
-    }
-    var result = new FsusMarkdownEditorChange[changes.Count];
-    for (var i = 0; i < changes.Count; i += 1)
-    {
-      result[i] = changes[i];
-    }
-    return result;
   }
 
   private static bool IsMergeAdjacent(
