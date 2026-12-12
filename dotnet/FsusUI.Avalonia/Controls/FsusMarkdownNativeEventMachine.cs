@@ -206,20 +206,12 @@ public sealed class FsusMarkdownNativeEventMachine
     var hash = FsusMarkdownInputHelpers.FnvOffsetBasis;
     hash = FsusMarkdownInputHelpers.HashSpan(hash, KindToken(input.Kind));
     hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
-    if (input.InputType is { Length: > 0 } inputType)
-    {
-      hash = FsusMarkdownInputHelpers.HashSpan(hash, inputType);
-    }
+    // A null string produces an empty span. Keep the separators for absent fields.
+    hash = FsusMarkdownInputHelpers.HashSpan(hash, input.InputType);
     hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
-    if (input.Data is { Length: > 0 } data)
-    {
-      hash = FsusMarkdownInputHelpers.HashSpan(hash, data);
-    }
+    hash = FsusMarkdownInputHelpers.HashSpan(hash, input.Data);
     hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
-    if (input.ClipboardIdentity is { Length: > 0 } clipboardIdentity)
-    {
-      hash = FsusMarkdownInputHelpers.HashSpan(hash, clipboardIdentity);
-    }
+    hash = FsusMarkdownInputHelpers.HashSpan(hash, input.ClipboardIdentity);
     hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
     hash = FsusMarkdownInputHelpers.HashInt(hash, input.Revision ?? 0);
     hash = FsusMarkdownInputHelpers.HashChar(hash, ':');
