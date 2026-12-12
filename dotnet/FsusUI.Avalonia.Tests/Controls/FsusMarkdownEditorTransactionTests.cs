@@ -4,6 +4,45 @@ namespace FsusUI.Avalonia.Tests.Controls;
 
 public class FsusMarkdownEditorTransactionTests
 {
+  [Theory]
+  [InlineData(0)]
+  [InlineData(1)]
+  [InlineData(2)]
+  [InlineData(8)]
+  public void PositionMapOwnsSnapshotsOfMutableInputCollections(int count)
+  {
+    var changes = Enumerable.Range(0, count)
+      .Select(i => new FsusMarkdownEditorChange(i * 3, i * 3 + 1, "ab"))
+      .ToArray();
+    var list = changes.ToList();
+    var fromArray = FsusMarkdownEditorPositionMap.Create(changes);
+    var fromList = FsusMarkdownEditorPositionMap.Create(list);
+
+    Array.Fill(changes, new FsusMarkdownEditorChange(0, 0, "zzz"));
+    list.Clear();
+    Assert.Equal(4 * count, fromArray.Map(3 * count, 1));
+    Assert.Equal(4 * count, fromList.Map(3 * count, 1));
+    for (var i = 0; i < count; i += 1)
+    {
+      Assert.Equal(4 * i + 2, fromArray.Map(3 * i, 1));
+      Assert.Equal(4 * i + 2, fromList.Map(3 * i, 1));
+    }
+  }
+
+  [Fact]
+  public void UndoAndRedoUseTheSingleEditSnapshotAfterTheCallerReplacesTheEntry()
+  {
+    FsusMarkdownEditorChange[] changes = [new(1, 1, "xx")];
+    var store = new FsusMarkdownEditorTransactionStore(new("doc", 1), "ab");
+    var applied = store.Dispatch(new(changes));
+
+    changes[0] = new(0, 2, "invalid");
+    Assert.Equal("axxb", applied.Value);
+    Assert.Equal(3, applied.PositionMap!.Map(1, 1));
+    Assert.Equal("ab", store.Undo().Value);
+    Assert.Equal("axxb", store.Redo().Value);
+  }
+
   [Fact]
   public void SharedHistoryAppliesChangesAndUndo()
   {

@@ -66,7 +66,7 @@ public sealed class FsusMarkdownEditorPositionMap
 
   public static FsusMarkdownEditorPositionMap Create(
     IReadOnlyList<FsusMarkdownEditorChange> changes) =>
-    new([new Stage(ToArrayOrReuse(changes, cloneArray: true))]);
+    CreateOwned(CopyChanges(changes));
 
   internal static FsusMarkdownEditorPositionMap CreateOwned(
     FsusMarkdownEditorChange[] ownedChanges) =>
@@ -79,23 +79,22 @@ public sealed class FsusMarkdownEditorPositionMap
     var built = new Stage[count];
     for (var i = 0; i < count; i += 1)
     {
-      built[i] = new Stage(ToArrayOrReuse(stages[i], cloneArray: false));
+      var changes = stages[i];
+      built[i] = new Stage(changes as FsusMarkdownEditorChange[] ?? CopyChanges(changes));
     }
     return new(built);
   }
 
-  private static FsusMarkdownEditorChange[] ToArrayOrReuse(
-    IReadOnlyList<FsusMarkdownEditorChange> changes,
-    bool cloneArray)
+  internal static FsusMarkdownEditorChange[] CopyChanges(IReadOnlyList<FsusMarkdownEditorChange> changes)
   {
+    if (changes is FsusMarkdownEditorChange[] arr)
+    {
+      return arr.Length == 1 ? [arr[0]] : arr.AsSpan().ToArray();
+    }
     var count = changes.Count;
     if (count == 0)
     {
-      return Array.Empty<FsusMarkdownEditorChange>();
-    }
-    if (changes is FsusMarkdownEditorChange[] arr)
-    {
-      return cloneArray ? (FsusMarkdownEditorChange[])arr.Clone() : arr;
+      return [];
     }
     var result = new FsusMarkdownEditorChange[count];
     for (var i = 0; i < count; i += 1)
