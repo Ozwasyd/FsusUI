@@ -253,12 +253,20 @@ const assertRebaseOffset = (value: number, label: string, max: number) => {
 export const createMarkdownEditorPositionMap = (
   changes: readonly MarkdownEditorChange[],
   options: MarkdownEditorPositionMapOptions = {},
+): MarkdownEditorPositionMap =>
+  createPositionMapFromSnapshot(copyChanges(changes), options, false)
+
+// Dispatch and replay own their snapshots and have validated the edit order.
+// Standalone maps also accept unsorted input.
+const createPositionMapFromSnapshot = (
+  snapshot: readonly MarkdownEditorChange[],
+  options: MarkdownEditorPositionMapOptions = {},
+  ordered = true,
 ): MarkdownEditorPositionMap => {
-  const frozenChanges = cloneChanges(changes)
   // Most transactions are small or never queried. A null index keeps the
   // sequential path for those inputs and malformed stand-alone maps.
   let indexed: ReturnType<typeof indexPositionChanges> | undefined =
-    frozenChanges.length < 16 ? null : undefined
+    snapshot.length < 16 ? null : undefined
   const mapRange = (
     range: MarkdownEditorCommandAnchor,
   ): MarkdownEditorMappedRange => {
@@ -271,14 +279,14 @@ export const createMarkdownEditorPositionMap = (
       return Object.freeze({ deleted: true, partiallyDeleted: false })
     }
 
-    if (indexed === undefined) indexed = indexPositionChanges(frozenChanges)
+    if (indexed === undefined) indexed = indexPositionChanges(snapshot)
     const left = indexed?.map(range.start, -1)
     const right = indexed?.map(range.end, 1)
     let deletedUnits = 0
     if (left && right) {
       deletedUnits = right.removed - left.removed
     } else {
-      for (const change of frozenChanges) {
+      for (const change of snapshot) {
         const overlapStart = Math.max(range.start, change.from)
         const overlapEnd = Math.min(range.end, change.to)
         if (overlapEnd > overlapStart) deletedUnits += overlapEnd - overlapStart
@@ -293,9 +301,9 @@ export const createMarkdownEditorPositionMap = (
     }
 
     const start =
-      left?.mapped ?? mapMarkdownEditorOffset(frozenChanges, range.start, -1)
+      left?.mapped ?? mapMarkdownEditorOffset(snapshot, range.start, -1)
     const end =
-      right?.mapped ?? mapMarkdownEditorOffset(frozenChanges, range.end, 1)
+      right?.mapped ?? mapMarkdownEditorOffset(snapshot, range.end, 1)
     return Object.freeze({
       deleted: false,
       partiallyDeleted,
@@ -303,12 +311,12 @@ export const createMarkdownEditorPositionMap = (
     })
   }
 
-  let orderedChanges: readonly MarkdownEditorChange[] = frozenChanges
-  if (frozenChanges.length > 1) {
+  let orderedChanges: readonly MarkdownEditorChange[] = snapshot
+  if (!ordered && snapshot.length > 1) {
     let sorted = true
-    for (let i = 1; i < frozenChanges.length; i += 1) {
-      const prev = frozenChanges[i - 1]!
-      const cur = frozenChanges[i]!
+    for (let i = 1; i < snapshot.length; i += 1) {
+      const prev = snapshot[i - 1]!
+      const cur = snapshot[i]!
       if (
         prev.from > cur.from ||
         (prev.from === cur.from && prev.to > cur.to)
@@ -318,7 +326,7 @@ export const createMarkdownEditorPositionMap = (
       }
     }
     if (!sorted) {
-      orderedChanges = [...frozenChanges].sort(
+      orderedChanges = [...snapshot].sort(
         (left, right) => left.from - right.from || left.to - right.to,
       )
     }
@@ -329,8 +337,8 @@ export const createMarkdownEditorPositionMap = (
     initialSourceLength = options.source.length
   } else {
     let maximumOffset = 0
-    for (let i = 0; i < frozenChanges.length; i += 1) {
-      const c = frozenChanges[i]!
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const c = snapshot[i]!
       if (c.from > maximumOffset) maximumOffset = c.from
       if (c.to > maximumOffset) maximumOffset = c.to
     }
@@ -353,10 +361,10 @@ export const createMarkdownEditorPositionMap = (
       if (association !== -1 && association !== 1) {
         throw new RangeError('position map association must be -1 or 1')
       }
-      if (indexed === undefined) indexed = indexPositionChanges(frozenChanges)
+      if (indexed === undefined) indexed = indexPositionChanges(snapshot)
       return (
         indexed?.map(offset, association).mapped ??
-        mapMarkdownEditorOffset(frozenChanges, offset, association)
+        mapMarkdownEditorOffset(snapshot, offset, association)
       )
     },
     mapRange,
@@ -368,7 +376,7 @@ export const createMarkdownEditorPositionMap = (
       let status: 'mapped' | 'partial' = 'mapped'
       let delta = 0
 
-      if (indexed === undefined) indexed = indexPositionChanges(frozenChanges)
+      if (indexed === undefined) indexed = indexPositionChanges(snapshot)
       // Only skip edits when every ordered boundary is valid in its version
       // of the document. Otherwise retain validation and error order below.
       let index = 0
@@ -684,37 +692,61 @@ const cloneSelection = (
     start: selection.start,
   })
 
-const cloneChanges = (changes: readonly MarkdownEditorChange[]) =>
-  Object.freeze(
-    changes.map((change) =>
-      Object.freeze({
-        from: change.from,
-        insert: change.insert,
-        to: change.to,
-      }),
-    ),
-  )
+// On V8 a slice of 13 or more UTF-16 units can keep its whole input alive.
+// Joining two parts detaches a small slice without normalizing surrogates.
+const retainText = (text: string, sourceLength: number) =>
+  text.length >= 13 && text.length * 2 < sourceLength
+    ? [text[0], text.slice(1)].join('')
+    : text
+
+const copyChanges = (
+  changes: readonly MarkdownEditorChange[],
+  sourceLength = 0,
+) => {
+  // Bound copying across the batch. Insertions can be slices of the new
+  // document, just as deletions can be slices of the previous one.
+  const share = sourceLength / Math.max(1, changes.length)
+  const snapshot = new Array<MarkdownEditorChange>(changes.length)
+  for (let i = 0; i < changes.length; i += 1) {
+    const { from, insert, to } = changes[i]!
+    snapshot[i] = {
+      from,
+      insert: typeof insert === 'string' ? retainText(insert, share) : insert,
+      to,
+    }
+  }
+  return snapshot
+}
+
+// Only public results and events expose edit arrays. Internal snapshots
+// stay private and are shared read-only by position maps and history.
+const freezeChanges = (changes: MarkdownEditorChange[]) => {
+  for (const change of changes) Object.freeze(change)
+  return Object.freeze(changes)
+}
 
 export const validateMarkdownEditorChanges = (
   value: string,
   changes: readonly MarkdownEditorChange[],
 ) => {
   let previousTo = 0
-  for (const [index, change] of changes.entries()) {
+  for (let i = 0; i < changes.length; i += 1) {
+    const change = changes[i]!
+    const from = change.from
+    if (!isFiniteInteger(from)) return false
+    const to = change.to
     if (
-      !isFiniteInteger(change.from) ||
-      !isFiniteInteger(change.to) ||
+      !isFiniteInteger(to) ||
       typeof change.insert !== 'string' ||
-      change.from < 0 ||
-      change.to < change.from ||
-      change.to > value.length ||
-      (index > 0 && change.from < previousTo) ||
-      isSplitSurrogateBoundary(value, change.from) ||
-      isSplitSurrogateBoundary(value, change.to)
+      from < previousTo ||
+      to < from ||
+      to > value.length ||
+      (from !== previousTo && isSplitSurrogateBoundary(value, from)) ||
+      (to !== from && isSplitSurrogateBoundary(value, to))
     ) {
       return false
     }
-    previousTo = change.to
+    previousTo = to
   }
   return true
 }
@@ -723,31 +755,61 @@ export const applyMarkdownEditorChanges = (
   value: string,
   changes: readonly MarkdownEditorChange[],
 ): AppliedChanges | undefined => {
-  if (!validateMarkdownEditorChanges(value, changes)) return undefined
+  const next = applyValue(value, changes)
+  if (next === undefined) return undefined
+  return { inverse: freezeChanges(invertChanges(value, changes)), value: next }
+}
 
-  let cursor = 0
+const invertChanges = (
+  value: string,
+  changes: readonly MarkdownEditorChange[],
+) => {
   let delta = 0
-  const output: string[] = []
-  const inverse: MarkdownEditorChange[] = []
-
-  for (const change of changes) {
-    output.push(value.slice(cursor, change.from), change.insert)
-    const deleted = value.slice(change.from, change.to)
-    const inverseFrom = change.from + delta
-    inverse.push({
-      from: inverseFrom,
-      insert: deleted,
-      to: inverseFrom + change.insert.length,
-    })
-    delta += change.insert.length - (change.to - change.from)
-    cursor = change.to
+  const inverse = new Array<MarkdownEditorChange>(changes.length)
+  for (let i = 0; i < changes.length; i += 1) {
+    const { from, to, insert } = changes[i]!
+    const start = from + delta
+    inverse[i] = {
+      from: start,
+      insert: retainText(value.slice(from, to), value.length),
+      to: start + insert.length,
+    }
+    delta += insert.length - (to - from)
   }
-  output.push(value.slice(cursor))
+  return inverse
+}
 
-  return {
-    inverse: cloneChanges(inverse),
-    value: output.join(''),
+const applyValue = (
+  value: string,
+  changes: readonly MarkdownEditorChange[],
+) => {
+  if (!validateMarkdownEditorChanges(value, changes)) return undefined
+  let cursor = 0
+  let result = ''
+  // Bound the chain of intermediate strings retained by a large batch.
+  const pieces: string[] | undefined = changes.length > 32 ? [] : undefined
+  for (let i = 0; i < changes.length; i += 1) {
+    const { from, to, insert } = changes[i]!
+    // Omit unchanged text from the write, never from the map or inverse.
+    if (to - from === insert.length && value.slice(from, to) === insert) {
+      continue
+    }
+    if (pieces) pieces.push(value.slice(cursor, from), insert)
+    else result += `${value.slice(cursor, from)}${insert}`
+    cursor = to
   }
+  const suffix = value.slice(cursor)
+  if (pieces?.length) {
+    pieces.push(suffix)
+    return retainText(pieces.join(''), value.length)
+  }
+  if ((result.length + suffix.length) * 2 >= value.length) {
+    return `${result}${suffix}`
+  }
+  // Avoid retaining a large original after a deletion.
+  return result && suffix
+    ? [result, suffix].join('')
+    : retainText(result || suffix, value.length)
 }
 
 export { deriveMarkdownEditorChange } from '@fsusui/wasm/markdown-syntax-identity'
@@ -760,12 +822,14 @@ const selectionsEqual = (
   first.end === second.end &&
   first.direction === second.direction
 
-const retainedUnitsFor = (
-  changes: readonly MarkdownEditorChange[],
-  inverse: readonly MarkdownEditorChange[],
-) =>
-  changes.reduce((total, change) => total + change.insert.length, 0) +
-  inverse.reduce((total, change) => total + change.insert.length, 0)
+const retainedUnitsFor = (changes: readonly MarkdownEditorChange[]) => {
+  let total = 0
+  for (let i = 0; i < changes.length; i += 1) {
+    const { from, to, insert } = changes[i]!
+    total += to - from + insert.length
+  }
+  return total
+}
 
 const isCollapsed = (selection: MarkdownEditorResolvedSelection) =>
   selection.start === selection.end
@@ -796,11 +860,12 @@ const isMergeAdjacent = (
   return change.from === beforeSelection.start
 }
 
-const freezeTransaction = (
+const snapshotTransaction = (
   transaction: MarkdownEditorTransaction,
+  changes: readonly MarkdownEditorChange[],
 ): MarkdownEditorTransaction =>
   Object.freeze({
-    changes: cloneChanges(transaction.changes),
+    changes,
     documentIdentity: transaction.documentIdentity
       ? Object.freeze({ ...transaction.documentIdentity })
       : undefined,
@@ -956,7 +1021,10 @@ export class MarkdownEditorTransactionStore {
     transaction: MarkdownEditorTransaction,
     context: MarkdownEditorDispatchContext = {},
   ): MarkdownEditorStoreMutation {
-    const frozenTransaction = freezeTransaction(transaction)
+    const frozenTransaction = snapshotTransaction(
+      transaction,
+      copyChanges(transaction.changes, this.#value.length),
+    )
     const beforeRevision = this.#revision
     if (
       frozenTransaction.documentIdentity &&
@@ -989,13 +1057,13 @@ export class MarkdownEditorTransactionStore {
       return this.#result(false, 'invalid-external-update', beforeRevision)
     }
 
-    const beforeSelection = this.selection
-    const applied = applyMarkdownEditorChanges(
-      this.#value,
-      frozenTransaction.changes,
-    )
-    if (!applied) return this.#result(false, 'invalid-change', beforeRevision)
-    const positionMap = createMarkdownEditorPositionMap(
+    const beforeSelection = this.#selection
+    const beforeValue = this.#value
+    const nextValue = applyValue(beforeValue, frozenTransaction.changes)
+    if (nextValue === undefined) {
+      return this.#result(false, 'invalid-change', beforeRevision)
+    }
+    const positionMap = createPositionMapFromSnapshot(
       frozenTransaction.changes,
       {
         documentIdentity: this.#documentIdentity,
@@ -1004,36 +1072,33 @@ export class MarkdownEditorTransactionStore {
     )
 
     const nextSelection = frozenTransaction.selection
-      ? normalizeMarkdownEditorSelection(
-          applied.value,
-          frozenTransaction.selection,
-        )
+      ? normalizeMarkdownEditorSelection(nextValue, frozenTransaction.selection)
       : externalUpdate === 'reset'
-        ? normalizeMarkdownEditorSelection(applied.value, {
+        ? normalizeMarkdownEditorSelection(nextValue, {
             direction: 'none',
-            end: applied.value.length,
-            start: applied.value.length,
+            end: nextValue.length,
+            start: nextValue.length,
           })
         : externalUpdate === 'rebase'
           ? (() => {
               const range = positionMap.mapRange(beforeSelection).range
               return normalizeMarkdownEditorSelection(
-                applied.value,
+                nextValue,
                 range
                   ? { ...range, direction: beforeSelection.direction }
                   : {
                       direction: beforeSelection.direction,
-                      end: applied.value.length,
-                      start: applied.value.length,
+                      end: nextValue.length,
+                      start: nextValue.length,
                     },
               )
             })()
-          : normalizeMarkdownEditorSelection(applied.value, beforeSelection)
+          : normalizeMarkdownEditorSelection(nextValue, beforeSelection)
     if (!nextSelection) {
       return this.#result(false, 'invalid-selection', beforeRevision)
     }
 
-    const valueChanged = applied.value !== this.#value
+    const valueChanged = nextValue !== beforeValue
     const selectionChanged = !selectionsEqual(beforeSelection, nextSelection)
     if (
       !valueChanged &&
@@ -1043,7 +1108,7 @@ export class MarkdownEditorTransactionStore {
       return this.#result(true, undefined, beforeRevision, positionMap)
     }
 
-    this.#value = applied.value
+    this.#value = nextValue
     this.#selection = nextSelection
     if (valueChanged) this.#revision += 1
 
@@ -1058,7 +1123,7 @@ export class MarkdownEditorTransactionStore {
       historyChanged = true
       this.#recordHistory(
         frozenTransaction,
-        applied.inverse,
+        beforeValue,
         beforeSelection,
         nextSelection,
         context,
@@ -1103,15 +1168,14 @@ export class MarkdownEditorTransactionStore {
     for (let index = start; index !== end; index += direction) {
       const step = entry.steps[index]!
       const changes = undo ? step.inverse : step.changes
-      const applied = applyMarkdownEditorChanges(nextValue, changes)
-      if (!applied) {
+      const result = applyValue(nextValue, changes)
+      if (result === undefined) {
         const source = undo ? this.#undo : this.#redo
         source.push(entry)
         return this.#result(false, 'invalid-change', beforeRevision)
       }
-      // Position-map creation snapshots these already-frozen history changes.
       stages.push(changes)
-      nextValue = applied.value
+      nextValue = result
     }
 
     const nextSelection = undo ? entry.beforeSelection : entry.afterSelection
@@ -1127,7 +1191,9 @@ export class MarkdownEditorTransactionStore {
         true,
         undefined,
         beforeRevision,
-        composeMarkdownEditorPositionMaps(stages),
+        composeMarkdownEditorPositionMapInstances(
+          stages.map((changes) => createPositionMapFromSnapshot(changes)),
+        ),
       ),
       historyChanged: true,
       selectionChanged,
@@ -1137,18 +1203,26 @@ export class MarkdownEditorTransactionStore {
 
   #recordHistory(
     transaction: MarkdownEditorTransaction,
-    inverse: readonly MarkdownEditorChange[],
+    beforeValue: string,
     beforeSelection: MarkdownEditorResolvedSelection,
     afterSelection: MarkdownEditorResolvedSelection,
     context: MarkdownEditorDispatchContext,
   ) {
     const timestamp = context.now ?? Date.now()
     const mergeDirection = context.mergeDirection ?? 'none'
+    const retainedUnits = retainedUnitsFor(transaction.changes)
+    // An oversized step evicts its entire group and all older entries.
+    if (retainedUnits > HISTORY_RETAINED_UNIT_LIMIT) {
+      this.#undo = []
+      this.#redo = []
+      this.#retainedUnits = 0
+      this.#mergeBlocked = false
+      return
+    }
     const step = Object.freeze({
-      changes: cloneChanges(transaction.changes),
-      inverse: cloneChanges(inverse),
+      changes: transaction.changes,
+      inverse: invertChanges(beforeValue, transaction.changes),
     })
-    const retainedUnits = retainedUnitsFor(step.changes, step.inverse)
     const previous = this.#undo.at(-1)
     const canMerge =
       transaction.history === 'merge' &&
@@ -1241,5 +1315,8 @@ export const toMarkdownEditorTransactionEvent = (
 ): MarkdownEditorTransactionEvent =>
   Object.freeze({
     ...result,
-    transaction: freezeTransaction(transaction),
+    transaction: snapshotTransaction(
+      transaction,
+      freezeChanges(copyChanges(transaction.changes)),
+    ),
   })
