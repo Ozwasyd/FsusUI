@@ -477,9 +477,15 @@ export const composeMarkdownEditorPositionMapInstances = (
   maps: readonly MarkdownEditorPositionMap[],
 ): MarkdownEditorPositionMap => {
   const frozenMaps = Object.freeze([...maps])
+  return composePositionMaps(() => frozenMaps)
+}
+
+const composePositionMaps = (
+  getMaps: () => readonly MarkdownEditorPositionMap[],
+): MarkdownEditorPositionMap => {
   return Object.freeze({
     map(offset: number, association: MarkdownEditorPositionAssociation) {
-      return frozenMaps.reduce(
+      return getMaps().reduce(
         (mapped, positionMap) => positionMap.map(mapped, association),
         offset,
       )
@@ -490,7 +496,7 @@ export const composeMarkdownEditorPositionMapInstances = (
         partiallyDeleted: false,
         range: Object.freeze({ ...range }),
       })
-      for (const positionMap of frozenMaps) {
+      for (const positionMap of getMaps()) {
         if (!mapped.range) return mapped
         const next = positionMap.mapRange(mapped.range)
         mapped = Object.freeze({
@@ -507,7 +513,7 @@ export const composeMarkdownEditorPositionMapInstances = (
         status: 'mapped',
       }
       let partial = false
-      for (const positionMap of frozenMaps) {
+      for (const positionMap of getMaps()) {
         if (current.status === 'deleted') return current
         current = positionMap.rebase(current)
         if (current.status === 'partial') partial = true
@@ -900,6 +906,58 @@ const applyValue = (
     : retainText(result || suffix, value.length)
 }
 
+// Adjacent edits can be replayed as a single splice. Preserve the original
+// stages for mapping and fall back if a skipped edit changed a boundary.
+const replayRun = (
+  value: string,
+  stages: readonly (readonly MarkdownEditorChange[])[],
+): string | undefined => {
+  if (stages.length < 2 || stages[0]!.length !== 1 || stages[1]!.length !== 1)
+    return
+  const first = stages[0]![0]!
+  let { from, to } = first
+  let cursor = from + first.insert.length
+  const forward = stages[1]![0]!.from === cursor
+  const parts = [first.insert]
+  for (let i = 1; i < stages.length; i++) {
+    const step = stages[i]!
+    if (step.length !== 1) return
+    const change = step[0]!
+    // Each internal cut must be safe both before and after the preceding
+    // edit. The side still in the original text rules out a split at both.
+    if (forward) {
+      if (change.from !== cursor) return
+      const next = value.charCodeAt(to)
+      if (next >= 0xdc00 && next <= 0xdfff) return
+      cursor += change.insert.length
+      to += change.to - change.from
+    } else {
+      if (change.to !== from) return
+      const previous = value.charCodeAt(from - 1)
+      if (previous >= 0xd800 && previous <= 0xdbff) return
+      from = change.from
+    }
+    if (change.insert) parts.push(change.insert)
+  }
+  if (!forward) parts.reverse()
+  // The ordinary path still checks both outer endpoints and bounds.
+  return applyValue(value, [{ from, to, insert: parts.join('') }])
+}
+
+const createReplayMap = (
+  stages: readonly (readonly MarkdownEditorChange[])[],
+): MarkdownEditorPositionMap => {
+  // Keep the exact stage order for deleted ranges and anchor affinity.
+  // Most undo and redo consumers only read the new value and selection.
+  let maps: MarkdownEditorPositionMap[] | undefined
+  return composePositionMaps(
+    () =>
+      (maps ??= stages.map((changes) =>
+        createPositionMapFromSnapshot(changes),
+      )),
+  )
+}
+
 export { deriveMarkdownEditorChange } from '@fsusui/wasm/markdown-syntax-identity'
 
 const selectionsEqual = (
@@ -1248,22 +1306,26 @@ export class MarkdownEditorTransactionStore {
     const entry = (undo ? this.#undo : this.#redo).pop()
     if (!entry) return this.#result(false, 'no-history', beforeRevision)
 
-    let nextValue = this.#value
-    const stages: (readonly MarkdownEditorChange[])[] = []
-    const start = undo ? entry.steps.length - 1 : 0
-    const end = undo ? -1 : entry.steps.length
-    const direction = undo ? -1 : 1
-    for (let index = start; index !== end; index += direction) {
-      const step = entry.steps[index]!
-      const changes = undo ? step.inverse : step.changes
-      const result = applyValue(nextValue, changes)
-      if (result === undefined) {
-        const source = undo ? this.#undo : this.#redo
-        source.push(entry)
-        return this.#result(false, 'invalid-change', beforeRevision)
+    const stages = new Array<readonly MarkdownEditorChange[]>(
+      entry.steps.length,
+    )
+    for (let i = 0; i < stages.length; i++) {
+      stages[i] = undo
+        ? entry.steps[stages.length - 1 - i]!.inverse
+        : entry.steps[i]!.changes
+    }
+    let nextValue = replayRun(this.#value, stages)
+    if (nextValue === undefined) {
+      nextValue = this.#value
+      for (const changes of stages) {
+        const result = applyValue(nextValue, changes)
+        if (result === undefined) {
+          const source = undo ? this.#undo : this.#redo
+          source.push(entry)
+          return this.#result(false, 'invalid-change', beforeRevision)
+        }
+        nextValue = result
       }
-      stages.push(changes)
-      nextValue = result
     }
 
     const nextSelection = undo ? entry.beforeSelection : entry.afterSelection
@@ -1275,14 +1337,7 @@ export class MarkdownEditorTransactionStore {
     destination.push(entry)
     this.breakMergeGroup()
     return {
-      ...this.#result(
-        true,
-        undefined,
-        beforeRevision,
-        composeMarkdownEditorPositionMapInstances(
-          stages.map((changes) => createPositionMapFromSnapshot(changes)),
-        ),
-      ),
+      ...this.#result(true, undefined, beforeRevision, createReplayMap(stages)),
       historyChanged: true,
       selectionChanged,
       valueChanged: true,

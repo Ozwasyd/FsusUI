@@ -164,6 +164,186 @@ describe('Markdown editor transaction snapshots', () => {
     expect(store.redo().value).toBe('ab+++')
   })
 
+  it('replays adjacent replacements of unequal widths and maps all intermediate cuts', () => {
+    const store = new MarkdownEditorTransactionStore('Xab🙂cdZ')
+    const changes = [
+      { from: 1, to: 2, insert: 'A1' },
+      { from: 3, to: 4, insert: '' },
+      { from: 3, to: 5, insert: '中' },
+      { from: 4, to: 5, insert: 'C' },
+    ]
+    for (const [i, change] of changes.entries()) {
+      const cursor = change.from + change.insert.length
+      expect(
+        store.dispatch(
+          {
+            changes: [change],
+            origin: 'input',
+            history: 'merge',
+            selection: { start: cursor, end: cursor },
+          },
+          { now: i, mergeDirection: 'forward' },
+        ).accepted,
+      ).toBe(true)
+    }
+    expect(store.history.undoDepth).toBe(1)
+    expect(store.value).toBe('XA1中CdZ')
+    expect(store.undo().value).toBe('Xab🙂cdZ')
+    const redo = store.redo()
+    expect(redo.value).toBe('XA1中CdZ')
+    const expected = composeMarkdownEditorPositionMaps(
+      changes.map((change) => [change]),
+    )
+    for (const start of [0, 1, 2, 3, 5, 6, 7]) {
+      const anchor = { start, end: start + 1 }
+      expect(redo.positionMap!.mapRange(anchor)).toEqual(
+        expected.mapRange(anchor),
+      )
+    }
+    const prefix = { start: 0, end: 1 }
+    expect(redo.positionMap!.rebase(prefix)).toEqual(expected.rebase(prefix))
+    for (const map of [expected, redo.positionMap!]) {
+      expect(() => map.rebase({ start: 5, end: 6 })).toThrow(
+        'remap start 5 is outside the map',
+      )
+    }
+  })
+
+  it('replays a batch followed by nonadjacent edits in one merge group', () => {
+    const store = new MarkdownEditorTransactionStore('abcd')
+    const steps = [
+      [
+        { from: 0, to: 0, insert: '<' },
+        { from: 4, to: 4, insert: '>' },
+      ],
+      [{ from: 2, to: 3, insert: 'B' }],
+      [{ from: 4, to: 5, insert: 'D' }],
+    ]
+    for (const [i, changes] of steps.entries()) {
+      const cursor = i === 0 ? 2 : i === 1 ? 4 : 5
+      expect(
+        store.dispatch(
+          {
+            changes,
+            origin: 'input',
+            history: 'merge',
+            selection: { start: cursor, end: cursor },
+          },
+          { now: i, mergeDirection: 'forward' },
+        ).accepted,
+      ).toBe(true)
+    }
+    expect(store.history.undoDepth).toBe(1)
+    expect(store.undo().value).toBe('abcd')
+    const redo = store.redo()
+    expect(redo.value).toBe('<aBcD>')
+    const expected = composeMarkdownEditorPositionMaps(steps)
+    expect(redo.positionMap!.mapRange({ start: 0, end: 4 })).toEqual(
+      expected.mapRange({ start: 0, end: 4 }),
+    )
+  })
+
+  it.each(['typing', 'backspace', 'delete'] as const)(
+    'replays adjacent %s as one history entry without losing intermediate positions',
+    (kind) => {
+      const pieces = ['A', '🙂', 'ab', '👩🏽‍💻', 'Q']
+      const text = pieces.join('')
+      const filled = `x${text}y`
+      const original = kind === 'typing' ? 'xy' : filled
+      const result = kind === 'typing' ? filled : 'xy'
+      const store = new MarkdownEditorTransactionStore(original)
+      const forward: MarkdownEditorChange[][] = []
+      const inverse: MarkdownEditorChange[][] = []
+      let cursor = kind === 'backspace' ? text.length + 1 : 1
+      const direction = kind === 'backspace' ? 'backward' : 'forward'
+      if (kind === 'backspace') pieces.reverse()
+      for (const [i, part] of pieces.entries()) {
+        const from = kind === 'backspace' ? cursor - part.length : cursor
+        const to = kind === 'delete' ? cursor + part.length : cursor
+        const insert = kind === 'typing' ? part : ''
+        const change = { from, to, insert }
+        cursor = from + insert.length
+        const edit = store.dispatch(
+          {
+            changes: [change],
+            origin: 'input',
+            history: 'merge',
+            selection: { start: cursor, end: cursor },
+          },
+          { mergeDirection: direction, now: i * 5 },
+        )
+        expect(edit.accepted).toBe(true)
+        forward.push([change])
+        inverse.unshift([
+          { from, to: cursor, insert: kind === 'typing' ? '' : part },
+        ])
+      }
+      expect(store.history.undoDepth).toBe(1)
+      expect(store.value).toBe(result)
+      const undo = store.undo()
+      expect(undo.value).toBe(original)
+      const redo = store.redo()
+      expect(redo.value).toBe(result)
+      expect(store.undo().value).toBe(original)
+      store.reset('after')
+      for (const [replay, steps] of [
+        [undo, inverse],
+        [redo, forward],
+      ] as const) {
+        const expected = composeMarkdownEditorPositionMaps(steps)
+        const map = replay.positionMap!
+        expect(Object.isFrozen(map)).toBe(true)
+        for (let i = 0; i <= filled.length; i++) {
+          expect(map.map(i, -1)).toBe(expected.map(i, -1))
+          expect(map.map(i, 1)).toBe(expected.map(i, 1))
+          const range = { start: i, end: filled.length }
+          expect(map.mapRange(range)).toEqual(expected.mapRange(range))
+        }
+        expect(map.rebase({ start: 0, end: 1 })).toEqual(
+          expected.rebase({ start: 0, end: 1 }),
+        )
+        expect(() => map.map(-1, 1)).toThrow(RangeError)
+      }
+    },
+  )
+
+  it.each([
+    ['inside a pair', 'a😃b'],
+    ['after joining two surrogate halves', 'a\ud800X\udc00b'],
+    ['outside the new value', 'ab'],
+  ])(
+    'keeps a merged entry when a skipped edit makes an intermediate cut invalid %s',
+    (_, replacement) => {
+      const store = new MarkdownEditorTransactionStore('ab')
+      for (let i = 1; i <= 2; i++) {
+        store.dispatch(
+          {
+            changes: [{ from: i, to: i, insert: '+' }],
+            history: 'merge',
+            origin: 'input',
+            selection: { start: i + 1, end: i + 1 },
+          },
+          { now: i, mergeDirection: 'forward' },
+        )
+      }
+      const replace = (insert: string) =>
+        store.dispatch({
+          changes: [{ from: 0, to: store.value.length, insert }],
+          origin: 'programmatic',
+          history: 'skip',
+        })
+      expect(replace(replacement).accepted).toBe(true)
+      expect(store.undo()).toMatchObject({
+        accepted: false,
+        reason: 'invalid-change',
+        value: replacement,
+        history: { undoDepth: 1, redoDepth: 0 },
+      })
+      expect(replace('x12y').accepted).toBe(true)
+      expect(store.undo().value).toBe('xy')
+    },
+  )
+
   it('keeps edits at the history limit and evicts all entries for one oversized edit', () => {
     const before = 'x'.repeat(500_000)
     const store = new MarkdownEditorTransactionStore(before)
