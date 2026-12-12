@@ -111,4 +111,50 @@ describe('Markdown editor grapheme selection', () => {
     ).toBe(3)
     expect(segment).not.toHaveBeenCalled()
   })
+
+  it('segments a short unbroken cluster only once', () => {
+    const value = `a${'\u0301'.repeat(47)}`
+    const segment = vi.spyOn(Intl.Segmenter.prototype, 'segment')
+    const result = normalizeMarkdownEditorSelection(value, {
+      start: 12,
+      end: 12,
+    })
+    expect(result).toEqual({ start: 0, end: 0, direction: 'none' })
+    expect(segment.mock.calls.length).toBeLessThanOrEqual(1)
+  })
+
+  it('reads each validated endpoint once even for a backward range', () => {
+    const start = vi.fn(() => 2)
+    const end = vi.fn(() => 4)
+    const result = normalizeMarkdownEditorSelection('x😀e\u0301z', {
+      direction: 'backward',
+      get start() {
+        return start()
+      },
+      get end() {
+        return end()
+      },
+    })
+    expect(result).toEqual({ start: 1, end: 5, direction: 'backward' })
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(end).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves clamping, signed zero and rejection of non-integral endpoints', () => {
+    const value = '文\r\né'
+    expect(
+      normalizeMarkdownEditorSelection(value, { start: -0, end: 0 }),
+    ).toEqual({ start: 0, end: 0, direction: 'none' })
+    expect(
+      normalizeMarkdownEditorSelection(value, { start: -9, end: 99 }),
+    ).toEqual({ start: 0, end: 4, direction: 'none' })
+    for (const n of [NaN, Infinity, -Infinity, 1.5]) {
+      expect(
+        normalizeMarkdownEditorSelection(value, { start: n, end: n }),
+      ).toBeUndefined()
+      expect(
+        normalizeMarkdownEditorSelection(value, { start: 0, end: n }),
+      ).toBeUndefined()
+    }
+  })
 })
