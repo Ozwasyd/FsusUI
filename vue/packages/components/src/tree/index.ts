@@ -257,19 +257,72 @@ export const FsusTree = defineComponent({
     const visibleRows = computed(() => {
       const roots = props.data
       const q = props.filterText.trim().toLowerCase()
-      // Before expansion or filtering, each virtual row is exactly one root.
-      if (
-        props.height !== undefined &&
-        roots.length > props.virtualThreshold &&
-        expandedSet.value.size === 0 &&
-        !q
-      ) {
+      if (props.height !== undefined && !q) {
+        // Expanded parents split sibling arrays into contiguous runs in the visible order.
+        const expanded = expandedSet.value
+        let remaining = expanded.size
+        let length = 0
+        const runs: Array<{
+          nodes: FsusTreeNode[]
+          parentId: string | number | null
+          depth: number
+          offset: number
+          end: number
+        }> = []
+
+        const visit = (nodes: FsusTreeNode[], depth: number, parentId: string | number | null) => {
+          let start = 0
+          const append = (end: number) => {
+            if (end === start) return
+            const offset = length - start
+            length += end - start
+            runs.push({ nodes, parentId, depth, offset, end: length })
+            start = end
+          }
+          if (remaining > 0) {
+            let index = 0
+            for (const node of nodes) {
+              index += 1
+              if (!expanded.has(node.id)) continue
+              remaining -= 1
+              const kids = getNodeChildren(node)
+              if (kids.length > 0) {
+                append(index)
+                visit(kids, depth + 1, node.id)
+              }
+              // Unique node ids let us skip the tail once every expanded key is accounted for.
+              if (remaining === 0) break
+            }
+          }
+          append(nodes.length)
+        }
+        visit(roots, 0, null)
+        const runAt = (i: number) => {
+          let left = 0
+          let right = runs.length - 1
+          while (left < right) {
+            const mid = (left + right) >>> 1
+            if (runs[mid]!.end <= i) left = mid + 1
+            else right = mid
+          }
+          return runs[left]!
+        }
         return {
-          length: roots.length,
-          nodeAt: (i: number) => roots[i]!,
+          length,
+          nodeAt: (i: number) => {
+            const run = runAt(i)
+            return run.nodes[i - run.offset]!
+          },
           at: (i: number) => {
-            const node = roots[i]!
-            return makeRow(node, null, 0, false, getNodeChildren(node).length)
+            const run = runAt(i)
+            const node = run.nodes[i - run.offset]!
+            return makeRow(
+              node,
+              run.parentId,
+              run.depth,
+              expanded.has(node.id),
+              getNodeChildren(node).length,
+            )
           },
         }
       }
