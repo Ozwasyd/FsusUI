@@ -698,8 +698,8 @@ export const flattenTreeRows = (
   }
   const out: TableFlatRow[] = []
   const walk = (list: Record<string, any>[], depth: number, prefix: string) => {
-    for (let idx = 0; idx < list.length; idx += 1) {
-      const row = list[idx]!
+    let idx = 0
+    for (const row of list) {
       const key = row[rowKey] ?? `${prefix}${idx}`
       const kids = row[childrenKey]
       const hasChildren = Array.isArray(kids) && kids.length > 0
@@ -708,6 +708,7 @@ export const flattenTreeRows = (
       if (treeExpanded) {
         walk(kids, depth + 1, `${key}-`)
       }
+      idx += 1
     }
   }
   walk(rows, 0, '')

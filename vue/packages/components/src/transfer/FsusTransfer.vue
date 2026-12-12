@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowReactive } from 'vue'
 import { useFsusLocale } from '@fsusui/core'
 import { FsusIconArrowLeft, FsusIconArrowRight } from '@fsusui/icons'
 import FsusButton from '../button/button-base.vue'
@@ -29,8 +29,8 @@ const leftQuery = ref('')
 const rightQuery = ref('')
 const leftScrollTop = ref(0)
 const rightScrollTop = ref(0)
-const leftCheckedSet = shallowRef<Set<string | number>>(new Set())
-const rightCheckedSet = shallowRef<Set<string | number>>(new Set())
+const leftCheckedSet = shallowReactive(new Set<string | number>())
+const rightCheckedSet = shallowReactive(new Set<string | number>())
 
 const VIRTUAL_THRESHOLD = 80
 const ITEM_HEIGHT = 32
@@ -39,10 +39,9 @@ const OVERSCAN = 6
 
 const targetSet = computed(() => new Set(model.value))
 
+const searching = computed(() => filterable && Boolean(leftQuery.value || rightQuery.value))
 const indexedData = computed(() =>
-  filterable
-    ? data.map((item) => ({ item, lowerLabel: item.label.toLowerCase() }))
-    : null,
+  data.map((item) => ({ item, lowerLabel: item.label.toLowerCase() })),
 )
 
 const partitioned = computed(() => {
@@ -51,7 +50,7 @@ const partitioned = computed(() => {
   const srcIndexed: Array<{ item: FsusTransferItem; lowerLabel: string }> = []
   const tgtIndexed: Array<{ item: FsusTransferItem; lowerLabel: string }> = []
   const tSet = targetSet.value
-  const indexed = indexedData.value
+  const indexed = searching.value ? indexedData.value : null
   if (indexed) {
     for (let i = 0; i < indexed.length; i += 1) {
       const entry = indexed[i]!
@@ -64,8 +63,7 @@ const partitioned = computed(() => {
       }
     }
   } else {
-    for (let i = 0; i < data.length; i += 1) {
-      const item = data[i]!
+    for (const item of data) {
       if (tSet.has(item.key)) tgt.push(item)
       else src.push(item)
     }
@@ -87,6 +85,7 @@ let lastRightFilter: {
 
 const sourceItems = computed(() => {
   const q = leftQuery.value.toLowerCase()
+  if (!q && targetSet.value.size === 0) return data
   const base = partitioned.value.src
   if (!q) return base
   const indexed = partitioned.value.srcIndexed
@@ -110,6 +109,7 @@ const sourceItems = computed(() => {
 })
 
 const targetItems = computed(() => {
+  if (targetSet.value.size === 0) return []
   const q = rightQuery.value.toLowerCase()
   const base = partitioned.value.tgt
   if (!q) return base
@@ -164,27 +164,24 @@ const onRightScroll = (e: Event) => {
 
 const toggleKey = (side: 'left' | 'right', key: string | number) => {
   const bucket = side === 'left' ? leftCheckedSet : rightCheckedSet
-  const next = new Set(bucket.value)
-  if (next.has(key)) next.delete(key)
-  else next.add(key)
-  bucket.value = next
+  if (bucket.has(key)) bucket.delete(key)
+  else bucket.add(key)
 }
 
 const moveRight = () => {
-  if (leftCheckedSet.value.size === 0) return
+  if (leftCheckedSet.size === 0) return
   const nextSet = new Set(model.value)
-  for (const key of leftCheckedSet.value) nextSet.add(key)
+  for (const key of leftCheckedSet) nextSet.add(key)
   const next = Array.from(nextSet)
-  leftCheckedSet.value = new Set()
+  leftCheckedSet.clear()
   model.value = next
   emit('change', next)
 }
 
 const moveLeft = () => {
-  if (rightCheckedSet.value.size === 0) return
-  const removeSet = rightCheckedSet.value
-  const next = model.value.filter((k) => !removeSet.has(k))
-  rightCheckedSet.value = new Set()
+  if (rightCheckedSet.size === 0) return
+  const next = model.value.filter((k) => !rightCheckedSet.has(k))
+  rightCheckedSet.clear()
   model.value = next
   emit('change', next)
 }

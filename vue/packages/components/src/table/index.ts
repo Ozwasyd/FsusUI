@@ -168,8 +168,12 @@ export const FsusTable = defineComponent({
       sortTableRows(filteredData.value, state.sortKey.value, state.sortOrder.value),
     )
     const hasTreeData = computed(() => hasTreeChildren(props.data, props.childrenKey))
+    // With all roots collapsed, the visible slice maps directly to sorted root rows.
+    const needsFlatRows = computed(
+      () => hasTreeData.value && (props.showSummary || state.treeExpandedKeys.value.size > 0),
+    )
     const flatRows = computed(() =>
-      hasTreeData.value
+      needsFlatRows.value
         ? flattenTreeRows(
             sortedData.value,
             props.rowKey,
@@ -179,9 +183,7 @@ export const FsusTable = defineComponent({
           )
         : [],
     )
-    const totalRowCount = computed(() =>
-      hasTreeData.value ? flatRows.value.length : sortedData.value.length,
-    )
+    const totalRowCount = computed(() => flatRows.value.length || sortedData.value.length)
 
     const isVirtualized = computed(() =>
       isTableVirtualized({
@@ -216,7 +218,7 @@ export const FsusTable = defineComponent({
     const { allSelected, toggleAll } = state.createSelectionHelpers(
       flatRows,
       sortedData,
-      hasTreeData,
+      needsFlatRows,
     )
 
     const summaryValues = computed(() => {
@@ -239,7 +241,7 @@ export const FsusTable = defineComponent({
 
     const visibleRows = computed(() => {
       const slice = visibleSlice.value
-      if (hasTreeData.value) {
+      if (needsFlatRows.value) {
         const allFlat = flatRows.value
         return slice.start === 0 && slice.end === allFlat.length
           ? allFlat
@@ -247,16 +249,18 @@ export const FsusTable = defineComponent({
       }
       const sorted = sortedData.value
       const rk = props.rowKey
+      const ck = hasTreeData.value ? props.childrenKey : null
       const count = Math.max(0, slice.end - slice.start)
       const rows = new Array<ReturnType<typeof flattenTreeRows>[number]>(count)
       for (let i = 0; i < count; i += 1) {
         const idx = slice.start + i
         const row = sorted[idx]!
+        const children = ck === null ? undefined : row[ck]
         rows[i] = {
           row,
           key: row[rk] ?? String(idx),
           depth: 0,
-          hasChildren: false,
+          hasChildren: Array.isArray(children) && children.length > 0,
           treeExpanded: false,
         }
       }
