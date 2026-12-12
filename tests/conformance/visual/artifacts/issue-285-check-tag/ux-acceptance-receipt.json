@@ -1,8 +1,8 @@
 {
   "schema": "fsusui-design-conformance.ux-acceptance-receipt.v2",
-  "classificationReceiptDigest": "ad83fee7dd9746de3513c5eb8388d211c0328739ce25b7097e52318cb63d6f44",
-  "candidateSha": "6f6748bb72cce029f8212076e2fe994a9080fecc",
-  "candidateDigest": "15bed42f8ee901b00b0da9b0f759c8d40372c52df371c2955aa0e29b2244e32d",
+  "classificationReceiptDigest": "dcc989d5eb4b77d0eb837ec3387120aa2c3edf7c54c4fca602680ba65cdb7953",
+  "candidateSha": "1aa2161deee41acb2a67807f8e805ffa816d74e9",
+  "candidateDigest": "2fccbd327cc9f710e3c4a8697bffae3e7a2b823b7f5f01648c2ea5cd5faef50a",
   "verificationClass": "ux-path",
   "requiredSkillDigests": [
     "c88357a6ba0340000bae5839daeb67a3cd2722e8242cf7e0148006c3610a44fe"
@@ -13,9 +13,9 @@
     "c5d43303e89931346f9d634dd592ecb54418d15a74ae923f72e52795a115544e",
     "0bd20f9ae6997aa9b7daeb0cec2f558738565bd0932828617aea2f5b84626042"
   ],
-  "activeBaselineIdentityDigest": "aac9217ea48eda055dcb626b0d1f0d353fb68634df963ea9badcdd6794576eaa",
+  "activeBaselineIdentityDigest": "8c4a3b7e7681a07ac87312c5af26f8d695fc19ceccc8b6f48a934eca898e70e1",
   "domainPolicyDigest": "620c4f746c1f259e3b640044975ad2878b7913806038706f7991bee9d72104d3",
-  "independenceEvidenceDigest": "6519d9e07f1fb4f977f6c4c10a890f7b8da37df5adc43cae1b9520375beac73b",
+  "independenceEvidenceDigest": "2fd5ac6c6770f7b39db3ce26908a15607d312d97790d5da6e1de891c15e8d412",
   "modifiedPaths": [],
   "productionFixture": true,
   "viewportStateMatrix": [
@@ -63,5 +63,5 @@
   ],
   "blockers": [],
   "status": "accepted",
-  "receiptDigest": "7d88ce56a7609b3862ca347abf0d9a7030417eb132cfbffe69c03ec241cbb6b2"
+  "receiptDigest": "d996899217fc9d0673515a937c0eb94cd94527a9d2bcb5d967e3736347684fc7"
 }

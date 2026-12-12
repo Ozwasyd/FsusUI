@@ -1,17 +1,17 @@
 {
   "schema": "fsusui-independent-ux-review.v1",
   "issue": 285,
-  "candidateSha": "6f6748bb72cce029f8212076e2fe994a9080fecc",
+  "candidateSha": "1aa2161deee41acb2a67807f8e805ffa816d74e9",
   "reviewMode": "read-only-rendered-evidence-inspection",
   "modifiedPaths": [],
   "productionFixture": true,
   "identity": {
-    "executionId": "conformance-v2-check-tag-fc56ba44891bf336b99860614be89eb8aaeaefb3",
+    "executionId": "conformance-v2-check-tag-b83a2755b8645fe480d81097a388902a78911ec4",
     "checkpoint": "check-tag-after-pointer-keyboard",
-    "candidate": "fc56ba44891bf336b99860614be89eb8aaeaefb3",
-    "contractHash": "4452b8c2795403bd155939cc46f777f44db486d18ab908ad2ce248e9fbf6bc20",
+    "candidate": "b83a2755b8645fe480d81097a388902a78911ec4",
+    "contractHash": "5689bfa5535e68df2b1018d2982ad4835b53710341486985d206720d62d65bbe",
     "webBaselineHash": "2dea20d942b10cc64aea19326a519526da9e7aa9c1b6b4c74973240aa5357b6f",
-    "avaloniaBaselineHash": "90ab7b8175bee786dd5eb1a4d3f2d6436fd17c3587d87deff11b25a8b388d9eb",
+    "avaloniaBaselineHash": "d2ee8ce211f9c5fd5e02c2f586dfba2cba705d4b879b8adfe3f3b70f5e1ef8fa",
     "scenario": "scenario.v2.fsus-check-tag.real-interaction-trace",
     "contract": "component-v2.fsus-check-tag",
     "documentId": "check-tag-state",
@@ -111,12 +111,12 @@
     }
   ],
   "observations": [
-    "An independent review inspected both Linux production captures from pull request #1190, Quality Gates run 48978422581, dotnet-package-conformance-failure artifact.",
-    "GitHub tested synthetic merge fc56ba44891bf336b99860614be89eb8aaeaefb3. Its tree 123a81961305ab9275ae7cb9c98104129ccc1f8c matches candidate 6f6748bb72cce029f8212076e2fe994a9080fecc.",
-    "The manifests reference contract 4452b8c2795403bd155939cc46f777f44db486d18ab908ad2ce248e9fbf6bc20, Web baseline 2dea20d942b10cc64aea19326a519526da9e7aa9c1b6b4c74973240aa5357b6f, Avalonia baseline 90ab7b8175bee786dd5eb1a4d3f2d6436fd17c3587d87deff11b25a8b388d9eb, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
-    "Both fresh CheckTag images match the tracked controls byte for byte. The light-theme Linux runs with reduced motion end at revision 2. The Web crop is 75 × 24 in a 1280 × 1100 viewport and does not show the full outer perimeter. The Avalonia capture covers a 960 × 720 window. This evidence covers CheckTag interaction only, separate from the Tree and TreeSelect comparisons.",
-    "web-a11y/manifest.json SHA-256 dc336ed2a740e5e6ea2c28731d7f3feb2b7ee72dd3dbeb4e02bddf87107e721c",
-    "avalonia.json SHA-256 5e1b82e2623d5ee5ee798681e25d1508e2b293bdcf3830020bb0ba54c02144ba"
+    "An independent review inspected both Linux production captures from pull request #1191, Quality Gates run 48980571133, dotnet-package-conformance-failure artifact.",
+    "GitHub tested synthetic merge b83a2755b8645fe480d81097a388902a78911ec4. Its tree 9bfedd8afe6348f8ad767120d551cea16a31bbbd matches candidate 1aa2161deee41acb2a67807f8e805ffa816d74e9.",
+    "The manifests reference contract 5689bfa5535e68df2b1018d2982ad4835b53710341486985d206720d62d65bbe, Web baseline 2dea20d942b10cc64aea19326a519526da9e7aa9c1b6b4c74973240aa5357b6f, Avalonia baseline d2ee8ce211f9c5fd5e02c2f586dfba2cba705d4b879b8adfe3f3b70f5e1ef8fa, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
+    "The fresh Linux light-theme CheckTag PNGs match both tracked controls byte for byte. The 75 × 24 Web crop in a 1280 × 1100 viewport excludes the full outer perimeter. Avalonia uses a 960 × 720 window. The evidence covers CheckTag pointer and keyboard interaction with reduced motion. The Markdown editor is covered separately.",
+    "web-a11y/manifest.json SHA-256 14e4f5319dcef477ad37abd71308eff246c77e975320bafb7b39635051cbd2b9",
+    "avalonia.json SHA-256 75078d37a078ee56f46264816192e0d0e00cecbb84c50205dd385b524c561a8a"
   ],
   "limitations": [
     "The review covers the light, default density, zh-CN, left-to-right, reduced-motion CheckTag checkpoint. It provides checkpoint evidence for the separate CI gate.",
@@ -125,7 +125,7 @@
   ],
   "blockers": [],
   "status": "accepted",
-  "classificationReceiptDigest": "ad83fee7dd9746de3513c5eb8388d211c0328739ce25b7097e52318cb63d6f44",
-  "candidateDigest": "15bed42f8ee901b00b0da9b0f759c8d40372c52df371c2955aa0e29b2244e32d",
-  "receiptDigest": "ad7d05bd49b348ebd2fa6aa0a314719cb85c7b12b322c1ad4b64b05dc95fa800"
+  "classificationReceiptDigest": "dcc989d5eb4b77d0eb837ec3387120aa2c3edf7c54c4fca602680ba65cdb7953",
+  "candidateDigest": "2fccbd327cc9f710e3c4a8697bffae3e7a2b823b7f5f01648c2ea5cd5faef50a",
+  "receiptDigest": "39f769b45df1122d32eb99c775d920b3db15a904dcf438c308b4879d5a98ccd8"
 }
