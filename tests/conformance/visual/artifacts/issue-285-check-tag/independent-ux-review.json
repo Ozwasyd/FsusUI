@@ -1,17 +1,17 @@
 {
   "schema": "fsusui-independent-ux-review.v1",
   "issue": 285,
-  "candidateSha": "003c20aabaa4f297e69e1b2dd9bc23a6e390279b",
+  "candidateSha": "4d7a53b6d202d3ed657bbf2b532f79a22314838b",
   "reviewMode": "read-only-rendered-evidence-inspection",
   "modifiedPaths": [],
   "productionFixture": true,
   "identity": {
-    "executionId": "conformance-v2-check-tag-cd2375bfcf741dccab732113b46e23976f808148",
+    "executionId": "conformance-v2-check-tag-3113c200f75b96fb0aa2e4818ff9cf913f57b5f6",
     "checkpoint": "check-tag-after-pointer-keyboard",
-    "candidate": "cd2375bfcf741dccab732113b46e23976f808148",
-    "contractHash": "c09042741ce9e3571388049ea225e2160f4dea56dedcbdcd06979137d22f35ca",
-    "webBaselineHash": "be75b4b218ff6f470daf8b9505e4ff8c520d331f81394bada02ee6a712ab15c1",
-    "avaloniaBaselineHash": "8d4935d7aae61e534c24f354c6c66c185f1a4e6c322fc727b95727ec1313e4b0",
+    "candidate": "3113c200f75b96fb0aa2e4818ff9cf913f57b5f6",
+    "contractHash": "96e556c9a6da0965b78ca7856432af897ff6334b16820e5c484c38f0673f9e15",
+    "webBaselineHash": "ecaea4acc788261ce304e2558de305b8dd00a152bcad7c18103146b1f5109e9c",
+    "avaloniaBaselineHash": "cfc96b871816658b4616b14bbef1127129b09071ec62d367ad3143ea6a3a181b",
     "scenario": "scenario.v2.fsus-check-tag.real-interaction-trace",
     "contract": "component-v2.fsus-check-tag",
     "documentId": "check-tag-state",
@@ -111,12 +111,12 @@
     }
   ],
   "observations": [
-    "An independent review inspected both Linux production captures from pull request #1184, Quality Gates run 48962933903, dotnet-package-conformance-failure artifact.",
-    "GitHub tested synthetic merge cd2375bfcf741dccab732113b46e23976f808148. Its tree 22c432ee7e623f2cdb95515b8cc5894328c56306 matches candidate 003c20aabaa4f297e69e1b2dd9bc23a6e390279b.",
-    "The manifests reference contract c09042741ce9e3571388049ea225e2160f4dea56dedcbdcd06979137d22f35ca, Web baseline be75b4b218ff6f470daf8b9505e4ff8c520d331f81394bada02ee6a712ab15c1, Avalonia baseline 8d4935d7aae61e534c24f354c6c66c185f1a4e6c322fc727b95727ec1313e4b0, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
-    "Both PNGs match the tracked CheckTag evidence byte for byte. The 75 × 24 Web element crop shows the corners but excludes the full outer perimeter. The 960 × 720 Avalonia capture shows the whole window.",
-    "web-a11y/manifest.json SHA-256 27e49bd02d993fd69413a5d090218a7d2e1514591dcb35cca1d426d666f13f2d",
-    "avalonia.json SHA-256 96e18cc8f9fb29f0a9fd12e960aaf326f54bde126e03f1c0cca2e5f2bf8ef627"
+    "An independent review inspected both Linux production captures from pull request #1185, Quality Gates run 48965320705, dotnet-package-conformance-failure artifact.",
+    "GitHub tested synthetic merge 3113c200f75b96fb0aa2e4818ff9cf913f57b5f6. Its tree 30d48b142fb18dc61fc0188185012343949b3451 matches candidate 4d7a53b6d202d3ed657bbf2b532f79a22314838b.",
+    "The manifests reference contract 96e556c9a6da0965b78ca7856432af897ff6334b16820e5c484c38f0673f9e15, Web baseline ecaea4acc788261ce304e2558de305b8dd00a152bcad7c18103146b1f5109e9c, Avalonia baseline cfc96b871816658b4616b14bbef1127129b09071ec62d367ad3143ea6a3a181b, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
+    "Both PNGs match the tracked CheckTag evidence byte for byte. The 75 × 24 Web element crop shows the corners but excludes the full outer perimeter. The 960 × 720 Avalonia capture shows the whole window. Both manifests report a focused, unchecked control after toggling on and off in reduced motion.",
+    "web-a11y/manifest.json SHA-256 0024208303b566d7cd33e7554714aa2326cc5d4822eed84fde1e52c1b4a3279a",
+    "avalonia.json SHA-256 3138583ad26ff373df64ec8a0bbd0c2ba27ac8da3bb0f0ec8226c0492436586a"
   ],
   "limitations": [
     "The review covers the light, default density, zh-CN, left-to-right, reduced-motion CheckTag checkpoint. It provides checkpoint evidence for the separate CI gate.",
@@ -125,7 +125,7 @@
   ],
   "blockers": [],
   "status": "accepted",
-  "classificationReceiptDigest": "cf1a057b093cc1caf83593eca546bb0dc3a7037ca660c2feb14fdb6020f603fa",
-  "candidateDigest": "3ef9810828cd3aff9e57abb5101a7e70fa27d2a6eeefa9fa494a7941ede30b7a",
-  "receiptDigest": "65184adee2978d8c8ceab16f1daf0203e5d7d451826849c2cc4cfcbf0e7b513d"
+  "classificationReceiptDigest": "4e6a9997d6a777070e47fe81d75114977f6336529f823bc50f877a37580012f4",
+  "candidateDigest": "b8bac978beea2b07c0ac57dd8bfab32db0361307d4fe7e3c60f1b63afb9788f5",
+  "receiptDigest": "0623699eebf6c891d6c1e77a754959dd5db6ef79cefa85caa3c971c35072b122"
 }
