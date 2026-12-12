@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { h, nextTick, reactive, ref } from 'vue'
+import { h, markRaw, nextTick, reactive, ref, shallowReactive } from 'vue'
 import { FsusSelect, FsusTransfer, FsusTree } from '../index'
 
 // Mount through a parent so Test Utils' recursive prop inspection does not read the list.
@@ -149,6 +149,97 @@ describe('Large list initial rendering', () => {
     data[1]!.label = 'Renamed'
     await nextTick()
     expect(left!.text()).toContain('Renamed')
+    wrapper.unmount()
+  })
+
+  it('tracks Transfer key changes, labels and source order while searching and moving', async () => {
+    const data = reactive(
+      Array.from({ length: 4096 }, (_, key) => ({ key, label: `File ${key}`, disabled: false })),
+    )
+    const model = ref([2049, 2, 1, 2, 9999])
+    const wrapper = mount(() =>
+      h(FsusTransfer, { data, filterable: true, modelValue: model.value }),
+    )
+    const [left, right] = wrapper.findAll('.fsus-transfer__panel')
+    const labels = () => right!.findAll('.fsus-checkbox').map((item) => item.text())
+    expect(labels()).toEqual(['File 1', 'File 2', 'File 2049'])
+    expect(left!.get('.fsus-transfer__count').text()).toBe('0/4093')
+
+    const search = right!.get('input[type="search"]')
+    await search.setValue('file 2')
+    expect(labels()).toEqual(['File 2', 'File 2049'])
+    data[2]!.key = 7000
+    await nextTick()
+    expect(labels()).toEqual(['File 2049'])
+    data[2049]!.label = 'Updated'
+    data[2]!.disabled = true
+    model.value = [2049, 7000]
+    await nextTick()
+    expect(labels()).toEqual(['File 2'])
+    expect(right!.get('input[type="checkbox"]').attributes('disabled')).toBeDefined()
+    await search.setValue('')
+    expect(labels()).toEqual(['File 2', 'Updated'])
+    data.reverse()
+    await nextTick()
+    expect(labels()).toEqual(['Updated', 'File 2'])
+    data.splice(4093, 1, { key: 7000, label: 'Replacement', disabled: false })
+    await nextTick()
+    expect(labels()).toEqual(['Updated', 'Replacement'])
+    wrapper.unmount()
+  })
+
+  it.each(['plain', 'shallow', 'marked'] as const)(
+    'reads untracked Transfer keys on model changes with %s data',
+    async (mode) => {
+      const rows = Array.from({ length: 2048 }, (_, key) => ({ key, label: `File ${key}` }))
+      if (mode === 'marked') markRaw(rows[1]!)
+      const data =
+        mode === 'marked' ? reactive(rows) : mode === 'shallow' ? shallowReactive(rows) : rows
+      const model = ref([1])
+      const wrapper = mount(() =>
+        h(FsusTransfer, { data, filterable: true, modelValue: model.value }),
+      )
+      const right = wrapper.findAll('.fsus-transfer__panel')[1]!
+      expect(right.text()).toContain('File 1')
+      rows[1]!.key = 8000
+      model.value = [1]
+      await nextTick()
+      expect(right.find('.fsus-checkbox').exists()).toBe(false)
+      await right.get('input[type="search"]').setValue('FILE 1')
+      model.value = [8000]
+      await nextTick()
+      expect(right.get('.fsus-checkbox').text()).toBe('File 1')
+      rows[1]!.key = 8001
+      model.value = [8000]
+      await nextTick()
+      expect(right.find('.fsus-checkbox').exists()).toBe(false)
+      wrapper.unmount()
+    },
+  )
+
+  it('does not rescan distant reactive keys when only Transfer membership changes', async () => {
+    const data = reactive(
+      Array.from({ length: 4096 }, (_, key) => ({ key, label: `File ${key}` })),
+    )
+    const lastKey = vi.fn(() => 4095)
+    Object.defineProperty(data[4095]!, 'key', { get: lastKey })
+    const model = ref<number[]>([])
+    const wrapper = mount(() =>
+      h(FsusTransfer, { data, filterable: true, modelValue: model.value }),
+    )
+    expect(lastKey).not.toHaveBeenCalled()
+    model.value = [3]
+    await nextTick()
+    expect(lastKey).toHaveBeenCalled()
+    lastKey.mockClear()
+    model.value = [3, 2]
+    await nextTick()
+    expect(wrapper.findAll('.fsus-transfer__count')[1]!.text()).toBe('0/2')
+    await wrapper.get('input[type="search"]').setValue('FILE 20')
+    model.value = [20]
+    await nextTick()
+    expect(wrapper.findAll('.fsus-transfer__count')[1]!.text()).toBe('0/1')
+    expect(lastKey).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
