@@ -161,28 +161,35 @@ const buildCoordinateMap = (rawSource: string): MarkdownSourceCoordinateMap => {
     )
   }
 
-  // Projection only needs ranges. Build line starts on the first line query,
-  // restoring the BOM and each collapsed CR as we traverse normalized LFs.
-  let lineStarts: number[] | undefined
-  const getLineStarts = () => {
-    if (lineStarts) return lineStarts
-    const starts = [0]
-    let skipped = hasBom ? 1 : 0
-    let index = normalizedSource.indexOf('\n')
-    while (index !== -1) {
-      if (collapsed[skipped] === index + skipped) skipped += 1
-      starts.push(index + skipped + 1)
-      index = normalizedSource.indexOf('\n', index + 1)
+  // Only extend the index through the requested line. The next start also
+  // bounds its last column, including the two raw carets of a CRLF.
+  const rawLineStarts = [0]
+  let skipped = hasBom ? 1 : 0
+  let nextSearch = 0
+  const ensureLineStarts = (offset: number, line: number) => {
+    if (nextSearch === -1) return
+    while (
+      rawLineStarts.length <= line ||
+      rawLineStarts[rawLineStarts.length - 1]! <= offset
+    ) {
+      const index = normalizedSource.indexOf('\n', nextSearch)
+      if (index === -1) {
+        nextSearch = -1
+        return
+      }
+      if (skipped < collapsed.length && collapsed[skipped] === index + skipped) {
+        skipped += 1
+      }
+      nextSearch = index + 1
+      rawLineStarts.push(nextSearch + skipped)
     }
-    lineStarts = starts
-    return starts
   }
 
   const toRawLineColumn = (
     rawOffset: MarkdownSourceOffset,
   ): MarkdownSourceLineColumn => {
     assertIntegerOffset(rawOffset, 'raw offset', rawLen)
-    const rawLineStarts = getLineStarts()
+    ensureLineStarts(rawOffset, 0)
     const lineIndex = findLineIndex(rawLineStarts, rawOffset)
     return { line: lineIndex + 1, column: rawOffset - rawLineStarts[lineIndex]! }
   }
@@ -200,7 +207,7 @@ const buildCoordinateMap = (rawSource: string): MarkdownSourceCoordinateMap => {
         `column ${String(lineColumn.column)} is outside the map`,
       )
     }
-    const rawLineStarts = getLineStarts()
+    ensureLineStarts(-1, lineColumn.line)
     const start = rawLineStarts[lineColumn.line - 1]
     if (start === undefined) {
       throw new MarkdownRuntimeError(
@@ -296,12 +303,8 @@ const buildCoordinateMap = (rawSource: string): MarkdownSourceCoordinateMap => {
       else hi = mid
     }
     const lb = lo
-    hi = len
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1
-      if (arr[mid]! - mid <= normalizedOffset) lo = mid + 1
-      else hi = mid
-    }
+    // Only a leading BOM followed by CRLF can collapse twice at one caret.
+    while (lo < len && arr[lo]! - lo === normalizedOffset) lo += 1
     return [normalizedOffset + lb, normalizedOffset + lo]
   }
 
@@ -502,7 +505,7 @@ const buildCoordinateMap = (rawSource: string): MarkdownSourceCoordinateMap => {
     if (!hasCr && !hasNonAscii()) {
       return { start: targetPos, end: targetPos + 1 }
     }
-    const rawLineStarts = getLineStarts()
+    ensureLineStarts(targetPos, 0)
     const lineIndex = findLineIndex(rawLineStarts, targetPos)
     const lineStart = rawLineStarts[lineIndex]!
     const lineEnd = rawLineStarts[lineIndex + 1] ?? rawLen

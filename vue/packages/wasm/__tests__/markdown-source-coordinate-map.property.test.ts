@@ -68,6 +68,21 @@ describe('Markdown source coordinate map contract', () => {
     },
   )
 
+  it('extends a partial line index in either lookup direction', () => {
+    const map = createMarkdownSourceCoordinateMap('\uFEFFa\r\nb\nc\rd\r\ne')
+    expect(map.toRawLineColumn(0)).toEqual({ line: 1, column: 0 })
+    expect(map.toRawOffsetFromLineColumn({ line: 3, column: 1 })).toBe(7)
+    expect(() => map.toRawOffsetFromLineColumn({ line: 3, column: 2 })).toThrow(
+      /outside the map/,
+    )
+    expect(map.toRawLineColumn(4)).toEqual({ line: 2, column: 0 })
+    expect(map.toRawLineColumn(10)).toEqual({ line: 4, column: 2 })
+    expect(map.toRawOffsetFromLineColumn({ line: 5, column: 1 })).toBe(12)
+    expect(() => map.toRawOffsetFromLineColumn({ line: 6, column: 0 })).toThrow(
+      /outside the map/,
+    )
+  })
+
   it('keeps grapheme boundaries correct across line changes, CRLF and EOF', () => {
     const raw = '👩‍💻e\u0301\r\n文🇨🇳\n'
     const map = createMarkdownSourceCoordinateMap(raw)
