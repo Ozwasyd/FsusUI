@@ -98,6 +98,19 @@ public class FsusMarkdownEditorPairInputVectorTests
   }
 
   [Fact]
+  public void SearchingForTheFirstMarkerRespectsLineStartsAndTheCaret()
+  {
+    var lead = new string('x', 512);
+    var source = lead + "\n  ~~~js\nbody\n~~~\nmore [label](url)";
+    Assert.Equal("insert-pair", PairAt(source, 2).Action);
+    Assert.Equal("insert-pair", PairAt(source, lead.Length).Action);
+    Assert.Equal("disabled-context", PairAt(source, lead.Length + 1).Rejected);
+    Assert.Equal("disabled-context", PairAt(source, source.Length - 2).Rejected);
+    Assert.Equal("insert-pair", PairAt(source, lead.Length - 1).Action);
+    Assert.Equal("insert-pair", PairAt(lead + " ~~~", lead.Length + 2).Action);
+  }
+
+  [Fact]
   public void AnImageBecomesMalformedOnlyAfterItsOpeningBracketIsScanned()
   {
     var source = new string('a', 180) + "![x](broken\n" + new string('b', 128);

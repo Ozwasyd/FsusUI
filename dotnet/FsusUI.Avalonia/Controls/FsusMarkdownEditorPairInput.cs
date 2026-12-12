@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using static FsusUI.Avalonia.Controls.FsusMarkdownInputHelpers;
 
@@ -49,7 +48,6 @@ public sealed record FsusMarkdownPairInputPlan(
 /// </summary>
 public static class FsusMarkdownEditorPairInput
 {
-  private static readonly SearchValues<char> FenceChars = SearchValues.Create('`', '~');
   private static readonly ConditionalWeakTable<string, DerivedPairCache> DerivedRegionCache = new();
   private static readonly FsusMarkdownPairInputPlan PassthroughPlan = new("passthrough", null);
   private static readonly FsusMarkdownPairInputPlan ComposingRejectedPlan = new("passthrough", null, "composition-active");
@@ -373,12 +371,24 @@ public static class FsusMarkdownEditorPairInput
 
   private static List<PairRegion>? DeriveRegions(string source, int offset)
   {
-    var fences = CollectFences(source, offset);
+    // A marker can follow indentation on the caret line. An open fence can
+    // extend past that line and must be scanned through its closing marker.
+    var horizon = (uint)offset < (uint)source.Length && !char.IsWhiteSpace(source[offset])
+      ? offset + 1
+      : LineEndAt(source, offset);
+    // Plain text needs just one search for either kind of opening.
+    var first = source.AsSpan(0, horizon).IndexOfAny('[', '`', '~');
+    if (first < 0)
+    {
+      return null;
+    }
+    var fences = CollectFences(source, offset, horizon);
+
     // Only opening brackets through the caret can start a relevant link.
     // Its label and destination can end later, including on a later line.
     var limit = Math.Clamp(offset, -1, source.Length - 1) + 1;
     var prefix = source.AsSpan(0, limit);
-    var cursor = 0;
+    var cursor = first;
     var fence = 0;
     List<PairRegion>? regions = null;
     while (cursor < limit)
@@ -445,13 +455,8 @@ public static class FsusMarkdownEditorPairInput
     return regions;
   }
 
-  private static List<PairRegion>? CollectFences(string source, int offset)
+  private static List<PairRegion>? CollectFences(string source, int offset, int limit)
   {
-    // A marker can follow indentation on the caret line. An open fence can
-    // extend past that line and must be scanned through its closing marker.
-    var limit = (uint)offset < (uint)source.Length && !char.IsWhiteSpace(source[offset])
-      ? offset + 1
-      : LineEndAt(source, offset);
     var span = source.AsSpan();
     var line = 0;
     var openChar = '\0';
@@ -461,7 +466,7 @@ public static class FsusMarkdownEditorPairInput
     while (line < (openCount == 0 ? limit : source.Length))
     {
       var relative = openCount == 0
-        ? span[line..limit].IndexOfAny(FenceChars)
+        ? span[line..limit].IndexOfAny('`', '~')
         : span[line..].IndexOf(openChar);
       if (relative < 0)
       {
