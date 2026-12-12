@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 namespace FsusUI.Avalonia.Controls;
 
@@ -42,61 +41,56 @@ internal static class FsusMarkdownInputHelpers
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   internal static uint HashSpan(uint hash, ReadOnlySpan<char> value)
   {
-    var len = (nuint)value.Length;
-    ref var start = ref MemoryMarshal.GetReference(value);
-    nuint i = 0;
-    if (len >= 8)
+    foreach (var unit in value)
     {
-      var limit = len - 7;
-      for (; i < limit; i += 8)
-      {
-        hash = unchecked((hash ^ Unsafe.Add(ref start, i)) * FnvPrime);
-        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 1)) * FnvPrime);
-        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 2)) * FnvPrime);
-        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 3)) * FnvPrime);
-        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 4)) * FnvPrime);
-        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 5)) * FnvPrime);
-        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 6)) * FnvPrime);
-        hash = unchecked((hash ^ Unsafe.Add(ref start, i + 7)) * FnvPrime);
-      }
-    }
-    for (; i < len; i += 1)
-    {
-      hash = unchecked((hash ^ Unsafe.Add(ref start, i)) * FnvPrime);
+      hash = HashChar(hash, unit);
     }
     return hash;
   }
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   internal static uint HashInt(uint hash, int value)
   {
-    Span<char> buffer = stackalloc char[16];
-    if (value.TryFormat(buffer, out var written, provider: CultureInfo.InvariantCulture))
+    // Common revisions and caret offsets need no formatting buffer.
+    var number = unchecked((uint)value);
+    if (number >= 100)
     {
-      return HashSpan(hash, buffer[..written]);
+      return HashFormattedInt(hash, value);
     }
-    return HashSpan(hash, value.ToString(CultureInfo.InvariantCulture));
+    if (number >= 10)
+    {
+      hash = HashChar(hash, (char)('0' + number / 10));
+    }
+    return HashChar(hash, (char)('0' + number % 10));
   }
 
-  internal static string FormatBase36WithPrefix(ReadOnlySpan<char> prefix, uint hash)
+  private static uint HashFormattedInt(uint hash, int value)
   {
-    Span<char> buffer = stackalloc char[prefix.Length + 7];
-    prefix.CopyTo(buffer);
-    if (hash == 0)
-    {
-      buffer[prefix.Length] = '0';
-      return new string(buffer[..(prefix.Length + 1)]);
-    }
+    // Eleven invariant characters fit every signed Int32, including its sign.
+    Span<char> buffer = stackalloc char[11];
+    value.TryFormat(buffer, out var written, provider: CultureInfo.InvariantCulture);
+    return HashSpan(hash, buffer[..written]);
+  }
 
-    Span<char> digits = stackalloc char[7];
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static int WriteBase36(Span<char> digits, uint hash)
+  {
+    // Seven base-36 digits cover every uint.
     var index = digits.Length;
-    while (hash > 0)
+    do
     {
       digits[--index] = "0123456789abcdefghijklmnopqrstuvwxyz"[(int)(hash % 36)];
       hash /= 36;
     }
-    var digitLen = digits.Length - index;
-    digits[index..].CopyTo(buffer[prefix.Length..]);
-    return new string(buffer[..(prefix.Length + digitLen)]);
+    while (hash != 0);
+    return index;
+  }
+
+  internal static string FormatBase36WithPrefix(ReadOnlySpan<char> prefix, uint hash)
+  {
+    Span<char> digits = stackalloc char[7];
+    var start = WriteBase36(digits, hash);
+    return string.Concat(prefix, digits[start..]);
   }
 
   internal static string FormatBase36(uint hash)
@@ -105,16 +99,9 @@ internal static class FsusMarkdownInputHelpers
     {
       return "0";
     }
-
-    // An unsigned 32-bit value needs at most seven base36 digits.
     Span<char> digits = stackalloc char[7];
-    var index = digits.Length;
-    while (hash > 0)
-    {
-      digits[--index] = "0123456789abcdefghijklmnopqrstuvwxyz"[(int)(hash % 36)];
-      hash /= 36;
-    }
-    return new string(digits[index..]);
+    var start = WriteBase36(digits, hash);
+    return new string(digits[start..]);
   }
 
   // FNV-1a over UTF-16 code units with the same unsigned wraparound as Web Math.imul.

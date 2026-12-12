@@ -4,11 +4,11 @@
   "source": {
     "toolVersion": "FsusUI.Avalonia.ApiTool@1.8.0",
     "assemblyVersion": "0.0.0.0",
-    "inputTreeHash": "aa4c021ffd1d154399e4472c03e47483282c49adfdbb3d9b0f2a180f0fb60a89",
+    "inputTreeHash": "c46a521cd9e7c73a7da9d393fb74b38fd28e7e015cda8aac029b679d8d1d1ee8",
     "compilerOptionsHash": "7e5271d568360ccb03852002c427b2d740466121049706513eb89a731476ad09",
     "dependencyVersionHash": "b0acaf728062500d48b252b58655a9fad423f83f197e79ddcdfff680a80ab71e",
     "contractSchemaVersion": "2.0.0",
-    "outputHash": "654b7feda585caada0969abe8614aee4a49805f675759b3c18026a9da85a35ec"
+    "outputHash": "ac6b390d6c587258e837d1842b6b04142292916e188e15faae28ceed81bbd45c"
   },
   "semanticTypes": [
     {
