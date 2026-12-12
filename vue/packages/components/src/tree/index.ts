@@ -2,6 +2,7 @@ import {
   computed,
   defineComponent,
   h,
+  isReactive,
   ref,
   shallowRef,
   toRaw,
@@ -412,6 +413,37 @@ export const FsusTree = defineComponent({
       )
       if (previous && previous.start === start && previous.end === end) return previous
       return { start, end }
+    })
+
+    // Track each visible row separately so changing one label only reads that
+    // row. Plain lists and nodes still need a fresh read on every render.
+    const prepareRow = (rows: typeof visibleRows.value, index: number) =>
+      computed(() => {
+        const row = rows.at(index)
+        if (!isReactive(row.node)) return
+        const { children, id, label, disabled } = row.node
+        if (children && !isReactive(children)) return
+        return { row, id, label, disabled, key: String(id) }
+      })
+    type PreparedRow = ReturnType<typeof prepareRow>['value']
+    type PreparedWindow = {
+      rows: typeof visibleRows.value
+      start: number
+      items: Array<ReturnType<typeof prepareRow>>
+    }
+
+    const preparedWindow = computed<PreparedWindow | undefined>((previous) => {
+      const rows = visibleRows.value
+      if (!rows.length || !isReactive(props.data) || loadedChildren.value.size) return
+      const { start, end } = visibleRange.value
+      // Reuse overlapping indices on scroll, dropping rows outside the window.
+      const old = previous?.rows === rows ? previous : undefined
+      const items = []
+      for (let i = start; i < end; i += 1) {
+        if (rows.runAt && !isReactive(rows.runAt(i).nodes)) return
+        items.push(old?.items[i - old.start] ?? prepareRow(rows, i))
+      }
+      return { rows, start, items }
     })
 
     const updateExpanded = (next: Set<string | number>) => {
@@ -838,9 +870,10 @@ export const FsusTree = defineComponent({
       index: number,
       snap: TreeRenderSnapshot,
       gen: number,
+      prepared?: PreparedRow,
     ): { vnode: VNode; newlyTouched: boolean } => {
-      const id = row.node.id
-      const keyStr = String(id)
+      const id = prepared ? prepared.id : row.node.id
+      const keyStr = prepared ? prepared.key : String(id)
       const isSelected = snap.selectedKey === id
       const isChecked = snap.checkable && snap.checkedSet.has(id)
       const isIndeterminate = snap.checkable && snap.indeterminateSet.has(id)
@@ -849,8 +882,8 @@ export const FsusTree = defineComponent({
       const hasDataFocused = snap.focused === id
       const isDragging = snap.dragging === id
       const rowDropPos = snap.dropTarget === id ? snap.dropPos : null
-      const label = row.node.label
-      const disabled = row.node.disabled
+      const label = prepared ? prepared.label : row.node.label
+      const disabled = prepared ? prepared.disabled : row.node.disabled
       const virtIdx = snap.virtualized ? index : 0
       const virtHeight = snap.virtualized ? snap.itemHeight : 0
 
@@ -1010,6 +1043,8 @@ export const FsusTree = defineComponent({
 
     return () => {
       const allRows = visibleRows.value
+      const canMemo = !slots.default
+      const prepared = canMemo ? preparedWindow.value?.items : undefined
       if (allRows.length === 0) {
         if (rowMemoCache.size > 0) rowMemoCache.clear()
         return h('div', { class: 'fsus-tree fsus-tree__empty', role: 'tree' }, t('common.empty'))
@@ -1031,7 +1066,6 @@ export const FsusTree = defineComponent({
         draggable: props.draggable,
         itemHeight: props.itemHeight,
       }
-      const canMemo = !slots.default
       const gen = canMemo ? (rowMemoGen += 1) : 0
       if (!canMemo && rowMemoCache.size > 0) rowMemoCache.clear()
       let touchedUnique = 0
@@ -1039,7 +1073,8 @@ export const FsusTree = defineComponent({
       const rendered = new Array(count)
       for (let i = 0; i < count; i += 1) {
         const realIdx = range.start + i
-        const res = renderRow(allRows.at(realIdx), realIdx, snap, gen)
+        const item = prepared?.[i]?.value
+        const res = renderRow(item?.row ?? allRows.at(realIdx), realIdx, snap, gen, item)
         rendered[i] = res.vnode
         if (res.newlyTouched) touchedUnique += 1
       }
