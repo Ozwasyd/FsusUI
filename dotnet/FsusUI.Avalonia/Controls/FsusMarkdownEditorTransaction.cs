@@ -429,17 +429,22 @@ public sealed class FsusMarkdownEditorTransactionStore
       return Reject("invalid-external-update", beforeRevision);
     }
 
-    var applied = ApplyChanges(Value, transaction.Changes);
-    if (applied is null)
+    if (!TryApplyChanges(
+      Value,
+      transaction.Changes,
+      transaction.History != "skip",
+      out var replacement,
+      out var copiedChanges,
+      out var inverse))
     {
       return Reject("invalid-change", beforeRevision);
     }
-    var copiedChanges = FsusMarkdownEditorPositionMap.CopyChanges(transaction.Changes);
+    var nextValue = replacement ?? Value;
     var positionMap = FsusMarkdownEditorPositionMap.CreateOwned(copiedChanges);
     var externalUpdate = transaction.Origin == "external"
       ? transaction.ExternalUpdate ?? "reset"
       : null;
-    var nextSelection = ResolveSelection(transaction.Selection, applied.Value, positionMap, externalUpdate);
+    var nextSelection = ResolveSelection(transaction.Selection, nextValue, positionMap, externalUpdate);
     if (nextSelection is null)
     {
       return Reject("invalid-selection", beforeRevision);
@@ -447,14 +452,14 @@ public sealed class FsusMarkdownEditorTransactionStore
 
     var beforeValue = Value;
     var beforeSelection = Selection;
-    var valueChanged = applied.Changed;
+    var valueChanged = replacement is not null;
     var selectionChanged = nextSelection != Selection;
     if (!valueChanged && !selectionChanged && transaction.Origin != "external")
     {
       return Accept(beforeRevision, positionMap);
     }
 
-    Value = applied.Value;
+    Value = nextValue;
     Selection = nextSelection;
     if (valueChanged)
     {
@@ -473,12 +478,12 @@ public sealed class FsusMarkdownEditorTransactionStore
       RecordHistory(
         transaction,
         copiedChanges,
-        applied.Inverse,
+        inverse,
         beforeSelection,
         nextSelection,
         context ?? DefaultDispatchContext,
         beforeValue,
-        applied.Value);
+        nextValue);
     }
     else if (valueChanged)
     {
@@ -518,14 +523,13 @@ public sealed class FsusMarkdownEditorTransactionStore
       for (var i = stepCount - 1; i >= 0; i -= 1)
       {
         var step = entry.Steps[i];
-        var applied = ApplyChanges(nextValue, step.Inverse);
-        if (applied is null)
+        if (!TryApplyChanges(nextValue, step.Inverse, false, out var replacement, out var changes, out _))
         {
           undo.Add(entry);
           return Reject("invalid-change", beforeRevision);
         }
-        stages[stageIdx++] = step.Inverse;
-        nextValue = applied.Value;
+        stages[stageIdx++] = changes;
+        nextValue = replacement ?? nextValue;
       }
       entry.AfterValue = Value;
       if (string.Equals(nextValue, entry.BeforeValue, StringComparison.Ordinal))
@@ -572,14 +576,13 @@ public sealed class FsusMarkdownEditorTransactionStore
       for (var i = 0; i < stepCount; i += 1)
       {
         var step = entry.Steps[i];
-        var applied = ApplyChanges(nextValue, step.Changes);
-        if (applied is null)
+        if (!TryApplyChanges(nextValue, step.Changes, false, out var replacement, out var changes, out _))
         {
           redo.Add(entry);
           return Reject("invalid-change", beforeRevision);
         }
-        stages[i] = step.Changes;
-        nextValue = applied.Value;
+        stages[i] = changes;
+        nextValue = replacement ?? nextValue;
       }
       entry.AfterValue = nextValue;
       if (string.Equals(Value, entry.BeforeValue, StringComparison.Ordinal))
@@ -636,105 +639,95 @@ public sealed class FsusMarkdownEditorTransactionStore
 
   private static readonly FsusMarkdownEditorDispatchContext DefaultDispatchContext = new();
 
-  internal static AppliedChanges? ApplyChanges(
+  // A null replacement means every edit leaves its original slice unchanged.
+  private static bool TryApplyChanges(
     string value,
-    IReadOnlyList<FsusMarkdownEditorChange> changes)
+    IReadOnlyList<FsusMarkdownEditorChange> changes,
+    bool captureInverse,
+    out string? replacement,
+    out FsusMarkdownEditorChange[] snapshot,
+    out FsusMarkdownEditorChange[] inverse)
   {
-    ArgumentNullException.ThrowIfNull(value);
     ArgumentNullException.ThrowIfNull(changes);
     var count = changes.Count;
-    if (count == 0)
-    {
-      return new(value, Array.Empty<FsusMarkdownEditorChange>(), Changed: false);
-    }
-    if (count == 1)
-    {
-      var change = changes[0];
-      if (change is null ||
-        change.Insert is null ||
-        change.From < 0 ||
-        change.To < change.From ||
-        change.From > value.Length ||
-        change.To > value.Length ||
-        SplitsSurrogate(value, change.From) ||
-        SplitsSurrogate(value, change.To))
-      {
-        return null;
-      }
-      var removedLen = change.To - change.From;
-      var insertLen = change.Insert.Length;
-      var isChanged = removedLen != insertLen ||
-        (removedLen > 0 && !value.AsSpan(change.From, removedLen).SequenceEqual(change.Insert.AsSpan()));
-      if (!isChanged)
-      {
-        return new(
-          value,
-          [new FsusMarkdownEditorChange(change.From, change.From + insertLen, change.Insert)],
-          Changed: false);
-      }
-      var deleted = removedLen == 0 ? string.Empty : value.Substring(change.From, removedLen);
-      var newLen = value.Length - removedLen + insertLen;
-      string nextValue;
-      if (change.From == 0 && change.To == value.Length)
-      {
-        nextValue = change.Insert;
-      }
-      else
-      {
-        nextValue = string.Create(newLen, (value, change.From, change.To, change.Insert), static (dest, state) =>
-        {
-          var (src, from, to, insert) = state;
-          src.AsSpan(0, from).CopyTo(dest);
-          insert.AsSpan().CopyTo(dest[from..]);
-          src.AsSpan(to).CopyTo(dest[(from + insert.Length)..]);
-        });
-      }
-      return new(
-        nextValue,
-        [new FsusMarkdownEditorChange(change.From, change.From + insertLen, deleted)],
-        Changed: true);
-    }
-
+    replacement = null;
+    inverse = [];
+    // Use the same validated snapshot for output, mapping and history. Copy arrays
+    // in bulk, but read other lists only as far as the first invalid edit.
+    var array = changes as FsusMarkdownEditorChange[];
+    snapshot = array is null
+      ? (count == 0 ? [] : new FsusMarkdownEditorChange[count])
+      : FsusMarkdownEditorPositionMap.CopyChanges(array);
     var cursor = 0;
-    var output = new StringBuilder(value.Length);
-    var inverse = new FsusMarkdownEditorChange[count];
     var delta = 0;
-    var anyChanged = false;
+    var changed = false;
     for (var i = 0; i < count; i += 1)
     {
-      var change = changes[i];
+      var change = array is null ? changes[i] : snapshot[i];
       if (change is null ||
         change.Insert is null ||
         change.From < cursor ||
         change.To < change.From ||
-        change.From > value.Length ||
         change.To > value.Length ||
-        SplitsSurrogate(value, change.From) ||
-        SplitsSurrogate(value, change.To))
+        // The preceding end and a coincident start have already been checked.
+        (change.From != cursor && SplitsSurrogate(value, change.From)) ||
+        (change.To != change.From && SplitsSurrogate(value, change.To)))
       {
-        return null;
+        return false;
       }
-      var removedLen = change.To - change.From;
-      var insertLen = change.Insert.Length;
-      if (!anyChanged &&
-        (removedLen != insertLen ||
-          (removedLen > 0 && !value.AsSpan(change.From, removedLen).SequenceEqual(change.Insert.AsSpan()))))
+      if (array is null) snapshot[i] = change;
+      var removed = change.To - change.From;
+      if (!changed && !value.AsSpan(change.From, removed).SequenceEqual(change.Insert.AsSpan()))
       {
-        anyChanged = true;
+        changed = true;
+        if (captureInverse)
+        {
+          inverse = new FsusMarkdownEditorChange[count];
+          // Each unchanged prefix edit is its own inverse, with zero shift.
+          if (i > 0) Array.Copy(snapshot, inverse, i);
+        }
       }
-      output.Append(value, cursor, change.From - cursor);
-      output.Append(change.Insert);
-      var deleted = removedLen == 0 ? string.Empty : value.Substring(change.From, removedLen);
-      var inverseFrom = change.From + delta;
-      inverse[i] = new FsusMarkdownEditorChange(
-        inverseFrom,
-        inverseFrom + insertLen,
-        deleted);
-      delta += insertLen - removedLen;
+      if (inverse.Length != 0)
+      {
+        var from = change.From + delta;
+        inverse[i] = new(from, from + change.Insert.Length, value.Substring(change.From, removed));
+      }
+      delta += change.Insert.Length - removed;
       cursor = change.To;
     }
-    output.Append(value, cursor, value.Length - cursor);
-    return new(anyChanged ? output.ToString() : value, inverse, anyChanged);
+    if (!changed) return true;
+
+    if (count == 1)
+    {
+      var edit = snapshot[0];
+      replacement = edit.From == 0 && edit.To == value.Length
+        ? edit.Insert
+        : string.Concat(value.AsSpan(0, edit.From), edit.Insert, value.AsSpan(edit.To));
+    }
+    else
+    {
+      replacement = string.Create(value.Length + delta, (value, snapshot), static (dest, state) =>
+      {
+        var read = 0;
+        foreach (var edit in state.snapshot)
+        {
+          if (edit.From > read)
+          {
+            var kept = state.value.AsSpan(read, edit.From - read);
+            kept.CopyTo(dest);
+            dest = dest[kept.Length..];
+          }
+          if (edit.Insert.Length > 0)
+          {
+            edit.Insert.AsSpan().CopyTo(dest);
+            dest = dest[edit.Insert.Length..];
+          }
+          read = edit.To;
+        }
+        state.value.AsSpan(read).CopyTo(dest);
+      });
+    }
+    return true;
   }
 
   private FsusMarkdownEditorSelection? ResolveSelection(
@@ -933,16 +926,6 @@ public sealed class FsusMarkdownEditorTransactionStore
 
   private static bool IsValidOrigin(string value) =>
     value is "input" or "command" or "paste" or "drop" or "programmatic" or "external";
-
-  internal sealed class AppliedChanges(
-    string Value,
-    FsusMarkdownEditorChange[] Inverse,
-    bool Changed)
-  {
-    public string Value { get; } = Value;
-    public FsusMarkdownEditorChange[] Inverse { get; } = Inverse;
-    public bool Changed { get; } = Changed;
-  }
 
   private sealed class HistoryStep(
     IReadOnlyList<FsusMarkdownEditorChange> changes,

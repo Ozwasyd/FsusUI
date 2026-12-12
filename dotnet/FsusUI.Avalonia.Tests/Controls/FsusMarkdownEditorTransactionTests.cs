@@ -43,6 +43,123 @@ public class FsusMarkdownEditorTransactionTests
     Assert.Equal("axxb", store.Redo().Value);
   }
 
+  [Theory]
+  [InlineData("skip")]
+  [InlineData("separate")]
+  public void UnchangedBatchKeepsItsMapWithoutAllocatingADocumentBuffer(string history)
+  {
+    var source = new string('x', 512 * 1024);
+    var store = new FsusMarkdownEditorTransactionStore(new("doc", 1), source);
+    var edits = new FsusMarkdownEditorTransaction(
+      [new(2, 3, "x"), new(12000, 12000, ""), new(source.Length - 2, source.Length, "xx")],
+      History: history);
+    Assert.True(store.Dispatch(edits).Accepted);
+    var start = GC.GetAllocatedBytesForCurrentThread();
+    var result = store.Dispatch(edits);
+    var allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+
+    Assert.True(result.Accepted);
+    Assert.Same(source, result.Value);
+    Assert.Equal(0, store.Revision);
+    Assert.False(store.History.CanUndo);
+    Assert.Equal(3, result.PositionMap!.Map(2, 1));
+    Assert.True(allocated < source.Length, $"Unchanged edits allocated {allocated} bytes.");
+  }
+
+  [Fact]
+  public void SkippedBatchKeepsThePositionMapWithoutCopyingDeletedText()
+  {
+    var source = new string('a', 512 * 1024);
+    var store = new FsusMarkdownEditorTransactionStore(new("doc", 1), source);
+    var changes = new List<FsusMarkdownEditorChange> { new(0, 0, "x"), new(2, source.Length - 2, "!") };
+    var transaction = new FsusMarkdownEditorTransaction(changes, History: "skip");
+    var start = GC.GetAllocatedBytesForCurrentThread();
+    var result = store.Dispatch(transaction);
+    var allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+    changes.Clear();
+
+    Assert.True(result.Accepted);
+    Assert.Equal("xaa!aa", result.Value);
+    Assert.Equal(result.Value.Length, result.PositionMap!.Map(source.Length, 1));
+    Assert.False(store.History.CanUndo);
+    Assert.Equal(0, store.History.RetainedUnits);
+    Assert.True(allocated < source.Length, $"Skipped edits allocated {allocated} bytes.");
+  }
+
+  [Fact]
+  public void BatchDeletionToEmptyPreservesInverseOrderingAcrossRestoredHistory()
+  {
+    const string source = "A😀BC";
+    var store = new FsusMarkdownEditorTransactionStore(new("doc", 1), source);
+    var result = store.Dispatch(new([new(0, 1, ""), new(1, 3, ""), new(3, 5, "")]));
+    Assert.True(result.Accepted);
+    Assert.Empty(result.Value);
+
+    var snapshot = store.CaptureHistory();
+    var inverse = Assert.Single(Assert.Single(snapshot.Undo).Steps).Inverse;
+    Assert.Equal(["A", "😀", "BC"], inverse.Select(edit => edit.Insert));
+    Assert.All(inverse, edit => Assert.Equal((0, 0), (edit.From, edit.To)));
+    var restored = new FsusMarkdownEditorTransactionStore(store.Identity, result.Value);
+    Assert.True(restored.TryRestoreHistory(snapshot));
+    Assert.Equal(source, restored.Undo().Value);
+    Assert.Empty(restored.Redo().Value);
+  }
+
+  [Fact]
+  public void MixedBatchOwnsUnchangedPrefixAndLaterInsertions()
+  {
+    const string source = "A😀BC";
+    FsusMarkdownEditorChange[] edits =
+    [
+      new(0, 1, "A"),
+      new(1, 3, "😀"),
+      new(3, 3, "x"),
+      new(3, 4, "yz"),
+      new(4, 5, ""),
+    ];
+    var store = new FsusMarkdownEditorTransactionStore(new("doc", 1), source);
+    var result = store.Dispatch(new(edits));
+    Array.Fill(edits, new(0, 1, "replaced"));
+
+    Assert.True(result.Accepted);
+    Assert.Equal("A😀xyz", result.Value);
+    // The unchanged emoji ends at the insertion point and owns that shared boundary.
+    Assert.Equal(3, result.PositionMap!.Map(3, 1));
+    Assert.Equal(6, result.PositionMap.Map(4, 1));
+    var restored = new FsusMarkdownEditorTransactionStore(store.Identity, result.Value);
+    Assert.True(restored.TryRestoreHistory(store.CaptureHistory()));
+    Assert.Equal(source, restored.Undo().Value);
+    Assert.Equal("A😀xyz", restored.Redo().Value);
+  }
+
+  [Fact]
+  public void OffsettingChangesRemainARevisionEvenWhenTheFinalTextMatches()
+  {
+    var store = new FsusMarkdownEditorTransactionStore(new("doc", 1), "ab");
+    var result = store.Dispatch(new([new(0, 0, "a"), new(0, 1, "")]));
+    Assert.True(result.Accepted);
+    Assert.Equal("ab", result.Value);
+    Assert.Equal(1, store.Revision);
+    Assert.True(store.History.CanUndo);
+    Assert.Equal("ab", store.Undo().Value);
+    Assert.True(store.History.CanRedo);
+  }
+
+  [Fact]
+  public void RejectedLastChangeDoesNotMutateTheDocumentOrHistory()
+  {
+    var store = new FsusMarkdownEditorTransactionStore(new("doc", 1), "abcd😀");
+    Assert.True(store.Dispatch(new([new(0, 0, "x")])).Accepted);
+    var before = store.History;
+    var result = store.Dispatch(new([new(0, 2, "y"), new(6, 7, "z")]));
+    Assert.False(result.Accepted);
+    Assert.Equal("invalid-change", result.Reason);
+    Assert.Equal("xabcd😀", store.Value);
+    Assert.Equal(1, store.Revision);
+    Assert.Equal(before, store.History);
+    Assert.Equal("abcd😀", store.Undo().Value);
+  }
+
   [Fact]
   public void SharedHistoryAppliesChangesAndUndo()
   {
