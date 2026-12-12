@@ -649,25 +649,41 @@ const snapCluster = (
   return offset - start <= end - offset ? start : end
 }
 
-const clampOffset = (value: string, offset: number) => {
-  if (!Number.isFinite(offset)) return 0
-  return Math.max(0, Math.min(value.length, Math.trunc(offset)))
-}
-
+// The caller has validated the integer endpoints. Keep ordinary Latin and
+// ideographic pairs out of the larger Unicode path, except for a possible CRLF.
 const snapOffset = (
   value: string,
   offset: number,
   affinity: 'nearest' | 'start' | 'end',
 ) => {
   const len = value.length
-  const clamped = clampOffset(value, offset)
-  if (clamped === 0 || clamped === len) return clamped
+  if (offset <= 0) return 0
+  if (offset >= len) return len
+  const prevCode = value.charCodeAt(offset - 1)
+  const nextCode = value.charCodeAt(offset)
+  if (prevCode <= 0x02ff && nextCode <= 0x02ff && prevCode !== 0x0d)
+    return offset
+  if (
+    prevCode >= 0x4e00 &&
+    prevCode <= 0x9fff &&
+    nextCode >= 0x4e00 &&
+    nextCode <= 0x9fff
+  )
+    return offset
+  return snapUnicode(value, offset, affinity, prevCode, nextCode)
+}
 
-  const prevCode = value.charCodeAt(clamped - 1)
-  const nextCode = value.charCodeAt(clamped)
+const snapUnicode = (
+  value: string,
+  offset: number,
+  affinity: 'nearest' | 'start' | 'end',
+  prevCode: number,
+  nextCode: number,
+) => {
+  const len = value.length
   if (prevCode === 0x0d && nextCode === 0x0a) {
-    if (!segmenter) return clamped
-    return affinity === 'end' ? clamped + 1 : clamped - 1
+    if (!segmenter) return offset
+    return affinity === 'end' ? offset + 1 : offset - 1
   }
   // An accent or variation selector can end the preceding cluster without
   // joining it to any of the simple characters above.
@@ -679,46 +695,50 @@ const snapOffset = (
         (prevCode >= 0x0300 && prevCode <= 0x036f) ||
         (prevCode >= 0xfe00 && prevCode <= 0xfe0f)))
   ) {
-    return clamped
+    return offset
   }
 
   if (!segmenter) {
-    if (!isSplitSurrogateBoundary(value, clamped)) return clamped
-    if (affinity === 'start') return clamped - 1
-    if (affinity === 'end') return clamped + 1
-    return clamped - 1
+    if (!isSplitSurrogateBoundary(value, offset)) return offset
+    return affinity === 'end' ? offset + 1 : offset - 1
   }
 
-  if (len > 2 * GRAPHEME_RADIUS) {
-    let end = Math.min(len, clamped + GRAPHEME_RADIUS)
+  // For a short document, segment once instead of cropping a cluster and
+  // having to retry on the enclosing line.
+  let start = 0
+  let end = len
+  if (len > 4 * GRAPHEME_RADIUS) {
+    end = Math.min(len, offset + GRAPHEME_RADIUS)
     if (isSplitSurrogateBoundary(value, end)) end += 1
-    const start = findSegmentStart(value, clamped, end)
-    if (start >= 0) {
-      const seg = segmenter
-        .segment(value.slice(start, end))
-        .containing(clamped - start)
-      if (seg && (start === 0 || seg.index > 0)) {
-        const from = start + seg.index
-        const to = from + seg.segment.length
-        if (end === len || to < end) {
-          return snapCluster(from, to, clamped, affinity)
-        }
+    start = findSegmentStart(value, offset, end)
+  }
+  if (start >= 0) {
+    const seg = segmenter
+      .segment(value.slice(start, end))
+      .containing(offset - start)
+    if (seg && (start === 0 || seg.index > 0)) {
+      const from = start + seg.index
+      // A known start needs no lookahead, even if the right edge was clipped.
+      if (from === offset || affinity === 'start') return from
+      const to = from + seg.segment.length
+      if (end === len || to < end) {
+        return snapCluster(from, to, offset, affinity)
       }
     }
   }
 
   // A cluster touching a clipped edge, or a run with no safe restart,
   // needs the complete enclosing line. LF is always followed by a break.
-  const prevNl = value.lastIndexOf('\n', clamped - 1)
+  const prevNl = value.lastIndexOf('\n', offset - 1)
   const lineStart = prevNl === -1 ? 0 : prevNl + 1
-  const nextNl = value.indexOf('\n', clamped)
+  const nextNl = value.indexOf('\n', offset)
   const lineEnd = nextNl === -1 ? len : nextNl + 1
   const lineSlice = value.slice(lineStart, lineEnd)
-  const localTarget = clamped - lineStart
+  const localTarget = offset - lineStart
   const seg = segmenter.segment(lineSlice).containing(localTarget)
-  if (!seg) return clamped
-  const start = lineStart + seg.index
-  return snapCluster(start, start + seg.segment.length, clamped, affinity)
+  if (!seg) return offset
+  const from = lineStart + seg.index
+  return snapCluster(from, from + seg.segment.length, offset, affinity)
 }
 
 const isSelectionDirection = (
@@ -731,17 +751,11 @@ export const normalizeMarkdownEditorSelection = (
   selection: MarkdownEditorSelection,
 ): MarkdownEditorResolvedSelection | undefined => {
   const direction = selection.direction ?? 'none'
-  if (
-    !isFiniteInteger(selection.start) ||
-    !isFiniteInteger(selection.end) ||
-    selection.start > selection.end ||
-    !isSelectionDirection(direction)
-  ) {
+  const { start, end } = selection
+  if (!Number.isInteger(start) || !isSelectionDirection(direction))
     return undefined
-  }
-
-  if (selection.start === selection.end) {
-    const caret = snapOffset(value, selection.start, 'nearest')
+  if (start === end) {
+    const caret = snapOffset(value, start, 'nearest')
     return {
       direction,
       end: caret,
@@ -749,10 +763,11 @@ export const normalizeMarkdownEditorSelection = (
     }
   }
 
+  if (!Number.isInteger(end) || start > end) return undefined
   return {
     direction,
-    end: snapOffset(value, selection.end, 'end'),
-    start: snapOffset(value, selection.start, 'start'),
+    end: snapOffset(value, end, 'end'),
+    start: snapOffset(value, start, 'start'),
   }
 }
 
