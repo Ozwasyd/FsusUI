@@ -1,16 +1,16 @@
 {
   "schema": "fsusui-independent-ux-review.v1",
   "issue": 285,
-  "candidateSha": "ed5759fedaebb4ef99696540556c187d5625f552",
+  "candidateSha": "6a0a783de8d2817fafe99eaa2e662a9f63970d51",
   "reviewMode": "read-only-rendered-evidence-inspection",
   "modifiedPaths": [],
   "productionFixture": true,
   "identity": {
-    "executionId": "conformance-v2-check-tag-5c97f4abe824f1ac5c90466a02a9c2d14c4ae6ca",
+    "executionId": "conformance-v2-check-tag-b8e1b847c22a32de526846cc20923113481668b9",
     "checkpoint": "check-tag-after-pointer-keyboard",
-    "candidate": "5c97f4abe824f1ac5c90466a02a9c2d14c4ae6ca",
-    "contractHash": "7de218e9228894e04cc2eb1130e0af9acdeea0cf478b2593da92938d66d0d8d5",
-    "webBaselineHash": "e1401e4f7beb91b3f39e4205ca4ee770b1d0815ff4c5c2fd7927dc3d93001d36",
+    "candidate": "b8e1b847c22a32de526846cc20923113481668b9",
+    "contractHash": "e74a8a988fdf13128320eea82370b5d84ff65e85fbc60487e8095d25ea8f4dbe",
+    "webBaselineHash": "a44ef464fa0592bdf3a4a70d256db7a0fab3ac351f62448d203f316d88d7f466",
     "avaloniaBaselineHash": "ccaee4a8302782db9ac7b2825f0bfc4b1ef87ac8ce537da4c8fe1cd8ea1bd3d1",
     "scenario": "scenario.v2.fsus-check-tag.real-interaction-trace",
     "contract": "component-v2.fsus-check-tag",
@@ -92,31 +92,31 @@
     {
       "id": "blue-focus-ring-visible",
       "status": "accepted",
-      "observation": "The Web capture has Scholarly Blue #2A599C at all four corners with focusIndicatorVisible true. Every one of the 192 Avalonia perimeter samples matches the blue focus ring."
+      "observation": "The Web probe reports visible focus and all four corners of the crop show Scholarly Blue (#2A599C). In the Avalonia window the blue focus perimeter matches all 192 sampled pixels."
     },
     {
       "id": "no-black-default-adorner",
       "status": "accepted",
-      "observation": "The two images are free of a black default adorner. The Avalonia probe recorded no unexpected dark pixels."
+      "observation": "Neither image shows a black default focus adorner. The Avalonia perimeter check reports zero unexpected dark pixels."
     },
     {
       "id": "unchecked-label-state-match",
       "status": "accepted",
-      "observation": "Both images show a readable Check tag label. Pointer and keyboard toggles set the checkbox to true and back to false. Both accessibility nodes finish focused, keyboard-focusable and unchecked."
+      "observation": "The Check tag label remains legible. Both checkbox nodes retain keyboard focus after the pointer selects the control and the keyboard clears it. Web emits change and update:checked for each transition. Avalonia emits checked-changed at revisions 1 and 2."
     },
     {
       "id": "focus-no-bounds-shift",
       "status": "accepted",
-      "observation": "Focus and the subsequent keyboard toggle preserve the same bounds. The Web document rectangle is (0, 132) with size 74.953125 × 24 CSS px. The Avalonia window rectangle is (24, 136) with size 96 × 24 DIP."
+      "observation": "Focus and toggling leave both rectangles unchanged. The Web document rectangle starts at (0, 132) and measures 74.953125 × 24 CSS pixels. The Avalonia window rectangle starts at (24, 136) and measures 96 × 24 DIP."
     }
   ],
   "observations": [
-    "An independent review inspected both Linux production captures from pull request #1204, Quality Gates run 49029498484, dotnet-package-conformance-failure artifact.",
-    "GitHub tested synthetic merge 5c97f4abe824f1ac5c90466a02a9c2d14c4ae6ca. Its tree 9a7728848cabb1996946114386e1f31783d4e0ca matches candidate ed5759fedaebb4ef99696540556c187d5625f552.",
-    "The manifests reference contract 7de218e9228894e04cc2eb1130e0af9acdeea0cf478b2593da92938d66d0d8d5, Web baseline e1401e4f7beb91b3f39e4205ca4ee770b1d0815ff4c5c2fd7927dc3d93001d36, Avalonia baseline ccaee4a8302782db9ac7b2825f0bfc4b1ef87ac8ce537da4c8fe1cd8ea1bd3d1, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
-    "The independent reviewer found both rendered PNGs byte-identical to the tracked controls. The 75 × 24 Web crop excludes the full outer ring. The 960 × 720 Avalonia window shows the blue ring. Web change and update:checked events agree with Avalonia checked-changed events at revisions 1 and 2. Both executions finish with inactive motion. Acceptance covers the Linux light, default density, zh-CN LTR reduced-motion CheckTag pointer and keyboard trace. It excludes spoken output, NVDA, VoiceOver and Table UX.",
-    "web-a11y/manifest.json SHA-256 41794130ad929659cf78faf9f8e38f8b45df217192a07fc491992f3199233d82",
-    "avalonia.json SHA-256 6d80177bf174f795dcce30c2a6a2e270778eca856405caa320b30edd131f332d"
+    "An independent review inspected both Linux production captures from pull request #1204, Quality Gates run 49035740655, dotnet-package-conformance-failure artifact.",
+    "GitHub tested synthetic merge b8e1b847c22a32de526846cc20923113481668b9. Its tree 3ef05e84794bec245498d9c2f11637c399627278 matches candidate 6a0a783de8d2817fafe99eaa2e662a9f63970d51.",
+    "The manifests reference contract e74a8a988fdf13128320eea82370b5d84ff65e85fbc60487e8095d25ea8f4dbe, Web baseline a44ef464fa0592bdf3a4a70d256db7a0fab3ac351f62448d203f316d88d7f466, Avalonia baseline ccaee4a8302782db9ac7b2825f0bfc4b1ef87ac8ce537da4c8fe1cd8ea1bd3d1, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
+    "Independent review of the refreshed manifests and both fresh images confirms the tracked CheckTag controls match byte for byte. The 75 × 24 Web crop leaves part of the outer focus ring outside the frame. The 960 × 720 Avalonia capture includes the perimeter. Both traces end unchecked and focused at revision 2 with motion inactive. This acceptance covers the Linux light theme at default density in zh-CN, LTR with reduced motion. It excludes other states and themes, speech, NVDA, VoiceOver and Table behavior.",
+    "web-a11y/manifest.json SHA-256 96168ac79e680c676cb8d59f2c3b468e77342b90eaa87896c35653a28fd77b9d",
+    "avalonia.json SHA-256 b76776f625cdf994739000ab2f15a4e85e19a7277f0338bb7d1ca16d7887fa61"
   ],
   "limitations": [
     "The review covers the light, default density, zh-CN, left-to-right, reduced-motion CheckTag checkpoint. It provides checkpoint evidence for the separate CI gate.",
@@ -125,7 +125,7 @@
   ],
   "blockers": [],
   "status": "accepted",
-  "classificationReceiptDigest": "8c5cddbeb56019b7b27189262202e777f4a448ac1e08f3f4d11c086cda60d188",
-  "candidateDigest": "1f89a403c0274ab548cad3c317362243db9a48c2d29ff9072f540e796452f4ec",
-  "receiptDigest": "631fd20b61f3f8d95ca12c0a87bc915cb63b2ce342c4c313873845a4701146c8"
+  "classificationReceiptDigest": "8866ee251ea83ce555d72b9044a4b5a3f18ddd90a983f02218a884b4b6366168",
+  "candidateDigest": "cdb5fb65d5f0f6b988815138d41d57b4147b01548f8900124917fb6679aec8fa",
+  "receiptDigest": "96da1a6c3bbce7f3e5cc4be2e8ce520888d476a4087851711f8f0f1367d2a275"
 }
