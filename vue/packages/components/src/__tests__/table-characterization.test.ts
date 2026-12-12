@@ -576,6 +576,51 @@ describe('Reactive table row preparation', () => {
     expect(rows[1]).toBe(second)
   })
 
+  it('tracks filter length before scanning rows and reacts to subsequent edits', () => {
+    const raw = [1]
+    const values = reactive(raw)
+    const rows = Array.from({ length: 512 }, (_, i) => reactive({ score: i % 4 }))
+    const column = { key: 'score', label: 'Score' }
+    let lengthReads = 0
+    const result = computed(
+      () => filterTableRows(rows, [column], { score: values }),
+      {
+        onTrack({ target, key }) {
+          if (target === raw && key === 'length') lengthReads++
+        },
+      },
+    )
+    expect(result.value).toHaveLength(128)
+    expect(lengthReads).toBeLessThanOrEqual(2)
+    values.push(2)
+    expect(result.value).toHaveLength(256)
+    values[1] = 3
+    expect(result.value[1]).toBe(rows[3])
+    values.splice(0, 1)
+    expect(result.value[0]).toBe(rows[3])
+    rows[0]!.score = 3
+    expect(result.value[0]).toBe(rows[0])
+    values.length = 0
+    expect(result.value).toBe(rows)
+  })
+
+  it('observes values appended by a custom filter while evaluating the current row', () => {
+    const values = reactive([1])
+    const calls: number[] = []
+    const column: FsusTableColumnDef = {
+      key: 'score',
+      label: 'Score',
+      filterMethod(value, row) {
+        calls.push(Number(value))
+        if (value === 1 && row.score === 2) values.push(2)
+        return value === row.score
+      },
+    }
+    const data = reactive([{ score: 2 }, { score: 1 }])
+    expect(filterTableRows(data, [column], { score: values })).toEqual(data)
+    expect(calls).toEqual([1, 2, 1])
+  })
+
   it('sees row replacements and filter edits made by an earlier callback', () => {
     const rows = reactive([{ score: 1 }, { score: 2 }, { score: 3 }, { score: 4 }])
     const values = reactive([1])

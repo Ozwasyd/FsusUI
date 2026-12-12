@@ -1,4 +1,4 @@
-import { isReactive, isRef, type VNode } from 'vue'
+import { isReactive, isRef, toRaw, type VNode } from 'vue'
 import { getByPath } from '@fsusui/core'
 import type {
   FsusSortOrder,
@@ -348,6 +348,7 @@ export const filterTableRows = (
   const compiled: Array<{
     readonly col: FsusTableColumnDef
     readonly values: unknown[]
+    readonly rawValues: readonly unknown[]
     readonly valueSet: Set<unknown> | null
     readonly singleValue: unknown
     readonly propKey: string
@@ -361,10 +362,14 @@ export const filterTableRows = (
     const col = colByKey.get(colKey)
     if (!col) continue
     const propKey = col.prop || col.key
+    // The empty check already tracked length. Read the current length without
+    // tracking it again for every row. Keep element lookups on the proxy.
+    const rawValues = toRaw(vals)
     compiled.push({
       col,
       values: vals,
-      valueSet: !col.filterMethod && vals.length > 3 ? new Set(vals) : null,
+      rawValues,
+      valueSet: !col.filterMethod && rawValues.length > 3 ? new Set(vals) : null,
       singleValue: vals[0],
       propKey,
       simpleProp: isSimplePropKey(propKey),
@@ -374,16 +379,17 @@ export const filterTableRows = (
 
   const filterCount = compiled.length
   const out: Record<string, any>[] = []
+  const reactiveRows = isReactive(data)
   let index = 0
   for (const item of data) {
-    const row = iteratedRow(item, index, data)
+    const row = reactiveRows ? iteratedRow(item, index, data) : item
     index += 1
     let matchesAll = true
     for (let f = 0; f < filterCount; f += 1) {
       const entry = compiled[f]!
       if (entry.col.filterMethod) {
         let matched = false
-        for (let v = 0; v < entry.values.length; v += 1) {
+        for (let v = 0; v < entry.rawValues.length; v += 1) {
           if (entry.col.filterMethod(entry.values[v], row, entry.col)) {
             matched = true
             break
@@ -402,7 +408,7 @@ export const filterTableRows = (
             matchesAll = false
             break
           }
-        } else if (entry.values.length === 1) {
+        } else if (entry.rawValues.length === 1) {
           if (cellVal !== entry.singleValue) {
             matchesAll = false
             break
