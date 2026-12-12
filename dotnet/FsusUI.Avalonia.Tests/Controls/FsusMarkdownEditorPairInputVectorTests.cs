@@ -56,6 +56,74 @@ public class FsusMarkdownEditorPairInputVectorTests
     Assert.Equal(ids.Length, ids.Distinct(StringComparer.Ordinal).Count());
   }
 
+  [Fact]
+  public void AdjacentLinksAndImagesKeepInclusiveDestinationsInBothCaretDirections()
+  {
+    const string block = "[a](b)![c](d)";
+    var source = string.Concat(Enumerable.Repeat(block, 128));
+    foreach (var index in new[] { 0, 18, 65, 127, 123, 0 })
+    {
+      var start = index * block.Length;
+      foreach (var offset in new[] { 1, 3, 8, 10 })
+      {
+        var plan = PairAt(source, start + offset);
+        Assert.Equal("insert-pair", plan.Action);
+        Assert.Equal("()", Assert.Single(plan.Transaction!.Changes).Insert);
+      }
+      foreach (var offset in new[] { 4, 5, 6, 11, 12, 13 })
+      {
+        Assert.Equal("disabled-context", PairAt(source, start + offset).Rejected);
+      }
+    }
+  }
+
+  [Fact]
+  public void FenceIndentationAndMalformedDestinationsKeepTheirLineBoundaries()
+  {
+    const string block = "  ~~~js\r\n[a](b)\n~~~~ \r\nnext\n[broken](url\n[label](ok)";
+    foreach (var source in new[] { block, block + new string('x', 256) })
+    {
+      var next = source.IndexOf("next", StringComparison.Ordinal);
+      var broken = source.IndexOf("[broken]", StringComparison.Ordinal);
+      var label = source.IndexOf("[label]", StringComparison.Ordinal);
+      foreach (var offset in new[] { 0, 1, next - 1, next, broken, label - 1, 10 })
+      {
+        Assert.Equal("disabled-context", PairAt(source, offset).Rejected);
+      }
+      foreach (var offset in new[] { next + 1, broken - 1, label, label + 1 })
+      {
+        Assert.Equal("insert-pair", PairAt(source, offset).Action);
+      }
+    }
+  }
+
+  [Fact]
+  public void AnImageBecomesMalformedOnlyAfterItsOpeningBracketIsScanned()
+  {
+    var source = new string('a', 180) + "![x](broken\n" + new string('b', 128);
+    Assert.Equal("insert-pair", PairAt(source, 64).Action);
+    Assert.Equal("insert-pair", PairAt(source, 128).Action);
+    Assert.Equal("insert-pair", PairAt(source, 180).Action);
+    Assert.Equal("disabled-context", PairAt(source, 181).Rejected);
+    Assert.Equal("disabled-context", PairAt(source, 180).Rejected);
+  }
+
+  [Fact]
+  public void SuppliedProjectionOverridesDerivedContextWithoutRequiringSortedNodes()
+  {
+    const string source = "[a](b) text";
+    Assert.Equal("disabled-context", PairAt(source, 4).Rejected);
+    var plan = FsusMarkdownEditorPairInput.Resolve(new(source, new(4, 4), Inserted: "(", Nodes: []));
+    Assert.Equal("insert-pair", plan.Action);
+    var blocked = FsusMarkdownEditorPairInput.Resolve(new(
+      source, new(2, 2), Inserted: "(",
+      Nodes: [new("image", new(6, 10)), new("code", new(1, 2))]));
+    Assert.Equal("disabled-context", blocked.Rejected);
+  }
+
+  private static FsusMarkdownPairInputPlan PairAt(string source, int offset) =>
+    FsusMarkdownEditorPairInput.Resolve(new(source, new(offset, offset), Inserted: "("));
+
   /// <summary>
   /// Serializes the plan in the exact frozen shape: <c>action</c>,
   /// <c>transaction</c> (always present, null on passthrough), and
