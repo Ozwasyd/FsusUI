@@ -46,6 +46,43 @@ export interface MarkdownEditorOutlineInput {
   }[]
 }
 
+// Only our own immutable snapshots have stable node IDs. Consumer-provided
+// arrays may change between calls, even via getters on frozen objects.
+const outlineIndexes = new WeakMap<
+  readonly MarkdownEditorOutlineItem[],
+  ReadonlyMap<string, MarkdownEditorOutlineItem> | null
+>()
+
+const ownOutline = (items: MarkdownEditorOutlineItem[]) => {
+  outlineIndexes.set(items, null)
+  return Object.freeze(items)
+}
+
+const indexOfOutline = (items: readonly MarkdownEditorOutlineItem[]) => {
+  const index = outlineIndexes.get(items)
+  if (index !== null) return index
+  const byId = new Map<string, MarkdownEditorOutlineItem>()
+  for (const item of items) {
+    if (!byId.has(item.nodeId)) byId.set(item.nodeId, item)
+  }
+  outlineIndexes.set(items, byId)
+  return byId
+}
+
+export const hasOutlineItem = (
+  items: readonly MarkdownEditorOutlineItem[],
+  nodeId: string,
+) => indexOfOutline(items)?.has(nodeId) ?? items.some((item) => item.nodeId === nodeId)
+
+export const findOutlineItem = (
+  items: readonly MarkdownEditorOutlineItem[],
+  nodeId: string | null,
+) => {
+  const index = indexOfOutline(items)
+  if (!index) return items.find((item) => item.nodeId === nodeId)
+  return nodeId === null ? undefined : index.get(nodeId)
+}
+
 const headingTitleOf = (source: string, range: MarkdownEditorOutlineRange) => {
   const slice = source.slice(range.start, range.end)
   const atx = /^(#{1,6})\s*(.*)$/u.exec(slice.trim())
@@ -66,7 +103,7 @@ const headingTitleOf = (source: string, range: MarkdownEditorOutlineRange) => {
 export const resolveMarkdownEditorOutline = (
   input: MarkdownEditorOutlineInput,
 ): readonly MarkdownEditorOutlineItem[] =>
-  Object.freeze(
+  ownOutline(
     input.nodes
       .filter((node) => node.kind === 'heading')
       .map((node, index) => {
@@ -160,7 +197,7 @@ export const createMarkdownOutlineModelFromProjection = (
   }
   const model = Object.freeze({
     projection,
-    items: Object.freeze(items),
+    items: ownOutline(items),
   })
   outlineModelCache.set(projection, model)
   return model
@@ -240,16 +277,15 @@ export const revealHeading = (
       return 'deleted'
     }
   }
+  const previousOutline = options?.previousOutline
   if (
-    options?.previousOutline?.some((item) => item.nodeId === nodeId) &&
-    !outline.some((item) => item.nodeId === nodeId)
+    previousOutline &&
+    hasOutlineItem(previousOutline, nodeId) &&
+    !hasOutlineItem(outline, nodeId)
   ) {
     return 'deleted'
   }
-  const item = outline.find((entry) => entry.nodeId === nodeId)
-  if (item) {
-    return 'success'
-  }
+  if (findOutlineItem(outline, nodeId)) return 'success'
   if (options?.anchorMap) {
     try {
       const target = options.anchorMap.reveal({ anchorId: nodeId })

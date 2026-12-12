@@ -43,6 +43,32 @@ export interface UseEditorOutlineRevealOptions {
   readonly textareaRef: Ref<HTMLTextAreaElement | null>
 }
 
+// Textarea scrolling counts only LF. The Markdown coordinate map also
+// treats a lone CR as a line break, so keep literal counting in that case.
+const countsLfOnly = new WeakMap<MarkdownAnchorMap['coordinates'], boolean>()
+
+const lineBefore = (
+  source: string,
+  offset: number,
+  coordinates: MarkdownAnchorMap['coordinates'],
+) => {
+  const limit = Math.min(offset, source.length)
+  // The document may have changed while the DOM selection was restored.
+  if (source === coordinates.rawSource && Number.isInteger(limit) && limit >= 0) {
+    let compatible = countsLfOnly.get(coordinates)
+    if (compatible === undefined) {
+      compatible = !/\r(?!\n)/.test(source)
+      countsLfOnly.set(coordinates, compatible)
+    }
+    if (compatible) return coordinates.toRawLineColumn(limit).line - 1
+  }
+  let count = 0
+  for (let i = 0; i < limit; i += 1) {
+    if (source.charCodeAt(i) === 10) count += 1
+  }
+  return count
+}
+
 export function useEditorOutlineReveal(options: UseEditorOutlineRevealOptions) {
   const {
     applyTypewriterScroll,
@@ -65,6 +91,7 @@ export function useEditorOutlineReveal(options: UseEditorOutlineRevealOptions) {
   const commitRevealSelection = async (
     range: { start: number; end: number },
     smooth: boolean,
+    coordinates: MarkdownAnchorMap['coordinates'],
   ) => {
     const selection = Object.freeze({
       direction: 'none' as const,
@@ -84,12 +111,7 @@ export function useEditorOutlineReveal(options: UseEditorOutlineRevealOptions) {
     }
     const lineHeight =
       Number.parseFloat(window.getComputedStyle(textarea).lineHeight) || 20
-    const source = getSource()
-    const limit = Math.min(range.start, source.length)
-    let line = 0
-    for (let i = 0; i < limit; i += 1) {
-      if (source.charCodeAt(i) === 10) line += 1
-    }
+    const line = lineBefore(getSource(), range.start, coordinates)
     const top = Math.max(0, line * lineHeight - textarea.clientHeight / 3)
     if (typeof textarea.scrollTo === 'function') {
       const scrollTop = Math.min(
@@ -109,40 +131,38 @@ export function useEditorOutlineReveal(options: UseEditorOutlineRevealOptions) {
     }
   }
 
-  const currentOutlineContext = () => {
-    const projection = editorProjection.value
-    const source = getSource()
-    return {
-      anchorMap:
-        editorAnchorMap?.value ??
-        createMarkdownAnchorMap({
-          identity: documentIdentity,
-          projection,
-          source,
-        }),
-      model: projection
-        ? createMarkdownOutlineModelFromProjection(source, projection)
-        : { items: [], projection: undefined },
-    }
-  }
+  const currentAnchorMap = () =>
+    editorAnchorMap?.value ??
+    createMarkdownAnchorMap({
+      identity: documentIdentity,
+      projection: editorProjection.value,
+      source: getSource(),
+    })
 
   const revealHeading = (
     nodeId: string,
     revealOptions?: Parameters<typeof revealHeadingOutline>[4],
   ) => {
-    const { anchorMap, model } = currentOutlineContext()
+    const projection = editorProjection.value
+    const anchorMap = currentAnchorMap()
+    // Anchors already cover every projection node. Only deletion checks
+    // against a previous outline need the current list of headings.
+    const items =
+      projection && revealOptions?.previousOutline?.length
+        ? createMarkdownOutlineModelFromProjection(anchorMap.source, projection).items
+        : []
     const actual = {
       documentIdentity,
       revision: getRevision(),
     }
     const expected = revealOptions?.expected ?? actual
-    const status = revealHeadingOutline(model.items, nodeId, expected, actual, {
+    const status = revealHeadingOutline(items, nodeId, expected, actual, {
       ...revealOptions,
       anchorMap,
-      projection: model.projection,
+      projection,
     })
     if (status !== 'success') return status
-    const plan = planMarkdownOutlineReveal(model.items, nodeId, {
+    const plan = planMarkdownOutlineReveal(items, nodeId, {
       ...revealOptions,
       actual,
       anchorMap,
@@ -151,7 +171,7 @@ export function useEditorOutlineReveal(options: UseEditorOutlineRevealOptions) {
       reducedMotion: revealOptions?.reducedMotion ?? reducedMotionRequested(),
     })
     if (plan.status !== 'success' || !plan.range) return plan.status
-    void commitRevealSelection(plan.range, plan.smooth)
+    void commitRevealSelection(plan.range, plan.smooth, anchorMap.coordinates)
     return 'success'
   }
 
@@ -163,12 +183,12 @@ export function useEditorOutlineReveal(options: UseEditorOutlineRevealOptions) {
     if (range.start < 0 || range.end < range.start || range.end > sourceLength) {
       return 'not-found'
     }
-    const { anchorMap, model } = currentOutlineContext()
+    const anchorMap = currentAnchorMap()
     const actual = {
       documentIdentity,
       revision: getRevision(),
     }
-    const guarded = revealSourceRangeOutline(model.items, range, {
+    const guarded = revealSourceRangeOutline([], range, {
       ...revealOptions,
       actual,
       anchorMap,
@@ -178,7 +198,7 @@ export function useEditorOutlineReveal(options: UseEditorOutlineRevealOptions) {
     })
     if (guarded !== 'success') return guarded
     const smooth = !(revealOptions?.reducedMotion ?? reducedMotionRequested())
-    void commitRevealSelection(range, smooth)
+    void commitRevealSelection(range, smooth, anchorMap.coordinates)
     return 'success'
   }
 
