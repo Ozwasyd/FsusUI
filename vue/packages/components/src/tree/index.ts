@@ -149,7 +149,6 @@ export const FsusTree = defineComponent({
     const expandedSet = computed(() =>
       props.expandedKeys ? new Set(props.expandedKeys) : internalExpanded.value,
     )
-    const checkedSet = computed(() => new Set(props.checkedKeys))
 
     // Index parent & node lookup maps
     const treeIndex = computed(() => {
@@ -175,7 +174,7 @@ export const FsusTree = defineComponent({
         return EMPTY_CHECK_STATES
       }
       if (props.checkStrictly) {
-        return { checked: checkedSet.value, indeterminate: EMPTY_KEY_SET }
+        return { checked: new Set(props.checkedKeys), indeterminate: EMPTY_KEY_SET }
       }
       const keys = props.checkedKeys
       const keysLen = keys.length
@@ -196,41 +195,51 @@ export const FsusTree = defineComponent({
           indeterminate: hit.indeterminate,
         }
       }
-      const checked = new Set<string | number>(checkedSet.value)
+      const checked = new Set(keys)
       const indeterminate = new Set<string | number>()
+      const loaded = loadedChildren.value
+      let remaining = checked.size
 
       const evaluate = (node: FsusTreeNode): 'checked' | 'indeterminate' | 'unchecked' => {
-        const kids = getNodeChildren(node)
+        const id = node.id
+        const selfChecked = checked.has(id)
+        if (selfChecked) remaining -= 1
+        const kids = loaded.get(id) ?? node.children
+        if (!kids?.length) return selfChecked ? 'checked' : 'unchecked'
         let activeCount = 0
         let checkedCount = 0
         let hasIndeterminate = false
-        for (let i = 0; i < kids.length; i += 1) {
-          const k = kids[i]!
+        for (const k of kids) {
           if (k.disabled) continue
           activeCount += 1
+          // With unique ids the next enabled sibling is unchecked once all keys are found.
+          if (remaining === 0) break
           const st = evaluate(k)
           if (st === 'checked') checkedCount += 1
           else if (st === 'indeterminate') hasIndeterminate = true
         }
         if (activeCount === 0) {
-          return checked.has(node.id) ? 'checked' : 'unchecked'
+          return selfChecked ? 'checked' : 'unchecked'
         }
         if (checkedCount === activeCount) {
-          checked.add(node.id)
-          indeterminate.delete(node.id)
+          checked.add(id)
+          indeterminate.delete(id)
           return 'checked'
         }
         if (checkedCount > 0 || hasIndeterminate) {
-          checked.delete(node.id)
-          indeterminate.add(node.id)
+          checked.delete(id)
+          indeterminate.add(id)
           return 'indeterminate'
         }
-        checked.delete(node.id)
-        indeterminate.delete(node.id)
+        checked.delete(id)
+        indeterminate.delete(id)
         return 'unchecked'
       }
 
-      for (const root of props.data) evaluate(root)
+      for (const root of data) {
+        evaluate(root)
+        if (remaining === 0) break
+      }
       return { checked, indeterminate }
     })
 
@@ -266,17 +275,19 @@ export const FsusTree = defineComponent({
           nodes: FsusTreeNode[]
           parentId: string | number | null
           depth: number
+          parentIndex: number
           offset: number
           end: number
         }> = []
 
         const visit = (nodes: FsusTreeNode[], depth: number, parentId: string | number | null) => {
+          const parentIndex = length - 1
           let start = 0
           const append = (end: number) => {
             if (end === start) return
             const offset = length - start
             length += end - start
-            runs.push({ nodes, parentId, depth, offset, end: length })
+            runs.push({ nodes, parentId, depth, parentIndex, offset, end: length })
             start = end
           }
           if (remaining > 0) {
@@ -309,6 +320,7 @@ export const FsusTree = defineComponent({
         }
         return {
           length,
+          runAt,
           nodeAt: (i: number) => {
             const run = runAt(i)
             return run.nodes[i - run.offset]!
@@ -407,7 +419,15 @@ export const FsusTree = defineComponent({
       emit('update:expandedKeys', Array.from(next))
     }
 
-    const toggleExpand = async (row: FlatTreeRow) => {
+    // An event may come from a previously rendered row, including after an async load.
+    const currentRun = (row: FlatTreeRow, index: number) => {
+      const rows = visibleRows.value
+      if (!rows.runAt || index >= rows.length) return
+      const run = rows.runAt(index)
+      if (run.parentId === row.parentId && run.nodes[index - run.offset] === row.node) return run
+    }
+
+    const toggleExpand = async (row: FlatTreeRow, index: number) => {
       const id = row.node.id
       if (loadingIds.value.has(id)) return
 
@@ -439,10 +459,12 @@ export const FsusTree = defineComponent({
         }
       }
 
-      if (props.accordion) {
-        const siblings = treeIndex.value.siblingsMap.get(row.parentId) ?? []
+      if (props.accordion && next.size) {
+        const siblings =
+          currentRun(row, index)?.nodes ?? treeIndex.value.siblingsMap.get(row.parentId) ?? []
         for (const sib of siblings) {
           if (sib.id !== id) next.delete(sib.id)
+          if (!next.size) break
         }
       }
       next.add(id)
@@ -450,7 +472,7 @@ export const FsusTree = defineComponent({
       emit('nodeExpand', row.node)
     }
 
-    const toggleCheck = (row: FlatTreeRow) => {
+    const toggleCheck = (row: FlatTreeRow, index: number) => {
       const { node } = row
       if (node.disabled) return
       const next = new Set(checkStates.value.checked)
@@ -519,13 +541,23 @@ export const FsusTree = defineComponent({
       }
       applySubtree(node)
 
-      // Root checks need only their own subtree, never the global parent index.
+      // Each virtual run follows its parent in visible order, even after other expanded runs.
       let child = node
-      let parentId = row.depth === 0 ? null : (treeIndex.value.parentMap.get(node.id) ?? null)
-      while (parentId !== null && (next.size > 0 || halfChecked.size > 0)) {
-        const { nodeMap, parentMap } = treeIndex.value
-        const parent = nodeMap.get(parentId)
-        if (!parent) break
+      let run = row.depth > 0 ? currentRun(row, index) : undefined
+      while (row.depth > 0 && (next.size > 0 || halfChecked.size > 0)) {
+        let parent: FsusTreeNode | undefined
+        if (run) {
+          if (run.parentIndex < 0) break
+          const rows = visibleRows.value
+          parent = rows.nodeAt(run.parentIndex)
+          run = rows.runAt?.(run.parentIndex)
+        } else {
+          const { nodeMap, parentMap } = treeIndex.value
+          const parentId = parentMap.get(child.id)
+          if (parentId == null) break
+          parent = nodeMap.get(parentId)
+          if (!parent) break
+        }
         let someChecked = false
         let someUnchecked = false
         if (!child.disabled) {
@@ -561,7 +593,6 @@ export const FsusTree = defineComponent({
           }
         }
         child = parent
-        parentId = parentMap.get(parentId) ?? null
       }
 
       const arr = Array.from(next)
@@ -714,12 +745,17 @@ export const FsusTree = defineComponent({
     }
 
     // WAI-ARIA TreeView keyboard navigation
+    let focusIndex = -1
     const focusedRowIndex = () => {
       const key = focusedKey.value
       if (key === null) return 0
       if (isVirtualized.value) {
-        const { start, end } = visibleRange.value
         const rows = visibleRows.value
+        // A key can move after filtering, expansion or a data update.
+        if (focusIndex >= 0 && focusIndex < rows.length && rows.nodeAt(focusIndex).id === key) {
+          return focusIndex
+        }
+        const { start, end } = visibleRange.value
         for (let i = start; i < end; i += 1) {
           if (rows.nodeAt(i).id === key) return i
         }
@@ -730,35 +766,37 @@ export const FsusTree = defineComponent({
     const onTreeKeydown = (e: KeyboardEvent) => {
       const rows = visibleRows.value
       if (rows.length === 0) return
+      if (e.key === FSUS_KEY.HOME || e.key === FSUS_KEY.END) {
+        e.preventDefault()
+        focusIndex = e.key === FSUS_KEY.HOME ? 0 : rows.length - 1
+        focusedKey.value = rows.nodeAt(focusIndex).id
+        return
+      }
       const idx = focusedRowIndex()
+      if (e.key === FSUS_KEY.ARROW_DOWN || e.key === FSUS_KEY.ARROW_UP) {
+        e.preventDefault()
+        focusIndex =
+          e.key === FSUS_KEY.ARROW_DOWN ? Math.min(rows.length - 1, idx + 1) : Math.max(0, idx - 1)
+        focusedKey.value = rows.nodeAt(focusIndex).id
+        return
+      }
       const curRow = rows.at(idx)
-
-      if (e.key === FSUS_KEY.ARROW_DOWN) {
-        e.preventDefault()
-        focusedKey.value = rows.nodeAt(Math.min(rows.length - 1, idx + 1)).id
-      } else if (e.key === FSUS_KEY.ARROW_UP) {
-        e.preventDefault()
-        focusedKey.value = rows.nodeAt(Math.max(0, idx - 1)).id
-      } else if (e.key === FSUS_KEY.ARROW_RIGHT) {
+      if (e.key === FSUS_KEY.ARROW_RIGHT) {
         e.preventDefault()
         if (curRow.hasChildren && !curRow.expanded) {
-          void toggleExpand(curRow)
+          void toggleExpand(curRow, idx)
         } else if (curRow.expanded && idx + 1 < rows.length && rows.at(idx + 1).depth > curRow.depth) {
-          focusedKey.value = rows.nodeAt(idx + 1).id
+          focusIndex = idx + 1
+          focusedKey.value = rows.nodeAt(focusIndex).id
         }
       } else if (e.key === FSUS_KEY.ARROW_LEFT) {
         e.preventDefault()
         if (curRow.hasChildren && curRow.expanded) {
-          void toggleExpand(curRow)
+          void toggleExpand(curRow, idx)
         } else if (curRow.parentId !== null) {
+          focusIndex = rows.runAt?.(idx).parentIndex ?? -1
           focusedKey.value = curRow.parentId
         }
-      } else if (e.key === FSUS_KEY.HOME) {
-        e.preventDefault()
-        focusedKey.value = rows.nodeAt(0).id
-      } else if (e.key === FSUS_KEY.END) {
-        e.preventDefault()
-        focusedKey.value = rows.nodeAt(rows.length - 1).id
       } else if (e.key === FSUS_KEY.ENTER) {
         e.preventDefault()
         if (!curRow.node.disabled) {
@@ -767,7 +805,7 @@ export const FsusTree = defineComponent({
         }
       } else if (e.key === FSUS_KEY.SPACE) {
         e.preventDefault()
-        if (props.checkable) toggleCheck(curRow)
+        if (props.checkable) toggleCheck(curRow, idx)
         else if (!curRow.node.disabled) {
           emit('update:selectedKey', curRow.node.id)
           emit('nodeClick', curRow.node)
@@ -908,7 +946,7 @@ export const FsusTree = defineComponent({
                   'aria-label': row.expanded ? 'Collapse' : 'Expand',
                   onClick: (e: MouseEvent) => {
                     e.stopPropagation()
-                    void toggleExpand(row)
+                    void toggleExpand(row, index)
                   },
                 },
                 [
@@ -927,7 +965,7 @@ export const FsusTree = defineComponent({
                 'data-indeterminate': isIndeterminate ? '' : undefined,
                 disabled,
                 onClick: stopEventPropagation,
-                onChange: () => toggleCheck(row),
+                onChange: () => toggleCheck(row, index),
               })
             : null,
           h(
@@ -1054,21 +1092,32 @@ export const FsusTreeSelect = defineComponent({
         : undefined,
     )
     const open = ref(false)
-    const nodeLabelMap = computed(() => {
-      const map = new Map<string | number, string>()
-      const walk = (nodes: FsusTreeNode[]) => {
-        for (let i = 0; i < nodes.length; i += 1) {
-          const n = nodes[i]!
-          if (!map.has(n.id)) map.set(n.id, n.label)
-          if (n.children && n.children.length > 0) walk(n.children)
+    // Resolve early selections and the dropdown height in the same bounded DFS.
+    const indexLabels = (limit: number) => {
+      const labels = new Map<string | number, string>()
+      let count = 0
+      const walk = (nodes: FsusTreeNode[]): boolean => {
+        for (const node of nodes) {
+          const id = node.id
+          if (!labels.has(id)) labels.set(id, node.label)
+          count += 1
+          if (count > limit) return true
+          const children = node.children
+          if (children?.length && walk(children)) return true
         }
+        return false
       }
-      walk(props.data)
-      return map
+      const large = walk(props.data)
+      return { labels, large }
+    }
+    const preview = computed(() => indexLabels(120))
+    const allLabels = computed(() => indexLabels(Infinity).labels)
+    const label = computed(() => {
+      const key = props.modelValue
+      if (key === null) return ''
+      const { labels, large } = preview.value
+      return labels.get(key) ?? (large ? (allLabels.value.get(key) ?? '') : '')
     })
-    const label = computed(() =>
-      props.modelValue === null ? '' : (nodeLabelMap.value.get(props.modelValue) ?? ''),
-    )
     return () =>
       h(
         FsusPopover,
@@ -1101,30 +1150,18 @@ export const FsusTreeSelect = defineComponent({
                 h(FsusIconArrowDown, { size: 14, class: 'fsus-select__chevron' }),
               ],
             ),
-          default: () => {
-            let count = 0
-            const stack: FsusTreeNode[] = props.data.slice()
-            while (stack.length > 0 && count <= 120) {
-              const cur = stack.pop()!
-              count += 1
-              if (cur.children?.length) {
-                for (let i = 0; i < cur.children.length; i += 1) {
-                  stack.push(cur.children[i]!)
-                }
-              }
-            }
-            return h(FsusTree, {
+          default: () =>
+            h(FsusTree, {
               data: props.data,
               selectedKey: props.modelValue,
               defaultExpandAll: true,
-              height: count > 120 ? 260 : undefined,
+              height: preview.value.large ? 260 : undefined,
               'onUpdate:selectedKey': (id: string | number) => {
                 emit('update:modelValue', id)
                 emit('change', id)
                 open.value = false
               },
-            })
-          },
+            }),
         },
       )
   },
