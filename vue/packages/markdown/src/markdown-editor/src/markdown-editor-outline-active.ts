@@ -1,4 +1,8 @@
-import type { MarkdownEditorOutlineItem } from './markdown-editor-outline'
+import {
+  findOutlineItem,
+  hasOutlineItem,
+  type MarkdownEditorOutlineItem,
+} from './markdown-editor-outline'
 import type {
   MarkdownAnchorMap,
   MarkdownRevealTarget,
@@ -185,10 +189,7 @@ export const resolveMarkdownOutlineActive = (
   const explicit =
     owner === 'search' || owner === 'outline' || owner === 'typewriter'
   if (explicit && previous?.headingId) {
-    const stillThere = input.items.some(
-      (item) => item.nodeId === previous.headingId,
-    )
-    if (stillThere) {
+    if (hasOutlineItem(input.items, previous.headingId)) {
       return Object.freeze({
         headingId: previous.headingId,
         documentId: input.documentId,
@@ -234,16 +235,8 @@ export const resolveMarkdownActiveHeading = (
   items: readonly MarkdownEditorOutlineItem[],
   viewport: MarkdownOutlineViewport,
 ): MarkdownEditorOutlineItem | null => {
-  const active = resolveMarkdownOutlineActive({
-    items,
-    documentId: '',
-    documentEpoch: 0,
-    revision: 0,
-    viewport,
-    cause: 'viewport',
-    owner: 'none',
-  })
-  return items.find((item) => item.nodeId === active.headingId) ?? null
+  const heading = headingAtSourceOffset(items, viewport?.start ?? 0)
+  return findOutlineItem(items, heading?.nodeId ?? null) ?? null
 }
 
 export interface MarkdownOutlineRevealPlanOptions {
@@ -342,17 +335,17 @@ export const planMarkdownOutlineReveal = (
     return failurePlan('deleted')
   }
 
+  const previousOutline = options?.previousOutline
   if (
-    options?.previousOutline?.some((item) => item.nodeId === nodeId) &&
-    !items.some((item) => item.nodeId === nodeId)
+    previousOutline &&
+    hasOutlineItem(previousOutline, nodeId) &&
+    !hasOutlineItem(items, nodeId)
   ) {
     return failurePlan('deleted')
   }
 
-  const item = items.find((entry) => entry.nodeId === nodeId)
-  if (item) {
-    return successPlan(item.sourceRange, options, false)
-  }
+  const item = findOutlineItem(items, nodeId)
+  if (item) return successPlan(item.sourceRange, options, false)
 
   if (options?.anchorMap) {
     try {
