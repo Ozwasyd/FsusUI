@@ -136,44 +136,30 @@ internal static class FsusMarkdownInputHelpers
     {
       return true;
     }
-    // CJK Symbols & Punctuation, Hiragana, Katakana (U+3000..U+30FF)
-    // excluding combining tone marks (U+302A..U+302F) and voiced marks (U+3099..U+309A).
-    if ((uint)(c - 0x3000) <= (0x30FF - 0x3000))
+    // Test the lower blocks together. Skip combining diacritics and
+    // U+0483..U+0489 within Greek, Coptic and Cyrillic.
+    if (c < 0x3000)
     {
-      return (uint)(c - 0x302A) > (0x302F - 0x302A) && c != 0x3099 && c != 0x309A;
+      if (c <= 0x052F)
+      {
+        return c >= 0x0370 && (uint)(c - 0x0483) > (0x0489 - 0x0483);
+      }
+      // Hebrew and Arabic letters, common punctuation and symbols.
+      return (uint)(c - 0x05D0) <= (0x05EA - 0x05D0) ||
+        (uint)(c - 0x0620) <= (0x064A - 0x0620) ||
+        (uint)(c - 0x2010) <= (0x2027 - 0x2010) ||
+        (uint)(c - 0x2100) <= (0x27FF - 0x2100);
     }
-    // Fullwidth ASCII/punctuation & Halfwidth Katakana (U+FF01..U+FFEF)
-    // excluding halfwidth voiced marks (U+FF9E..U+FF9F, Extend).
-    if ((uint)(c - 0xFF01) <= (0xFFEF - 0xFF01))
+    // CJK punctuation, Hiragana and Katakana except tone and voiced marks.
+    if (c <= 0x30FF)
     {
-      return c != 0xFF9E && c != 0xFF9F;
+      return (uint)(c - 0x302A) > (0x302F - 0x302A) && (uint)(c - 0x3099) > (0x309A - 0x3099);
     }
-    // Hangul Syllables (U+AC00..U+D7A3, LV/LVT only; Jamo L/V/T are excluded so LV/LVT never join another safe char).
-    if ((uint)(c - 0xAC00) <= (0xD7A3 - 0xAC00))
-    {
-      return true;
-    }
-    // CJK Compatibility Ideographs (U+F900..U+FAFF).
-    if ((uint)(c - 0xF900) <= (0xFAFF - 0xF900))
-    {
-      return true;
-    }
-    // Greek, Coptic, Cyrillic (U+0370..U+052F) excluding Cyrillic combining marks (U+0483..U+0489).
-    if ((uint)(c - 0x0370) <= (0x052F - 0x0370))
-    {
-      return (uint)(c - 0x0483) > (0x0489 - 0x0483);
-    }
-    // Hebrew and Arabic letters, common symbols and punctuation.
-    if ((uint)(c - 0x05D0) <= (0x05EA - 0x05D0) || (uint)(c - 0x0620) <= (0x064A - 0x0620) ||
-        (uint)(c - 0x2100) <= (0x27FF - 0x2100))
-    {
-      return true;
-    }
-    if ((uint)(c - 0x2010) <= (0x2027 - 0x2010))
-    {
-      return true;
-    }
-    return false;
+    // Precomposed Hangul syllables (exclude Jamo), CJK compatibility
+    // ideographs and width variants except the halfwidth voiced marks.
+    return (uint)(c - 0xAC00) <= (0xD7A3 - 0xAC00) ||
+      (uint)(c - 0xF900) <= (0xFAFF - 0xF900) ||
+      ((uint)(c - 0xFF01) <= (0xFFEF - 0xFF01) && (uint)(c - 0xFF9E) > (0xFF9F - 0xFF9E));
   }
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -189,27 +175,23 @@ internal static class FsusMarkdownInputHelpers
       return false;
     }
     var curr = value[offset];
-    // Through U+0482 the previous character is standalone, a line
-    // break or a combining mark. A following Latin character can start
-    // a new cluster in all three cases. Keep CRLF together.
-    if (prev <= 0x0482 && curr <= 0x02FF)
+    // Through U+0482 the preceding character is standalone, a line
+    // break or a combining mark. All can precede a new standalone
+    // character. Keep CRLF together.
+    if (prev <= 0x0482)
     {
-      return prev != '\r' || curr != '\n';
+      return curr <= 0x02FF
+        ? prev != '\r' || curr != '\n'
+        : prev is '\r' or '\n' || IsSafeStandaloneBmpChar(curr);
     }
-    // Both in the standalone CJK range above.
     if ((uint)(prev - 0x3400) <= (0x9FFF - 0x3400) &&
         (uint)(curr - 0x3400) <= (0x9FFF - 0x3400))
     {
       return true;
     }
-    if (prev is '\r' or '\n')
-    {
-      return prev != '\r' || curr != '\n';
-    }
-    // Combining Diacritical Marks and variation selectors can end a cluster
-    // before a standalone character, but cannot start one unconditionally.
+    // Variation selectors can end a cluster before a standalone character.
     return curr is '\r' or '\n' || IsSafeStandaloneBmpChar(curr) &&
-      (IsSafeStandaloneBmpChar(prev) || (uint)(prev - 0x0300) <= 0x6F || (uint)(prev - 0xFE00) <= 0x0F);
+      (IsSafeStandaloneBmpChar(prev) || (uint)(prev - 0xFE00) <= 0x0F);
   }
 
   // Start on a scalar. A slice can lose the context before Extend or ZWJ
@@ -323,23 +305,25 @@ internal static class FsusMarkdownInputHelpers
     {
       return (offset, offset + 2);
     }
-    var start = offset;
     if (IsGuaranteedBoundary(source, offset))
     {
-      if (IsGuaranteedBoundary(source, offset + 1))
-      {
-        return (offset, offset + 1);
-      }
+      var length = IsGuaranteedBoundary(source, offset + 1)
+        ? 1
+        : StringInfo.GetNextTextElementLength(source.AsSpan(offset));
+      return (offset, offset + length);
     }
-    else if (source[offset] == '\n' && source[offset - 1] == '\r')
+    return LocateCluster(source, offset);
+  }
+
+  // Both callers have already ruled out the direct boundary path.
+  // In particular offset is inside the string and strictly positive.
+  private static (int Start, int End) LocateCluster(string source, int offset)
+  {
+    if (source[offset] == '\n' && source[offset - 1] == '\r')
     {
       return (offset - 1, offset + 1);
     }
-    else
-    {
-      start = FindGraphemeStart(source, offset);
-    }
-
+    var start = FindGraphemeStart(source, offset);
     while (true)
     {
       var end = start + StringInfo.GetNextTextElementLength(source.AsSpan(start));
@@ -367,7 +351,7 @@ internal static class FsusMarkdownInputHelpers
 
   private static int SnapCluster(string value, int clamped, string affinity)
   {
-    var (start, end) = GraphemeBoundaryAt(value, clamped);
+    var (start, end) = LocateCluster(value, clamped);
     if (clamped == start || affinity == "start")
     {
       return start;
