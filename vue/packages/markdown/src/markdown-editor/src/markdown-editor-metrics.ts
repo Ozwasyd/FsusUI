@@ -600,6 +600,123 @@ const utf8ByteLength = (value: string) => {
   return bytes
 }
 
+interface SelectionWindow {
+  start: number
+  end: number
+  count: number
+}
+
+// As in the transaction store, a restart must rule out unbounded left
+// context from Indic linkers/extends, emoji ZWJ sequences and flag pairs.
+const GRAPHEME_RESTART =
+  /[^\p{Grapheme_Extend}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d]/u
+const PICTOGRAPHS = /^\p{Extended_Pictographic}{2}$/u
+
+// Look for a cut where counting both halves separately gives the same
+// result as countGraphemes on the whole slice. Search into the overlap.
+const selectionCut = (
+  source: string,
+  offset: number,
+  step: 1 | -1,
+  mode: 'intl' | 'fallback',
+  locale: string | undefined,
+  overlap: number,
+) => {
+  if (mode === 'fallback') {
+    const left = source.charCodeAt(offset - 1)
+    const right = source.charCodeAt(offset)
+    return left >= 0xd800 &&
+      left <= 0xdbff &&
+      right >= 0xdc00 &&
+      right <= 0xdfff
+      ? offset + step
+      : offset
+  }
+  const from = step > 0 ? offset : offset - 15
+  const limit = from + 16
+  let complexRun = true
+  for (let i = offset; i >= from && i < limit; i += step) {
+    const code = source.charCodeAt(i)
+    if (isSafeStandaloneGraphemeCode(code)) {
+      // The counter can consume a trailing safe character after CR.
+      if (source.charCodeAt(i - 1) !== 0x0d) return i
+      complexRun = false
+    } else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      PICTOGRAPHS.test(source.slice(i - 2, i + 2))
+    ) {
+      // Two adjacent supplementary pictographs cannot join without a ZWJ.
+      return i
+    }
+  }
+  if (!complexRun || overlap < 512) return -1
+
+  // Within one Intl run, skip an initial low surrogate and restart at
+  // a scalar with no continuing context. Require a second element and
+  // leave room for a possible clipped surrogate at the right edge.
+  const first = source.charCodeAt(from)
+  const edge = first >= 0xdc00 && first <= 0xdfff ? from + 1 : from
+  const part = source.slice(edge, limit)
+  const found = part.search(GRAPHEME_RESTART)
+  if (found < 0) return -1
+  const anchor = edge + found
+  const segmenter = getCachedSegmenter(locale, 'grapheme')
+  const units = segmenter.segment(source.slice(anchor, limit))[Symbol.iterator]()
+  units.next()
+  const next = units.next()
+  if (next.done || anchor + next.value.index >= limit - 1) return -1
+  return anchor + next.value.index
+}
+
+const countSelection = (
+  source: string,
+  start: number,
+  end: number,
+  locale: string | undefined,
+  mode: 'intl' | 'fallback',
+  previous?: SelectionWindow,
+) => {
+  if (
+    !previous ||
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    end > source.length
+  ) {
+    return countGraphemes(source.slice(start, end), locale, mode)
+  }
+
+  const oldStart = previous.start
+  const oldEnd = previous.end
+  if (start === oldStart && end === oldEnd) return previous.count
+  const a = Math.max(start, oldStart)
+  const b = Math.min(end, oldEnd)
+  const overlap = b - a
+  const moved = Math.abs(start - oldStart) + Math.abs(end - oldEnd)
+  let count: number | undefined
+  if (overlap >= 128 && 2 * moved < end - start) {
+    const left =
+      start === oldStart ? a : selectionCut(source, a, 1, mode, locale, overlap)
+    const right =
+      end === oldEnd ? b : selectionCut(source, b, -1, mode, locale, overlap)
+    if (left >= 0 && right >= 0) {
+      const measure = (from: number, to: number) =>
+        countGraphemes(source.slice(from, to), locale, mode)
+      // Subtract the old edges and add the new ones. The common interior cancels.
+      count = previous.count
+      if (start !== oldStart)
+        count += measure(start, left) - measure(oldStart, left)
+      if (end !== oldEnd) count += measure(right, end) - measure(right, oldEnd)
+    }
+  }
+  previous.count =
+    count ?? countGraphemes(source.slice(start, end), locale, mode)
+  previous.start = start
+  previous.end = end
+  return previous.count
+}
+
 const finish = (
   source: string,
   options: MarkdownEditorMetricsOptions & { readonly selection?: MarkdownEditorMetricsSelection },
@@ -612,6 +729,8 @@ const finish = (
     readonly whitespaceCount: number
     readonly byteCount?: number
   },
+  selectionWindow?: SelectionWindow,
+  sessionSource = source,
 ): MarkdownEditorMetrics => {
   const mode = segmenterMode(options)
   const caret = caretOffset(source, options.selection)
@@ -632,10 +751,13 @@ const finish = (
       // O(1) Ctrl+A fast path: entire document is selected, reuse counts.graphemeCount
       graphemeSelectionLength = counts.graphemeCount
     } else {
-      graphemeSelectionLength = countGraphemes(
-        source.slice(selStart, selEnd),
+      graphemeSelectionLength = countSelection(
+        source,
+        selStart,
+        selEnd,
         options.locale,
         mode,
+        selectionLength >= 128 && source === sessionSource ? selectionWindow : undefined,
       )
     }
   }
@@ -688,6 +810,9 @@ export const createMarkdownEditorMetricsSession = (
     gapIndex: 1,
     suffixDelta: 0,
   }
+  // Store only numeric endpoints and the exact count of a partial slice.
+  // Incremental document totals are never used to infer partial selections.
+  const selectionWindow: SelectionWindow = { start: 0, end: 0, count: 0 }
   let cachedByteCount = 0
   let cachedWhitespaceCount = 0
   let configuration = `${segmenterMode(initial)}:${initial.locale ?? ''}`
@@ -708,6 +833,7 @@ export const createMarkdownEditorMetricsSession = (
       nextConfiguration !== configuration ||
       !isUsableIncrementalChange(source, next, change)
     ) {
+      selectionWindow.end = 0
       source = next
       const starts = lineStartsInRaw(next)
       lineTable = { starts, gapIndex: starts.length, suffixDelta: 0 }
@@ -721,7 +847,7 @@ export const createMarkdownEditorMetricsSession = (
         lineTable,
         whitespaceCount: cachedWhitespaceCount,
         byteCount: cachedByteCount >= 0 ? cachedByteCount : undefined,
-      })
+      }, selectionWindow)
       configuration = nextConfiguration
       return metrics
     }
@@ -736,7 +862,7 @@ export const createMarkdownEditorMetricsSession = (
         lineTable,
         whitespaceCount: cachedWhitespaceCount,
         byteCount: cachedByteCount >= 0 ? cachedByteCount : undefined,
-      })
+      }, selectionWindow, source)
       return metrics
     }
     const mode = segmenterMode(merged)
@@ -781,6 +907,7 @@ export const createMarkdownEditorMetricsSession = (
         whitespaceCount(change.insert),
     )
     const lineScanned = updateGapLineTable(lineTable, source, next, change)
+    selectionWindow.end = 0
     source = next
     metrics = finish(next, merged, {
       graphemeCount,
@@ -792,7 +919,7 @@ export const createMarkdownEditorMetricsSession = (
       lineTable,
       whitespaceCount: cachedWhitespaceCount,
       byteCount: cachedByteCount >= 0 ? cachedByteCount : undefined,
-    })
+    }, selectionWindow)
     return metrics
   }
 
