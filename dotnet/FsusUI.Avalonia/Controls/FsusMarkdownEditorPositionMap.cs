@@ -230,7 +230,7 @@ public sealed class FsusMarkdownEditorPositionMap
       // Only nonnegative, disjoint intervals have a total removed length
       // bounded by the largest source offset.
       var deltas = count >= 8 && changes[0].From >= 0
-        ? new (int Delta, int Removed)[count + 1]
+        ? new (int Delta, int Removed)[(count >> 1) + 1]
         : null;
       for (var i = 0; i < count; i += 1)
       {
@@ -241,16 +241,15 @@ public sealed class FsusMarkdownEditorPositionMap
           deltas = null;
         }
         prevTo = c.To;
-        if (deltas is not null)
+        var length = c.To - c.From;
+        runningDelta += c.Insert.Length - length;
+        removed += length;
+        // Entry zero is (0, 0). Each subsequent entry covers a complete
+        // pair, so an odd final edit needs no extra storage.
+        if ((i & 1) != 0 && deltas is not null)
         {
-          deltas[i] = (runningDelta, removed);
-          removed += c.To - c.From;
+          deltas[(i + 1) >> 1] = (runningDelta, removed);
         }
-        runningDelta += c.Insert.Length - (c.To - c.From);
-      }
-      if (deltas is not null)
-      {
-        deltas[count] = (runningDelta, removed);
       }
       IsSortedNonOverlapping = sorted;
       prefix = deltas;
@@ -333,13 +332,14 @@ public sealed class FsusMarkdownEditorPositionMap
     {
       var arr = changes;
       var sums = prefix!;
-      // The first change ending at or after the offset owns this boundary.
       var lo = 0;
-      var hi = arr.Length;
+      var hi = arr.Length >> 1;
+      // Find the first pair ending at or after the offset, then check
+      // its first edit. An unpaired tail uses the same first-edit check.
       while (lo < hi)
       {
-        var mid = lo + ((hi - lo) >> 1);
-        if (arr[mid].To < offset)
+        var mid = (lo + hi) >> 1;
+        if (arr[mid * 2 + 1].To < offset)
         {
           lo = mid + 1;
         }
@@ -349,6 +349,15 @@ public sealed class FsusMarkdownEditorPositionMap
         }
       }
       (var delta, removed) = sums[lo];
+      lo *= 2;
+      if (lo < arr.Length && arr[lo].To < offset)
+      {
+        var prev = arr[lo];
+        lo += 1;
+        var length = prev.To - prev.From;
+        delta += prev.Insert.Length - length;
+        removed += length;
+      }
       if (lo == arr.Length || offset < arr[lo].From)
       {
         return offset + delta;
@@ -363,6 +372,11 @@ public sealed class FsusMarkdownEditorPositionMap
       // position, including a following replacement at that same position.
       if (change.From == change.To && lo + 1 < arr.Length && arr[lo + 1].From == offset)
       {
+        // At the last offset every remaining edit is an insertion here.
+        if (offset == MaxTo)
+        {
+          return offset + TotalDelta;
+        }
         hi = arr.Length;
         while (lo + 1 < hi)
         {
@@ -377,7 +391,12 @@ public sealed class FsusMarkdownEditorPositionMap
           }
         }
         change = arr[lo];
-        delta = sums[lo].Delta;
+        delta = sums[lo >> 1].Delta;
+        if ((lo & 1) != 0)
+        {
+          // The preceding edit in this run is an insertion.
+          delta += arr[lo - 1].Insert.Length;
+        }
       }
       return change.From + delta + change.Insert.Length;
     }

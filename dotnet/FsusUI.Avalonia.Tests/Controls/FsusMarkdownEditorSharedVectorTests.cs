@@ -115,6 +115,47 @@ public class FsusMarkdownEditorSharedVectorTests
   }
 
   [Theory]
+  [InlineData(1)]
+  [InlineData(2)]
+  [InlineData(3)]
+  [InlineData(4)]
+  public void IndexedPairsPreserveAffinityAcrossOddAndEvenBatchBoundaries(int padding)
+  {
+    FsusMarkdownEditorChange[] edits =
+    [
+      new(1, 3, "x"), new(4, 4, "a"), new(4, 4, "🍙"), new(4, 7, "b"),
+      new(7, 9, ""), new(12, 12, "xy"), new(12, 12, "z"),
+    ];
+    // Move the same runs across pair boundaries without changing the document.
+    var sequential = FsusMarkdownEditorPositionMap.Create(edits);
+    var indexed = FsusMarkdownEditorPositionMap.Create(
+      [.. Enumerable.Repeat(new FsusMarkdownEditorChange(0, 0, ""), padding), .. edits]);
+    for (var start = 0; start <= 14; start += 1)
+    {
+      Assert.Equal(sequential.Map(start, -1), indexed.Map(start, -1));
+      Assert.Equal(sequential.Map(start, 1), indexed.Map(start, 1));
+      for (var end = start; end <= 14; end += 1)
+      {
+        var range = new FsusMarkdownSourceRange(start, end);
+        Assert.Equal(sequential.MapRange(range), indexed.MapRange(range));
+      }
+    }
+  }
+
+  [Fact]
+  public void OddFinalDeletionIsIncludedWhenTheRangeEndsPastTheLastEdit()
+  {
+    var edits = Enumerable.Range(0, 9)
+      .Select(i => new FsusMarkdownEditorChange(i, i + 1, ""))
+      .ToArray();
+    var map = FsusMarkdownEditorPositionMap.Create(edits);
+
+    Assert.Equal(new FsusMarkdownMappedRange(null, true, false), map.MapRange(new(0, 9)));
+    Assert.Equal(new FsusMarkdownMappedRange(new(0, 1), false, true), map.MapRange(new(8, 10)));
+    Assert.Equal(new FsusMarkdownMappedRange(new(0, 1), false, false), map.MapRange(new(9, 10)));
+  }
+
+  [Theory]
   [InlineData(5, 7, 1, 3)] // Out of order.
   [InlineData(1, 5, 2, 7)] // Overlapping.
   [InlineData(1, 3, 7, 5)] // Inverted.
