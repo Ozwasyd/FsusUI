@@ -166,6 +166,39 @@ public class FsusPerformanceOptimizationEquivalenceTests
     AssertGraphemeEquivalence("\u0600" + new string('\u1100', 89) + "\u1161\u11A8a");
   }
 
+  [Fact]
+  public void GraphemeBoundaryAndSnapRespectFastRangeEdges()
+  {
+    const string edges = "\r\n\u02FF\u0300\u036F\u0370\u0482\u0483\u33FF\u3400\u9FFF\uA000";
+    foreach (var prev in edges)
+    {
+      foreach (var curr in edges)
+      {
+        AssertGraphemeEquivalence($"a{prev}{curr}\u0301b");
+      }
+    }
+  }
+
+  [Fact]
+  public void GraphemeBoundaryAndSnapStopAtInterruptionsInRegionalIndicators()
+  {
+    // Exercise both parities and boundaries around 128, 256 and 512 bits.
+    // Both surrogate halves matter, including just outside the RI range.
+    var run = string.Concat(Enumerable.Repeat("🇦🇿", 18));
+    foreach (var count in new[] { 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33 })
+    {
+      var tail = run[..(2 * count)];
+      foreach (var separator in new[]
+      {
+        "\uD83C\uDDE5", "\uD83C\uDE00", "\uD83B\uDDE6", "\uD83D\uDDFF",
+        "\uD83C", "\uDDFF", "\u0600", "\r\n",
+      })
+      {
+        AssertGraphemeEquivalence("x🇦🇿🇦" + separator + tail + "🇿\u0308z");
+      }
+    }
+  }
+
   private static List<string> ReferenceStableSortKeys(
     IEnumerable<FsusDataTableRow> source,
     string columnKey,

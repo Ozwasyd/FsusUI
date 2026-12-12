@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace FsusUI.Avalonia.Controls;
 
@@ -187,6 +189,19 @@ internal static class FsusMarkdownInputHelpers
       return false;
     }
     var curr = value[offset];
+    // Through U+0482 the previous character is standalone, a line
+    // break or a combining mark. A following Latin character can start
+    // a new cluster in all three cases. Keep CRLF together.
+    if (prev <= 0x0482 && curr <= 0x02FF)
+    {
+      return prev != '\r' || curr != '\n';
+    }
+    // Both in the standalone CJK range above.
+    if ((uint)(prev - 0x3400) <= (0x9FFF - 0x3400) &&
+        (uint)(curr - 0x3400) <= (0x9FFF - 0x3400))
+    {
+      return true;
+    }
     if (prev is '\r' or '\n')
     {
       return prev != '\r' || curr != '\n';
@@ -230,6 +245,24 @@ internal static class FsusMarkdownInputHelpers
         // GB12/GB13 pair regional indicators from the left. Only interior
         // pairs are certain starts since Prepend can join the first pair.
         var first = start;
+        // U+1F1E6..U+1F1FF is D83C followed by DDE6..DDFF in UTF-16.
+        // In each pair require an exact high surrogate and an inclusive
+        // low-surrogate range. Unsigned subtraction also rejects underflow.
+        if (Vector.IsHardwareAccelerated)
+        {
+          var minimum = Vector.AsVectorUInt16(new Vector<uint>(BitConverter.IsLittleEndian ? 0xDDE6D83Cu : 0xD83CDDE6u));
+          var width = Vector.AsVectorUInt16(new Vector<uint>(BitConverter.IsLittleEndian ? 0x00190000u : 0x00000019u));
+          var units = MemoryMarshal.Cast<char, ushort>(source.AsSpan());
+          while (first >= Vector<ushort>.Count)
+          {
+            var block = new Vector<ushort>(units[(first - Vector<ushort>.Count)..]);
+            if (Vector.GreaterThanAny(block - minimum, width))
+            {
+              break;
+            }
+            first -= Vector<ushort>.Count;
+          }
+        }
         while (first >= 2 && IsRegionalIndicator(source, first - 2))
         {
           first -= 2;
@@ -329,6 +362,11 @@ internal static class FsusMarkdownInputHelpers
     {
       return clamped;
     }
+    return SnapCluster(value, clamped, affinity);
+  }
+
+  private static int SnapCluster(string value, int clamped, string affinity)
+  {
     var (start, end) = GraphemeBoundaryAt(value, clamped);
     if (clamped == start || affinity == "start")
     {
