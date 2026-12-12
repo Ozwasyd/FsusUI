@@ -119,30 +119,18 @@ internal static class FsusMarkdownInputHelpers
     FormatBase36(HashSpan(FnvOffsetBasis, value));
 
   /// <summary>
-  /// Returns true only for BMP code points that are guaranteed UAX #29 standalone
-  /// characters (never Control/CR/LF, Surrogate, Extend, SpacingMark, Prepend, ZWJ,
-  /// Hangul Jamo L/V/T, Indic Conjunct Break, or Regional Indicator). Any adjacent
-  /// pair of such characters is a guaranteed grapheme cluster boundary (GB999).
+  /// A pair of these BMP characters guarantees a UAX #29 break. Keep CRLF,
+  /// combining characters, Jamo and join controls off the direct path.
   /// </summary>
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   internal static bool IsSafeStandaloneBmpChar(char c)
   {
-    if (c < 0x80)
+    if (c <= 0x02FF)
     {
-      return c != '\r' && c != '\n';
+      return c is not ('\r' or '\n');
     }
-    // CJK Unified Ideographs (U+4E00..U+9FFF) — highest-frequency non-ASCII range.
-    if ((uint)(c - 0x4E00) <= (0x9FFF - 0x4E00))
-    {
-      return true;
-    }
-    // Latin-1 Supplement (excl. U+00AD soft hyphen), Latin Extended A/B, IPA, Spacing Modifiers.
-    if ((uint)(c - 0x00A0) <= (0x02FF - 0x00A0))
-    {
-      return c != 0x00AD;
-    }
-    // CJK Unified Ideographs Extension A (U+3400..U+4DBF).
-    if ((uint)(c - 0x3400) <= (0x4DBF - 0x3400))
+    // CJK Extension A, Yijing hexagrams and CJK Unified Ideographs.
+    if ((uint)(c - 0x3400) <= (0x9FFF - 0x3400))
     {
       return true;
     }
@@ -173,7 +161,12 @@ internal static class FsusMarkdownInputHelpers
     {
       return (uint)(c - 0x0483) > (0x0489 - 0x0483);
     }
-    // General Punctuation safe dashes, quotes, and bullets (U+2010..U+2027).
+    // Hebrew and Arabic letters, common symbols and punctuation.
+    if ((uint)(c - 0x05D0) <= (0x05EA - 0x05D0) || (uint)(c - 0x0620) <= (0x064A - 0x0620) ||
+        (uint)(c - 0x2100) <= (0x27FF - 0x2100))
+    {
+      return true;
+    }
     if ((uint)(c - 0x2010) <= (0x2027 - 0x2010))
     {
       return true;
@@ -189,21 +182,85 @@ internal static class FsusMarkdownInputHelpers
       return true;
     }
     var prev = value[offset - 1];
+    if (char.IsSurrogate(prev))
+    {
+      return false;
+    }
     var curr = value[offset];
-    if (IsSafeStandaloneBmpChar(prev))
+    if (prev is '\r' or '\n')
     {
-      return IsSafeStandaloneBmpChar(curr) || curr == '\r' || curr == '\n';
+      return prev != '\r' || curr != '\n';
     }
-    if (prev == '\n')
-    {
-      return true;
-    }
-    if (prev == '\r')
-    {
-      return curr != '\n';
-    }
-    return false;
+    // Combining Diacritical Marks and variation selectors can end a cluster
+    // before a standalone character, but cannot start one unconditionally.
+    return curr is '\r' or '\n' || IsSafeStandaloneBmpChar(curr) &&
+      (IsSafeStandaloneBmpChar(prev) || (uint)(prev - 0x0300) <= 0x6F || (uint)(prev - 0xFE00) <= 0x0F);
   }
+
+  // Start on a scalar. A slice can lose the context before Extend or ZWJ
+  // (GB9c/GB11). In that case the first apparent break can be inside a
+  // cluster, but the following consonant or pictograph restarts the rule.
+  // Two complete elements suffice once regional indicators are aligned.
+  private static int FindGraphemeStart(string source, int offset)
+  {
+    // Prefer a nearby proven break for isolated emoji and short clusters.
+    var start = offset;
+    var floor = Math.Max(0, offset - 12);
+    while (start > floor)
+    {
+      start -= 1;
+      if (IsGuaranteedBoundary(source, start))
+      {
+        return start;
+      }
+    }
+
+    // Include the complete target scalar, even if it is supplementary.
+    // There is no need to walk the rest of a long cluster on each probe.
+    var limit = Math.Min(source.Length, offset + 2);
+    start = offset - 4;
+    while (start > 0)
+    {
+      if (char.IsSurrogatePair(source, start - 1))
+      {
+        start -= 1;
+      }
+      if (IsRegionalIndicator(source, start))
+      {
+        // GB12/GB13 pair regional indicators from the left. Only interior
+        // pairs are certain starts since Prepend can join the first pair.
+        var first = start;
+        while (first >= 2 && IsRegionalIndicator(source, first - 2))
+        {
+          first -= 2;
+        }
+        start -= (start - first) % 4;
+        if (start > first)
+        {
+          return start;
+        }
+      }
+
+      var next = start + StringInfo.GetNextTextElementLength(source.AsSpan(start, limit - start));
+      if (next <= offset)
+      {
+        next += StringInfo.GetNextTextElementLength(source.AsSpan(next, limit - next));
+        if (next <= offset)
+        {
+          return next;
+        }
+      }
+
+      // Quadruple the distance when the probe reaches the target. Use
+      // long arithmetic for strings close to the maximum length.
+      start = (int)Math.Max(0, start - 3L * (offset - start));
+    }
+    return 0;
+  }
+
+  // The probe starts at least four code units before the target.
+  private static bool IsRegionalIndicator(string source, int index) =>
+    source[index] == '\uD83C' && source[index + 1] is >= '\uDDE6' and <= '\uDDFF';
 
   /// <summary>
   /// Finds the UAX #29 grapheme cluster containing <paramref name="offset"/>
@@ -229,50 +286,36 @@ internal static class FsusMarkdownInputHelpers
       offset = len - 1;
     }
 
-    // Fast path: guaranteed single-code-unit cluster or CRLF pair (GB3/GB4/GB5/GB999).
-    if (IsGuaranteedBoundary(source, offset) && IsGuaranteedBoundary(source, offset + 1))
-    {
-      return (offset, offset + 1);
-    }
-    var c = source[offset];
-    if (c == '\r' && offset + 1 < len && source[offset + 1] == '\n')
+    if (source[offset] == '\r' && offset + 1 < len && source[offset + 1] == '\n')
     {
       return (offset, offset + 2);
     }
-    if (c == '\n' && offset > 0 && source[offset - 1] == '\r')
+    var start = offset;
+    if (IsGuaranteedBoundary(source, offset))
+    {
+      if (IsGuaranteedBoundary(source, offset + 1))
+      {
+        return (offset, offset + 1);
+      }
+    }
+    else if (source[offset] == '\n' && source[offset - 1] == '\r')
     {
       return (offset - 1, offset + 1);
     }
-
-    var winStart = offset;
-    while (winStart > 0 && !IsGuaranteedBoundary(source, winStart))
+    else
     {
-      winStart -= 1;
-    }
-    var winEnd = offset + 1;
-    while (winEnd < len && !IsGuaranteedBoundary(source, winEnd))
-    {
-      winEnd += 1;
+      start = FindGraphemeStart(source, offset);
     }
 
-    var span = source.AsSpan(winStart, winEnd - winStart);
-    var pos = 0;
-    while (pos < span.Length)
+    while (true)
     {
-      var step = StringInfo.GetNextTextElementLength(span[pos..]);
-      if (step <= 0)
+      var end = start + StringInfo.GetNextTextElementLength(source.AsSpan(start));
+      if (end > offset)
       {
-        step = 1;
+        return (start, end);
       }
-      var clusterStart = winStart + pos;
-      var clusterEnd = clusterStart + step;
-      if (offset >= clusterStart && offset < clusterEnd)
-      {
-        return (clusterStart, clusterEnd);
-      }
-      pos += step;
+      start = end;
     }
-    return (offset, offset);
   }
 
   /// <summary>
@@ -287,19 +330,10 @@ internal static class FsusMarkdownInputHelpers
       return clamped;
     }
     var (start, end) = GraphemeBoundaryAt(value, clamped);
-    if (clamped == start)
+    if (clamped == start || affinity == "start")
     {
       return start;
     }
-    if (clamped == end)
-    {
-      return end;
-    }
-    return affinity switch
-    {
-      "start" => start,
-      "end" => end,
-      _ => clamped - start <= end - clamped ? start : end,
-    };
+    return affinity == "end" || clamped - start > end - clamped ? end : start;
   }
 }
