@@ -83,6 +83,10 @@ const countGraphemes = (
   if (safeOnly) return len
   if (mode === 'intl' && hasIntlSegmenter()) {
     const seg = getCachedSegmenter(locale, 'grapheme')
+    // Keep complete segmenter inputs (including the adjacent base) local to
+    // one count. Bound both key length and cardinality for varied documents.
+    let memo: Map<string, number> | undefined
+
     // Fast per-run scan: count safe standalone BMP runs in O(1) and invoke Intl.Segmenter
     // only on windows around non-safe code units (CR, combining marks, emoji surrogates, etc.).
     let count = 0
@@ -104,13 +108,41 @@ const countGraphemes = (
       while (j < len && !isSafeStandaloneGraphemeCode(text.charCodeAt(j))) {
         j += 1
       }
-      // Include one trailing char if current was CR (for CRLF) or ZWJ
+      // Before U+0300 a single code unit cannot join its preceding base.
+      // Keep the same trailing window for CR, counting CRLF as one.
+      if (j === i + 1 && text.charCodeAt(i) < 0x300) {
+        count += j - sliceStart
+        if (text.charCodeAt(i) === 0x0d && j < len) {
+          if (text.charCodeAt(j) !== 0x0a) count++
+          j++
+        }
+        i = j
+        continue
+      }
+      // A lone supplementary pictograph cannot join a safe base.
+      if (j - i === 2 && /^\p{Extended_Pictographic}$/u.test(text.slice(i, j))) {
+        count += i - sliceStart + 1
+        i = j
+        continue
+      }
+      // A longer complex run can also end in CR.
       if (j < len && text.charCodeAt(j - 1) === 0x0d) {
         j += 1
       }
-      const iterator = seg.segment(text.slice(sliceStart, j))[Symbol.iterator]()
-      while (!iterator.next().done) {
-        count += 1
+      const part = text.slice(sliceStart, j)
+      const cacheable = len >= 128 && part.length <= 64
+      const known = cacheable ? memo?.get(part) : undefined
+      if (known !== undefined) {
+        count += known
+      } else {
+        const iterator = seg.segment(part)[Symbol.iterator]()
+        let size = 0
+        while (!iterator.next().done) size++
+        count += size
+        if (cacheable) {
+          memo ??= new Map()
+          if (memo.size < 128) memo.set(part, size)
+        }
       }
       i = j
     }
