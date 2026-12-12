@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   calculateMarkdownEditorMetrics,
   createMarkdownEditorMetricsSession,
@@ -136,5 +136,63 @@ describe('Markdown editor selection metrics', () => {
         scannedCodeUnits: 0,
       })
     }
+  })
+})
+
+describe('Markdown editor grapheme runs', () => {
+  it('segments repeated short windows at most once per scan', () => {
+    const segment = vi.spyOn(Intl.Segmenter.prototype, 'segment')
+    const text = 'ae\u0301 bx\u0308 '.repeat(256)
+    try {
+      const result = calculateMarkdownEditorMetrics(text, { segmenter: 'intl' })
+      expect(result.graphemeCount).toBe(6 * 256)
+      for (const window of ['e\u0301', 'x\u0308']) {
+        const hits = segment.mock.calls.filter(([part]) => part === window)
+        expect(hits.length).toBeLessThanOrEqual(1)
+      }
+    } finally {
+      segment.mockRestore()
+    }
+  })
+
+  it('keeps whole and partial counts across short, long and distinct windows', () => {
+    const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' })
+    const count = (value: string) => Array.from(segmenter.segment(value)).length
+    const distinct = Array.from(
+      { length: 160 },
+      (_, i) => `${String.fromCharCode(0x4e00 + i)}\u0301 `,
+    ).join('')
+    for (const unit of [
+      'é œ ÷ a\r\n\rx \r É',
+      '👩🏾‍💻 a🙂 👍🏿 🚀️ \u0600ب 🇦🇺🇩 ',
+      'é\u0301 e\u0301 e\u0308 x\u0301 \u02ff\u0300 t\u200d👩 ',
+      'x\udfff \ud800x 🇦 x🏿 ',
+      `a${'\u0301'.repeat(64)} b${'\u0308'.repeat(63)} `,
+      distinct,
+    ]) {
+      const text = unit.repeat(Math.ceil(512 / unit.length))
+      const selection = { start: 1, end: text.length - 2 }
+      const selected = text.slice(selection.start, selection.end)
+      const intl = calculateMarkdownEditorMetrics(text, {
+        segmenter: 'intl',
+        locale: 'en',
+        selection,
+      })
+      expect(intl.graphemeCount).toBe(count(text))
+      expect(intl.graphemeSelectionLength).toBe(count(selected))
+      const fallback = calculateMarkdownEditorMetrics(text, {
+        segmenter: 'fallback',
+        selection,
+      })
+      expect(fallback.graphemeCount).toBe(Array.from(text).length)
+      expect(fallback.graphemeSelectionLength).toBe(Array.from(selected).length)
+    }
+  })
+
+  it('retains the trailing code unit when a CR precedes a base and mark', () => {
+    const text = 'a\rb\u0301'.repeat(64)
+    expect(
+      calculateMarkdownEditorMetrics(text, { segmenter: 'intl' }).graphemeCount,
+    ).toBe(4 * 64)
   })
 })
