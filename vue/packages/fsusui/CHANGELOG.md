@@ -1,5 +1,13 @@
 # @ozwasyd/fsusui
 
+## 2.0.2
+
+### Patch Changes
+
+- Support inline `$...$` and `$$...$$` LaTeX syntax alongside `\(...\)` and `\[...\]`, fix nested inline LaTeX inside emphasis (`*`/`_` containing math operators/subscripts), inline links (`[...](url)`), GFM tables (preserving backslashes and pipes inside math), and footnotes without currency false positives, and fix per-unit KaTeX heavy-feature lifecycle identity mapping for multiple inline formulas in `FsusMarkdownRenderer`.
+- Reduce Markdown editor coordinate, outline navigation, selection, grapheme segmentation, and undo/redo history work across large documents and edit batches. [#1184](https://github.com/Ozwasyd/FsusUI/pull/1184) · [#1185](https://github.com/Ozwasyd/FsusUI/pull/1185) · [#1187](https://github.com/Ozwasyd/FsusUI/pull/1187) · [#1193–#1195](https://github.com/Ozwasyd/FsusUI/compare/79c21d247c...6b5dbe5072) · [#1200](https://github.com/Ozwasyd/FsusUI/pull/1200) · [#1201](https://github.com/Ozwasyd/FsusUI/pull/1201) · [#1203](https://github.com/Ozwasyd/FsusUI/pull/1203)
+- Reduce initial rendering and interaction work for large virtualized Tree, Table, Transfer, and Select lists. [#1186](https://github.com/Ozwasyd/FsusUI/pull/1186) · [#1190](https://github.com/Ozwasyd/FsusUI/pull/1190) · [#1192](https://github.com/Ozwasyd/FsusUI/pull/1192) · [#1202](https://github.com/Ozwasyd/FsusUI/pull/1202)
+
 ## 2.0.1
 
 ### Patch Changes
