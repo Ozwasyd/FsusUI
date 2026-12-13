@@ -406,6 +406,137 @@ describe('markdown runtime fast paths', () => {
       expect(fullHtml).toContain(`marker-end="url(#${markerId})"`)
     }
   })
+
+  it('renders inline dollar and nested LaTeX across emphasis, links, tables, lists, blockquotes, and footnotes without currency false positives', async () => {
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+        const runtime = await import(${JSON.stringify(runtimeEntryUrl)});
+        const doc = [
+          'Inline $x^2 + y^2$, inline block $$a + b$$, bold **$a_1 + a_2$**, italic *$a * b$*, paren-italic *\\\\(a * b\\\\)*, under-italic _$x_1 + x_2$_, under-paren _\\\\(x_1 + x_2\\\\)_, strike ~~$c^2$~~.',
+          '',
+          'Links: [公式 $x^2$](https://example.com/a), [公式 \\\\(y^2\\\\)](https://example.com/b), [数组 $a[0]$](https://example.com/c), [**加粗 $a_1 * b_2$**](https://example.com/d), [参考 $z^2$][r].',
+          '',
+          '[r]: https://example.com/ref',
+          '',
+          '> Quote with **$\\\\alpha + \\\\beta$** and \\\\(c_1 + c_2\\\\).',
+          '',
+          '- List item **\$\\\\mathbb{R}\$** and **\$\\\\mathbb{Z}\$**.',
+          '',
+          '| Expr | Fraction | Abs |',
+          '| --- | --- | --- |',
+          '| \\\\(x^2\\\\) | $\\\\frac{a}{b}$ | $|x|$ |',
+          '',
+          'Currency: Price is $5 and $10, $5+$10, escaped \\\\$x^2\\\\$, code \`$x^2$\`, mixed $5, where $k^2$ holds.',
+          '',
+          'Footnote ref[^1].',
+          '',
+          '[^1]: Footnote with **$m^2$**.',
+        ].join('\\n');
+        const full = await runtime.renderMarkdownResultWithRuntime({ source: doc });
+        const chunks = await runtime.renderMarkdownChunksWithRuntime({ source: doc });
+        const disabled = await runtime.renderMarkdownResultWithRuntime({
+          source: 'Disabled **$x^2$** and \\\\(y^2\\\\).',
+          allowLatex: false,
+        });
+        const projection = runtime.createMarkdownEditorProjection(doc);
+        console.log(JSON.stringify({
+          fullHtml: full.ok ? full.value.html : '',
+          fullFeatures: full.ok ? full.value.features : [],
+          chunksHtml: chunks.ok ? chunks.value.chunks.map((c) => c.html).join('') : '',
+          disabledHtml: disabled.ok ? disabled.value.html : '',
+          latexNodes: projection.nodes
+            .filter((node) => node.kind === 'latex')
+            .map((node) => ({
+              raw: doc.slice(node.rawRange.start, node.rawRange.end),
+              parentKind: node.parentRawRange
+                ? projection.nodes.find(
+                    (p) =>
+                      p.rawRange.start === node.parentRawRange.start &&
+                      p.rawRange.end === node.parentRawRange.end,
+                  )?.kind ?? null
+                : null,
+            })),
+        }));
+        `,
+      ],
+      { cwd: packageDir, encoding: 'utf8' },
+    )
+    const result = JSON.parse(stdout.trim()) as {
+      fullHtml: string
+      fullFeatures: string[]
+      chunksHtml: string
+      disabledHtml: string
+      latexNodes: Array<{ raw: string; parentKind: string | null }>
+    }
+
+    expect(result.chunksHtml).toBe(result.fullHtml)
+    expect(result.fullFeatures).toContain('latex')
+
+    // Emphasis nesting with '*' and '_' inside math must keep outer emphasis intact
+    expect(result.fullHtml).toContain(
+      '<strong><span class="markdown-renderer__latex" data-latex-rendered="mathml">',
+    )
+    expect(result.fullHtml).toContain(
+      '<em><span class="markdown-renderer__latex" data-latex-rendered="mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>a</mi><mo>&#x2217;</mo><mi>b</mi></mrow></math></span></em>',
+    )
+    expect(result.fullHtml).toContain(
+      '<em><span class="markdown-renderer__latex" data-latex-rendered="mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>x</mi><mn>1</mn></msub><mo>+</mo><msub><mi>x</mi><mn>2</mn></msub></mrow></math></span></em>',
+    )
+    expect(result.fullHtml).toContain(
+      '<del><span class="markdown-renderer__latex" data-latex-rendered="mathml">',
+    )
+
+    // Inline and reference links recursively render nested inline LaTeX
+    expect(result.fullHtml).toContain(
+      '<a href="https://example.com/a" rel="noopener noreferrer" target="_blank">公式 <span class="markdown-renderer__latex"',
+    )
+    expect(result.fullHtml).toContain(
+      '<a href="https://example.com/b" rel="noopener noreferrer" target="_blank">公式 <span class="markdown-renderer__latex"',
+    )
+    expect(result.fullHtml).toContain(
+      '<a href="https://example.com/c" rel="noopener noreferrer" target="_blank">数组 <span class="markdown-renderer__latex"',
+    )
+    expect(result.fullHtml).toContain(
+      '<a href="https://example.com/d" rel="noopener noreferrer" target="_blank"><strong>加粗 <span class="markdown-renderer__latex"',
+    )
+    expect(result.fullHtml).toContain(
+      '<a href="https://example.com/ref" rel="noopener noreferrer" target="_blank">参考 <span class="markdown-renderer__latex"',
+    )
+
+    // Table cells preserve LaTeX backslashes and pipes inside math
+    expect(result.fullHtml).toContain(
+      '<td><span class="markdown-renderer__latex" data-latex-rendered="mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>x</mi><mn>2</mn></msup></math></span></td>',
+    )
+    expect(result.fullHtml).toContain('<mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac>')
+    expect(result.fullHtml).toContain('<mo>|</mo><mi>x</mi><mo>|</mo>')
+
+    // Complex inline math inside lists falls back cleanly to KaTeX placeholders
+    expect(result.fullHtml).toContain('<code class="language-latex">\\mathbb{R}</code>')
+    expect(result.fullHtml).toContain('<code class="language-latex">\\mathbb{Z}</code>')
+
+    // Currency, escaped dollars, and inline code remain untouched while trailing math still renders
+    expect(result.fullHtml).toContain('Price is $5 and $10, $5+$10, escaped $x^2$, code <code>$x^2$</code>, mixed $5, where <span class="markdown-renderer__latex"')
+
+    // allowLatex: false keeps both $...$ and \(...\) literal
+    expect(result.disabledHtml).not.toContain('markdown-renderer__latex')
+    expect(result.disabledHtml).toContain('<strong>$x^2$</strong>')
+    expect(result.disabledHtml).toContain('\\(y^2\\)')
+
+    // Projection collects nested link, table, list, and footnote inline LaTeX nodes
+    const rawLatexNodes = result.latexNodes.map((n) => n.raw)
+    expect(rawLatexNodes).toContain('$x^2 + y^2$')
+    expect(rawLatexNodes).toContain('$a[0]$')
+    expect(rawLatexNodes).toContain('$\\mathbb{R}$')
+    expect(rawLatexNodes).toContain('$\\mathbb{Z}$')
+    expect(rawLatexNodes).toContain('$m^2$')
+    expect(
+      result.latexNodes.some((n) => n.raw === '$x^2$' && n.parentKind === 'link'),
+    ).toBe(true)
+  })
 })
 
 describe('Markdown language availability without optional runtime loading', () => {
