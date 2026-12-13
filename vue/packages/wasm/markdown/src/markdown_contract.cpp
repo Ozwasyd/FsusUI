@@ -124,6 +124,7 @@ struct document_tables {
   std::size_t max_reference_label_openers = 0;
   std::size_t block_depth = 0;
   std::size_t inline_depth = 0;
+  bool in_link = false;
 
   [[gnu::always_inline]] std::string_view view(arena_slice s) const noexcept {
     return std::string_view(arena.data() + s.offset, s.length);
@@ -579,18 +580,184 @@ std::size_t choose_emphasis_length(std::size_t run_length) {
   return std::min<std::size_t>(run_length, 3);
 }
 
+bool is_unescaped_at(std::string_view text, std::size_t pos) noexcept {
+  std::size_t backslashes = 0;
+  while (pos > backslashes && text[pos - 1 - backslashes] == '\\') {
+    ++backslashes;
+  }
+  return (backslashes & 1u) == 0u;
+}
+
+bool contains_matched_backtick_span(std::string_view text, std::size_t start, std::size_t end) noexcept {
+  std::size_t pos = text.find('`', start);
+  while (pos != std::string_view::npos && pos < end) {
+    const std::size_t run = count_repeated(text, pos, '`');
+    if (is_unescaped_at(text, pos)) {
+      std::size_t scan = pos + run;
+      while (scan < text.size()) {
+        const std::size_t close = text.find('`', scan);
+        if (close == std::string_view::npos) {
+          break;
+        }
+        const std::size_t close_run = count_repeated(text, close, '`');
+        if (close_run == run) {
+          return true;
+        }
+        scan = close + close_run;
+      }
+    }
+    pos = text.find('`', pos + run);
+  }
+  return false;
+}
+
+bool find_inline_dollar_math_close(
+  std::string_view text,
+  std::size_t index,
+  std::size_t& delim_len_out,
+  std::size_t& close_out,
+  std::size_t& dollar1_fail_until,
+  std::size_t& dollar2_fail_until
+) noexcept {
+  const std::size_t len = text.size();
+  if (index >= len || text[index] != '$' || !is_unescaped_at(text, index)) {
+    return false;
+  }
+
+  // Inline $$...$$ span (e.g. inside paragraphs, emphasis, links, or tables).
+  if (index + 1 < len && text[index + 1] == '$') {
+    if (index + 2 >= len || index + 2 < dollar2_fail_until) {
+      return false;
+    }
+    std::size_t cursor = index + 2;
+    while (cursor < len) {
+      const std::size_t close = text.find("$$", cursor);
+      if (close == std::string_view::npos) {
+        dollar2_fail_until = len;
+        return false;
+      }
+      if (!is_unescaped_at(text, close)) {
+        cursor = close + 1;
+        continue;
+      }
+      const std::string_view body = trim(text.substr(index + 2, close - (index + 2)));
+      if (body.empty()) {
+        return false;
+      }
+      delim_len_out = 2;
+      close_out = close;
+      return true;
+    }
+    dollar2_fail_until = len;
+    return false;
+  }
+
+  // Inline $...$ span following Pandoc/GitHub/KaTeX delimiter rules:
+  // opening '$' cannot be followed by whitespace; closing '$' must be unescaped,
+  // not preceded by whitespace, not followed by an ASCII digit, and cannot cross
+  // raw line breaks or bare unescaped '$' characters.
+  if (index + 1 >= len || index + 1 < dollar1_fail_until) {
+    return false;
+  }
+  const char next_ch = text[index + 1];
+  if (is_space(next_ch) || next_ch == '\n' || next_ch == '\r') {
+    return false;
+  }
+
+  std::size_t cursor = index + 1;
+  while (cursor < len) {
+    const std::size_t close = text.find('$', cursor);
+    if (close == std::string_view::npos) {
+      dollar1_fail_until = len;
+      return false;
+    }
+    const std::string_view span = text.substr(cursor, close - cursor);
+    if (span.find('\n') != std::string_view::npos || span.find('\r') != std::string_view::npos) {
+      return false;
+    }
+    if (span.find('`') != std::string_view::npos && contains_matched_backtick_span(text, cursor, close)) {
+      return false;
+    }
+    if (!is_unescaped_at(text, close)) {
+      cursor = close + 1;
+      continue;
+    }
+    const char prev_ch = text[close - 1];
+    const bool valid_close =
+      close > index + 1 &&
+      !is_space(prev_ch) &&
+      prev_ch != '\n' &&
+      prev_ch != '\r' &&
+      !(close + 1 < len && is_digit(text[close + 1]));
+    if (!valid_close) {
+      // Valid LaTeX cannot contain a bare unescaped '$'; stopping here avoids
+      // swallowing currency like "$5, where $x$" and preserves O(N) scanning.
+      return false;
+    }
+    delim_len_out = 1;
+    close_out = close;
+    return true;
+  }
+  return false;
+}
+
+bool has_inline_dollar_math(std::string_view source) noexcept {
+  std::size_t dollar1_fail_until = 0;
+  std::size_t dollar2_fail_until = 0;
+  std::size_t pos = 0;
+  while (pos < source.size()) {
+    const std::size_t hit = source.find('$', pos);
+    if (hit == std::string_view::npos) {
+      return false;
+    }
+    std::size_t dlen = 0;
+    std::size_t close = 0;
+    if (find_inline_dollar_math_close(source, hit, dlen, close, dollar1_fail_until, dollar2_fail_until)) {
+      return true;
+    }
+    pos = (hit + 1 < source.size() && source[hit + 1] == '$') ? (hit + 2) : (hit + 1);
+  }
+  return false;
+}
+
 std::size_t scan_emphasis_close_tracked(
   std::string_view text,
   std::size_t start_index,
   char delimiter,
   std::size_t delimiter_length,
-  std::size_t& fail_until_out
+  std::size_t& fail_until_out,
+  bool allow_latex = true
 ) noexcept {
   std::size_t first_backtick = text.size();
   std::size_t index = start_index;
+  std::size_t dollar1_fail_until = 0;
+  std::size_t dollar2_fail_until = 0;
   while (index < text.size()) {
     if (text[index] == '\\' && index + 1 < text.size()) {
+      if (allow_latex && (text[index + 1] == '(' || text[index + 1] == '[')) {
+        const std::string_view needle = text[index + 1] == '(' ? std::string_view{"\\)"} : std::string_view{"\\]"};
+        const std::size_t close = text.find(needle, index + 2);
+        if (close != std::string_view::npos) {
+          index = close + 2;
+          continue;
+        }
+      }
       index += 2;
+      continue;
+    }
+
+    if (allow_latex && text[index] == '$') {
+      std::size_t dlen = 0;
+      std::size_t close = 0;
+      if (find_inline_dollar_math_close(text, index, dlen, close, dollar1_fail_until, dollar2_fail_until)) {
+        index = close + dlen;
+        continue;
+      }
+      if (index + 1 < text.size() && text[index + 1] == '$') {
+        index += 2;
+        continue;
+      }
+      ++index;
       continue;
     }
 
@@ -651,7 +818,8 @@ bool find_emphasis_match(
   std::size_t (&star_fail_until)[4],
   std::size_t (&under_fail_until)[4],
   std::size_t& delimiter_length_out,
-  std::size_t& close_index_out
+  std::size_t& close_index_out,
+  bool allow_latex = true
 ) noexcept {
   const char delimiter = text[index];
   if (delimiter != '*' && delimiter != '_') {
@@ -686,7 +854,8 @@ bool find_emphasis_match(
       search_start,
       delimiter,
       delimiter_length,
-      fail_until[delimiter_length]
+      fail_until[delimiter_length],
+      allow_latex
     );
     if (close_index == std::string_view::npos || close_index <= search_start) {
       if (delimiter_length == 1) {
@@ -910,6 +1079,7 @@ void append_inline_flow_class_attr(
 constexpr std::array<std::uint8_t, 256> kInlineSpecialLut = []() {
   std::array<std::uint8_t, 256> lut{};
   lut[static_cast<unsigned char>('\\')] = 1;
+  lut[static_cast<unsigned char>('$')] = 1;
   lut[static_cast<unsigned char>('`')] = 1;
   lut[static_cast<unsigned char>('~')] = 1;
   lut[static_cast<unsigned char>('<')] = 1;
@@ -923,6 +1093,71 @@ constexpr std::array<std::uint8_t, 256> kInlineSpecialLut = []() {
   lut[static_cast<unsigned char>('\'')] = 2;
   return lut;
 }();
+
+std::size_t find_inline_link_label_end(
+  std::string_view text,
+  std::size_t open_bracket,
+  bool allow_latex,
+  std::size_t& next_rbracket,
+  backtick_scan_state& backtick_state
+) noexcept {
+  const std::size_t len = text.size();
+  if (next_rbracket < open_bracket + 1) {
+    next_rbracket = text.find(']', open_bracket + 1);
+  }
+  if (next_rbracket == std::string_view::npos) {
+    return std::string_view::npos;
+  }
+  // Fast path: labels without escapes, code spans, or dollar math spans.
+  const std::string_view quick = text.substr(open_bracket + 1, next_rbracket - (open_bracket + 1));
+  if (quick.find_first_of("\\`$") == std::string_view::npos) {
+    return next_rbracket;
+  }
+
+  std::size_t dollar1_fail_until = 0;
+  std::size_t dollar2_fail_until = 0;
+  std::size_t pos = open_bracket + 1;
+  while (pos < len) {
+    const char ch = text[pos];
+    if (ch == '\\' && pos + 1 < len) {
+      if (allow_latex && (text[pos + 1] == '(' || text[pos + 1] == '[')) {
+        const std::string_view needle = text[pos + 1] == '(' ? std::string_view{"\\)"} : std::string_view{"\\]"};
+        const std::size_t close = text.find(needle, pos + 2);
+        if (close != std::string_view::npos) {
+          pos = close + 2;
+          continue;
+        }
+      }
+      pos += 2;
+      continue;
+    }
+    if (ch == '`') {
+      std::size_t close = 0;
+      std::size_t run_length = 0;
+      if (backtick_state.find_end(text, pos, close, run_length)) {
+        pos = close + run_length;
+        continue;
+      }
+      pos += run_length;
+      continue;
+    }
+    if (allow_latex && ch == '$') {
+      std::size_t dlen = 0;
+      std::size_t close = 0;
+      if (find_inline_dollar_math_close(text, pos, dlen, close, dollar1_fail_until, dollar2_fail_until)) {
+        pos = close + dlen;
+        continue;
+      }
+      pos += (pos + 1 < len && text[pos + 1] == '$') ? 2 : 1;
+      continue;
+    }
+    if (ch == ']') {
+      return pos;
+    }
+    ++pos;
+  }
+  return std::string_view::npos;
+}
 
 constexpr std::size_t kMaxMarkdownBlockDepth = 64;
 constexpr std::size_t kMaxMarkdownInlineDepth = 64;
@@ -964,6 +1199,8 @@ void render_inline_into(
   // Monotone forward cursors and watermarks avoid rescanning distant delimiters.
   std::size_t next_latex_paren = 0;
   std::size_t next_latex_bracket = 0;
+  std::size_t dollar1_fail_until = 0;
+  std::size_t dollar2_fail_until = 0;
   std::size_t next_double_tilde = 0;
   std::size_t next_gt = 0;
   std::size_t next_at = 0;
@@ -1033,7 +1270,7 @@ void render_inline_into(
   };
 
 #ifdef __wasm_simd128__
-  // Zero-false-positive nibble classifier for kInlineSpecialLut (12 bytes across 5 high nibbles).
+  // Zero-false-positive nibble classifier for kInlineSpecialLut (13 bytes across 5 high nibbles).
   // hi: 2->0x01, 3->0x02, 5->0x04, 6->0x08, 7->0x10; 8..15->0 (skips all UTF-8 >= 0x80 automatically)
   const v128_t kInlineMask0F = wasm_i8x16_const_splat(0x0F);
   const v128_t kInlineZero = wasm_i8x16_const_splat(0);
@@ -1041,7 +1278,7 @@ void render_inline_into(
     0x00, 0x00, 0x01, 0x02, 0x00, 0x04, 0x08, 0x10,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
   const v128_t kInlineLoLut = wasm_i8x16_const(
-    0x08, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01, 0x01,
+    0x08, 0x01, 0x01, 0x00, 0x01, 0x00, 0x01, 0x01,
     0x00, 0x00, 0x01, 0x04, 0x06, 0x00, 0x12, 0x04);
 #endif
 
@@ -1122,6 +1359,30 @@ void render_inline_into(
       continue;
     }
 
+    if (ch == '$') {
+      if (request.allow_latex) {
+        std::size_t dlen = 0;
+        std::size_t close = 0;
+        if (find_inline_dollar_math_close(text, index, dlen, close, dollar1_fail_until, dollar2_fail_until)) {
+          flush_segment(index);
+          const std::string_view math = text.substr(index + dlen, close - index - dlen);
+          out.append(latex::render_fragment({
+            math,
+            latex::fragment_kind::inline_math
+          }));
+          index = close + dlen;
+          segment_start = index;
+          continue;
+        }
+        if (index + 1 < len && data[index + 1] == '$') {
+          index += 2;
+          continue;
+        }
+      }
+      ++index;
+      continue;
+    }
+
     if (ch == '`') {
       std::size_t close = 0;
       std::size_t run_length = 0;
@@ -1171,7 +1432,7 @@ void render_inline_into(
               }
             }
           }
-          if (is_autolink || is_email) {
+          if (!tables.in_link && (is_autolink || is_email)) {
             flush_segment(index);
             if (is_email) {
               std::string href;
@@ -1245,14 +1506,32 @@ void render_inline_into(
       }
     }
 
-    if (ch == '[' && next_rbracket != std::string_view::npos) {
-      const std::size_t label_end = find_next_char(next_rbracket, ']', index + 1);
+    if (!tables.in_link && ch == '[' && next_rbracket != std::string_view::npos) {
+      const std::size_t label_end = find_inline_link_label_end(
+        text,
+        index,
+        request.allow_latex,
+        next_rbracket,
+        backtick_state
+      );
       if (label_end != std::string_view::npos) {
         if (label_end + 1 < len && data[label_end + 1] == '(') {
           const std::size_t url_end = find_next_char(next_rparen, ')', label_end + 2);
           if (url_end != std::string_view::npos) {
+            const std::string_view label = text.substr(index + 1, label_end - index - 1);
+            const std::string_view url = text.substr(label_end + 2, url_end - label_end - 2);
             flush_segment(index);
-            append_link(out, text.substr(index + 1, label_end - index - 1), text.substr(label_end + 2, url_end - label_end - 2), request.base_url);
+            out.append("<a href=\"");
+            append_resolved_url(out, request.base_url, url);
+            out.append("\" rel=\"noopener noreferrer\" target=\"_blank\">");
+            struct in_link_guard {
+              bool& flag;
+              bool previous;
+              explicit in_link_guard(bool& target) noexcept : flag(target), previous(target) { flag = true; }
+              ~in_link_guard() noexcept { flag = previous; }
+            } link_guard(tables.in_link);
+            render_inline_into(label, request, tables, out);
+            out.append("</a>");
             index = url_end + 1;
             segment_start = index;
             continue;
@@ -1265,6 +1544,12 @@ void render_inline_into(
             out.append("<a href=\"");
             append_resolved_url(out, request.base_url, ref_url);
             out.append("\" rel=\"noopener noreferrer\" target=\"_blank\">");
+            struct in_link_guard {
+              bool& flag;
+              bool previous;
+              explicit in_link_guard(bool& target) noexcept : flag(target), previous(target) { flag = true; }
+              ~in_link_guard() noexcept { flag = previous; }
+            } link_guard(tables.in_link);
             render_inline_into(label, request, tables, out);
             out.append("</a>");
             index = cached_ref_end + 1;
@@ -1278,7 +1563,7 @@ void render_inline_into(
     if (ch == '*' || ch == '_') {
       std::size_t delimiter_length = 0;
       std::size_t close_index = 0;
-      if (find_emphasis_match(text, index, star_fail_until, under_fail_until, delimiter_length, close_index)) {
+      if (find_emphasis_match(text, index, star_fail_until, under_fail_until, delimiter_length, close_index, request.allow_latex)) {
         flush_segment(index);
         const std::string_view inner = text.substr(index + delimiter_length, close_index - index - delimiter_length);
         switch (delimiter_length) {
@@ -1689,8 +1974,12 @@ void fill_table_cell_source_ranges(
     ranges.push_back({start, end});
   };
 
-  // Fast path: rows without backslash or backtick can jump directly via memchr('|').
-  if (row.find('\\') == std::string_view::npos && row.find('`') == std::string_view::npos) {
+  // Fast path: rows without backslash, backtick, or dollar can jump directly via memchr('|').
+  if (
+    row.find('\\') == std::string_view::npos &&
+    row.find('`') == std::string_view::npos &&
+    row.find('$') == std::string_view::npos
+  ) {
     const std::size_t len = row.size();
     std::size_t pos = begin;
     while (pos < len) {
@@ -1714,6 +2003,8 @@ void fill_table_cell_source_ranges(
   }
 
   backtick_scan_state bt_state;
+  std::size_t dollar1_fail_until = 0;
+  std::size_t dollar2_fail_until = 0;
 
   for (std::size_t index = begin; index < row.size(); ++index) {
     const char ch = row[index];
@@ -1723,7 +2014,30 @@ void fill_table_cell_source_ranges(
       continue;
     }
     if (ch == '\\') {
+      if (backtick_run == 0 && index + 1 < row.size() && (row[index + 1] == '(' || row[index + 1] == '[')) {
+        const std::string_view needle = row[index + 1] == '(' ? std::string_view{"\\)"} : std::string_view{"\\]"};
+        const std::size_t close = row.find(needle, index + 2);
+        if (close != std::string_view::npos) {
+          index = close + 1;
+          trailing_delimiter = false;
+          continue;
+        }
+      }
       escaped = true;
+      trailing_delimiter = false;
+      continue;
+    }
+    if (ch == '$' && backtick_run == 0) {
+      std::size_t dlen = 0;
+      std::size_t close = 0;
+      if (find_inline_dollar_math_close(row, index, dlen, close, dollar1_fail_until, dollar2_fail_until)) {
+        index = close + dlen - 1;
+        trailing_delimiter = false;
+        continue;
+      }
+      if (index + 1 < row.size() && row[index + 1] == '$') {
+        ++index;
+      }
       trailing_delimiter = false;
       continue;
     }
@@ -1779,19 +2093,13 @@ std::vector<std::string> split_table_cells(std::string_view row) {
       range.start,
       range.end - range.start
     );
-    bool escaped = false;
-    for (const char ch : source) {
-      if (escaped) {
-        cell.push_back(ch);
-        escaped = false;
-      } else if (ch == '\\') {
-        escaped = true;
+    for (std::size_t i = 0; i < source.size(); ++i) {
+      if (source[i] == '\\' && i + 1 < source.size() && source[i + 1] == '|') {
+        cell.push_back('|');
+        ++i;
       } else {
-        cell.push_back(ch);
+        cell.push_back(source[i]);
       }
-    }
-    if (escaped) {
-      cell.push_back('\\');
     }
     cells.emplace_back(std::move(cell));
   }
@@ -1970,7 +2278,7 @@ void append_table_row_views(
   std::vector<table_cell_source_range>& scratch_ranges,
   std::string_view anchor_id = {}
 ) {
-  if (row.find('\\') != std::string_view::npos) {
+  if (row.find("\\|") != std::string_view::npos) {
     append_table_row(out, split_table_cells(row), header, alignments, request, tables, anchor_id);
     return;
   }
@@ -3264,11 +3572,25 @@ void decorate_inline_syntax(std::string_view source, syntax_node& node) {
     return;
   }
   const std::string_view text = source.substr(node.start_offset, end - node.start_offset);
-  if (node.kind == syntax_kind::latex && text.size() >= 4 && text[0] == '\\') {
-    append_syntax_range(node.marker_ranges, node.start_offset, node.start_offset + 2);
-    append_syntax_range(node.content_ranges, node.start_offset + 2, end - 2);
-    append_syntax_range(node.marker_ranges, end - 2, end);
-    return;
+  if (node.kind == syntax_kind::latex) {
+    if (text.size() >= 4 && text[0] == '\\') {
+      append_syntax_range(node.marker_ranges, node.start_offset, node.start_offset + 2);
+      append_syntax_range(node.content_ranges, node.start_offset + 2, end - 2);
+      append_syntax_range(node.marker_ranges, end - 2, end);
+      return;
+    }
+    if (text.size() >= 5 && text.starts_with("$$") && text.ends_with("$$") && text.find('\n') == std::string_view::npos) {
+      append_syntax_range(node.marker_ranges, node.start_offset, node.start_offset + 2);
+      append_syntax_range(node.content_ranges, node.start_offset + 2, end - 2);
+      append_syntax_range(node.marker_ranges, end - 2, end);
+      return;
+    }
+    if (text.size() >= 3 && text.front() == '$' && text[1] != '$' && text.back() == '$') {
+      append_syntax_range(node.marker_ranges, node.start_offset, node.start_offset + 1);
+      append_syntax_range(node.content_ranges, node.start_offset + 1, end - 1);
+      append_syntax_range(node.marker_ranges, end - 1, end);
+      return;
+    }
   }
   if (node.kind == syntax_kind::footnote && text.starts_with("[^")) {
     const std::size_t close = text.find(']');
@@ -3520,8 +3842,11 @@ void decorate_block_syntax(std::string_view source, syntax_node& node) {
   }
   if (
     node.kind == syntax_kind::latex &&
-    text.size() >= 4 &&
-    text.front() == '\\'
+    (
+      (text.size() >= 4 && text.front() == '\\') ||
+      (text.size() >= 3 && text.front() == '$' && text[1] != '$' && text.back() == '$') ||
+      (text.size() >= 5 && text.starts_with("$$") && text.ends_with("$$") && first_newline == std::string_view::npos)
+    )
   ) {
     decorate_inline_syntax(source, node);
     return;
@@ -3617,7 +3942,8 @@ void scan_inline_syntax(
   std::string_view source,
   std::size_t start,
   std::size_t end,
-  std::vector<syntax_node>& nodes
+  std::vector<syntax_node>& nodes,
+  bool in_link = false
 ) {
   if (end > source.size()) {
     end = source.size();
@@ -3633,6 +3959,8 @@ void scan_inline_syntax(
   // Monotone forward cursors prevent O(N^2) rescanning on unmatched delimiters.
   std::size_t next_latex_paren = 0;
   std::size_t next_latex_bracket = 0;
+  std::size_t dollar1_fail_until = 0;
+  std::size_t dollar2_fail_until = 0;
   std::size_t next_gt = 0;
   std::size_t next_at = 0;
   std::size_t next_space = 0;
@@ -3653,6 +3981,7 @@ void scan_inline_syntax(
   static constexpr std::array<std::uint8_t, 256> kScanSpecialLut = []() {
     std::array<std::uint8_t, 256> lut{};
     lut[static_cast<unsigned char>('\\')] = 1;
+    lut[static_cast<unsigned char>('$')] = 1;
     lut[static_cast<unsigned char>('`')] = 1;
     lut[static_cast<unsigned char>('<')] = 1;
     lut[static_cast<unsigned char>('[')] = 1;
@@ -3661,14 +3990,14 @@ void scan_inline_syntax(
   }();
 
 #ifdef __wasm_simd128__
-  // Zero-false-positive nibble classifier for kScanSpecialLut ('!', '<', '[', '\\', '`')
+  // Zero-false-positive nibble classifier for kScanSpecialLut ('!', '$', '<', '[', '\\', '`')
   const v128_t kScanMask0F = wasm_i8x16_const_splat(0x0F);
   const v128_t kScanZero = wasm_i8x16_const_splat(0);
   const v128_t kScanHiLut = wasm_i8x16_const(
     0x00, 0x00, 0x01, 0x02, 0x00, 0x04, 0x08, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
   const v128_t kScanLoLut = wasm_i8x16_const(
-    0x08, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x08, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x04, 0x06, 0x00, 0x00, 0x00);
 #endif
 
@@ -3723,6 +4052,19 @@ void scan_inline_syntax(
       continue;
     }
 
+    if (ch == '$') {
+      std::size_t dlen = 0;
+      std::size_t close = 0;
+      if (find_inline_dollar_math_close(text, index, dlen, close, dollar1_fail_until, dollar2_fail_until)) {
+        const std::size_t next_index = close + dlen;
+        nodes.push_back({syntax_kind::latex, start + index, start + next_index});
+        index = next_index;
+        continue;
+      }
+      index += (index + 1 < len && data[index + 1] == '$') ? 2 : 1;
+      continue;
+    }
+
     if (ch == '`') {
       std::size_t close = 0;
       std::size_t run_length = 0;
@@ -3752,7 +4094,7 @@ void scan_inline_syntax(
             }
           }
         }
-        if (is_autolink || is_email) {
+        if (!in_link && (is_autolink || is_email)) {
           nodes.push_back({syntax_kind::link, start + index, start + close + 1});
           index = close + 1;
           continue;
@@ -3804,13 +4146,20 @@ void scan_inline_syntax(
       continue;
     }
 
-    if (ch == '[') {
-      const std::size_t label_end = find_next_char(next_rbracket, ']', index + 1);
+    if (!in_link && ch == '[') {
+      const std::size_t label_end = find_inline_link_label_end(
+        text,
+        index,
+        true,
+        next_rbracket,
+        backtick_state
+      );
       if (label_end != std::string_view::npos && label_end + 1 < len) {
         if (data[label_end + 1] == '(') {
           const std::size_t url_end = find_next_char(next_rparen, ')', label_end + 2);
           if (url_end != std::string_view::npos) {
             nodes.push_back({syntax_kind::link, start + index, start + url_end + 1});
+            scan_inline_syntax(source, start + index + 1, start + label_end, nodes, true);
             index = url_end + 1;
             continue;
           }
@@ -3824,6 +4173,7 @@ void scan_inline_syntax(
           }
           if (cached_ref_end != std::string_view::npos) {
             nodes.push_back({syntax_kind::link, start + index, start + cached_ref_end + 1});
+            scan_inline_syntax(source, start + index + 1, start + label_end, nodes, true);
             index = cached_ref_end + 1;
             continue;
           }
@@ -4407,6 +4757,13 @@ std::vector<syntax_node> collect_syntax_nodes_impl(std::string_view source) {
       const std::size_t b_start = nodes[i].start_offset;
       const std::size_t b_end = nodes[i].end_offset;
       scan_inline_syntax(source, b_start, b_end, nodes);
+    } else if (kind == syntax_kind::footnote) {
+      const std::size_t b_start = nodes[i].start_offset;
+      const std::size_t b_end = nodes[i].end_offset;
+      const std::size_t def_sep = source.substr(b_start, b_end - b_start).find("]:");
+      if (def_sep != std::string_view::npos) {
+        scan_inline_syntax(source, b_start + def_sep + 2, b_end, nodes);
+      }
     }
   }
 
@@ -4590,7 +4947,7 @@ bool contains_feature(std::string_view source, feature kind) {
     case feature::code_block:
       return source.find("```") != std::string_view::npos || source.find("~~~") != std::string_view::npos;
     case feature::latex:
-      return source.find("$$") != std::string_view::npos || source.find("\\(") != std::string_view::npos || source.find("\\[") != std::string_view::npos;
+      return source.find("$$") != std::string_view::npos || source.find("\\(") != std::string_view::npos || source.find("\\[") != std::string_view::npos || has_inline_dollar_math(source);
     case feature::mermaid:
       return source.find("```mermaid") != std::string_view::npos || source.find(":::mermaid") != std::string_view::npos;
     case feature::table:
@@ -4608,7 +4965,29 @@ bool contains_feature(std::string_view source, feature kind) {
       for (std::size_t index = 0; index < source.size(); ++index) {
         const char ch = source[index];
         if (ch == '\\' && index + 1 < source.size()) {
+          if (source[index + 1] == '(' || source[index + 1] == '[') {
+            const std::string_view needle = source[index + 1] == '(' ? std::string_view{"\\)"} : std::string_view{"\\]"};
+            const std::size_t close = source.find(needle, index + 2);
+            if (close != std::string_view::npos) {
+              index = close + 1;
+              continue;
+            }
+          }
           ++index;
+          continue;
+        }
+        if (ch == '$') {
+          std::size_t dlen = 0;
+          std::size_t close = 0;
+          std::size_t dummy1 = 0;
+          std::size_t dummy2 = 0;
+          if (find_inline_dollar_math_close(source, index, dlen, close, dummy1, dummy2)) {
+            index = close + dlen - 1;
+            continue;
+          }
+          if (index + 1 < source.size() && source[index + 1] == '$') {
+            ++index;
+          }
           continue;
         }
         if (ch == '`') {
@@ -4681,6 +5060,8 @@ void scan_features_and_lines(
   bool has_rbracket_lparen = false;
   bool has_star_or_under = false;
   bool has_footnote = false;
+  std::size_t feat_dollar1_fail_until = 0;
+  std::size_t feat_dollar2_fail_until = 0;
 
 #ifdef __wasm_simd128__
   // Zero-false-positive nibble classifier for kFeatureTriggerLut (14 bytes across 6 high nibbles)
@@ -4735,8 +5116,16 @@ void scan_features_and_lines(
         }
         break;
       case '$':
-        if (!has_latex && i + 1 < len && data[i + 1] == '$') {
-          has_latex = true;
+        if (!has_latex) {
+          if (i + 1 < len && data[i + 1] == '$') {
+            has_latex = true;
+          } else {
+            std::size_t dlen = 0;
+            std::size_t close = 0;
+            if (find_inline_dollar_math_close(source, i, dlen, close, feat_dollar1_fail_until, feat_dollar2_fail_until)) {
+              has_latex = true;
+            }
+          }
         }
         break;
       case '\\':
@@ -4909,9 +5298,28 @@ std::vector<placeholder> collect_placeholders(std::string_view source) {
       });
     } else {
       const std::size_t paren_pos = line.text.find("\\(");
-      const std::size_t token_pos = paren_pos != std::string_view::npos
-        ? paren_pos
-        : line.text.find("\\[");
+      const std::size_t bracket_pos = line.text.find("\\[");
+      std::size_t token_pos = std::min(paren_pos, bracket_pos);
+      std::size_t token_len = 2;
+      if (token_pos == std::string_view::npos) {
+        std::size_t d1_fail = 0;
+        std::size_t d2_fail = 0;
+        std::size_t scan = 0;
+        while (scan < line.text.size()) {
+          const std::size_t hit = line.text.find('$', scan);
+          if (hit == std::string_view::npos) {
+            break;
+          }
+          std::size_t dlen = 0;
+          std::size_t close = 0;
+          if (find_inline_dollar_math_close(line.text, hit, dlen, close, d1_fail, d2_fail)) {
+            token_pos = hit;
+            token_len = dlen;
+            break;
+          }
+          scan = (hit + 1 < line.text.size() && line.text[hit + 1] == '$') ? (hit + 2) : (hit + 1);
+        }
+      }
       if (token_pos != std::string_view::npos) {
         const std::size_t token_column = token_pos + 1;
         const std::size_t token_offset = line.start + token_pos;
@@ -4923,9 +5331,9 @@ std::vector<placeholder> collect_placeholders(std::string_view source) {
           line_no,
           token_column,
           line_no,
-          token_column + 2,
+          token_column + token_len,
           token_offset,
-          token_offset + 2
+          token_offset + token_len
         });
       }
     }

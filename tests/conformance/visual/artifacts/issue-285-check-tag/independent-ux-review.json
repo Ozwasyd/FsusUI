@@ -1,16 +1,16 @@
 {
   "schema": "fsusui-independent-ux-review.v1",
   "issue": 285,
-  "candidateSha": "8cb6f3a1c5ea2dc934212c6dc8b27a2afa62a4bf",
+  "candidateSha": "d6476302c740a041069d6504357ba399af7301a1",
   "reviewMode": "read-only-rendered-evidence-inspection",
   "modifiedPaths": [],
   "productionFixture": true,
   "identity": {
-    "executionId": "conformance-v2-check-tag-97300bc89e8a41f4e7ba593b8d42f8a05a71873c",
+    "executionId": "conformance-v2-check-tag-509c36f899a489194ac8f50caa8f0ab3f8afeff2",
     "checkpoint": "check-tag-after-pointer-keyboard",
-    "candidate": "97300bc89e8a41f4e7ba593b8d42f8a05a71873c",
-    "contractHash": "32f44cf400648bab9edd6ffe0e847aeaa30312ae0ad70183316ab3ef794ad781",
-    "webBaselineHash": "436827b782f106a7c02fdd5fdac45f4e5d8c78d82534717f390b6e752394cd25",
+    "candidate": "509c36f899a489194ac8f50caa8f0ab3f8afeff2",
+    "contractHash": "317814e558ea6975e56b77a1b8a02262d62b5c5ff37ae89ce174296092c9282a",
+    "webBaselineHash": "2b5c0cfa9e1682db90fac5e12a0c1ace9dc61c0053ca9edaf87d0a0926a931af",
     "avaloniaBaselineHash": "ccaee4a8302782db9ac7b2825f0bfc4b1ef87ac8ce537da4c8fe1cd8ea1bd3d1",
     "scenario": "scenario.v2.fsus-check-tag.real-interaction-trace",
     "contract": "component-v2.fsus-check-tag",
@@ -111,12 +111,12 @@
     }
   ],
   "observations": [
-    "An independent review inspected both Linux production captures from pull request #1203, Quality Gates run 49023907745, dotnet-package-conformance-failure artifact.",
-    "GitHub tested synthetic merge 97300bc89e8a41f4e7ba593b8d42f8a05a71873c. Its tree b0a1a2dd1787232d19cd8d726a41bf42d8c1837a matches candidate 8cb6f3a1c5ea2dc934212c6dc8b27a2afa62a4bf.",
-    "The manifests reference contract 32f44cf400648bab9edd6ffe0e847aeaa30312ae0ad70183316ab3ef794ad781, Web baseline 436827b782f106a7c02fdd5fdac45f4e5d8c78d82534717f390b6e752394cd25, Avalonia baseline ccaee4a8302782db9ac7b2825f0bfc4b1ef87ac8ce537da4c8fe1cd8ea1bd3d1, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
-    "Independent inspection of both fresh CheckTag captures and manifests found the same pixels as the tracked controls. The Web crop is 75 × 24 in a 1280 × 1100 viewport. It excludes the full outside perimeter, with blue corners and focus visibility confirmed by the Web observation. The 960 × 720 Avalonia capture has the blue ring around the legible label, all 192 perimeter samples matching and zero dark outliers. Neither image shows a black adorner. Both executions toggle true then false with stable bounds, ending on an unchecked, focused checkbox at revision 2 without active motion. This verdict covers the Linux light default zh-CN LTR reduced-motion pointer and keyboard CheckTag checkpoint only. It excludes speech, NVDA, VoiceOver, Markdown editor rendering and performance.",
-    "web-a11y/manifest.json SHA-256 31113a600e5ccf43bf4a113ee3516e8974c22b820b896f7040158b4e5c76ed37",
-    "avalonia.json SHA-256 5b4558648d411d47f67c3be958ce0fca3499eca8a67b6658181d2deae440d261"
+    "Inspected both Linux production captures from pull request #1205, Quality Gates run 49094678881, dotnet-package-conformance-failure artifact.",
+    "GitHub tested synthetic merge 509c36f899a489194ac8f50caa8f0ab3f8afeff2 for candidate commit d6476302c740a041069d6504357ba399af7301a1 (tree 2688a4fbfcbafe3cf61395fb00957845071e1136).",
+    "The manifests reference contract 317814e558ea6975e56b77a1b8a02262d62b5c5ff37ae89ce174296092c9282a, Web baseline 2b5c0cfa9e1682db90fac5e12a0c1ace9dc61c0053ca9edaf87d0a0926a931af, Avalonia baseline ccaee4a8302782db9ac7b2825f0bfc4b1ef87ac8ce537da4c8fe1cd8ea1bd3d1, and runner 144802a0d40b06dd922e33eaf8f3ce0e750e0d16fbf62e9b26173eed1f1c3ff3.",
+    "Direct visual inspection of both fresh CheckTag captures and manifests confirmed byte-for-byte parity with the tracked controls. The Web crop is 75 × 24 in a 1280 × 1100 viewport with visible blue focus corners and focus visibility confirmed by the Web observation. The 960 × 720 Avalonia capture displays the blue focus ring around the legible Check tag label with 192/192 perimeter matches and zero unexpected dark pixels. Neither capture shows a black adorner. Both executions toggle true then false with stable bounds, ending focused and unchecked at revision 2 under reduced motion.",
+    "web-a11y/manifest.json SHA-256 69686a5bea11285c5643be84dbcb90e593cfece59482bec81c0a8372fcba50e1",
+    "avalonia.json SHA-256 76e9dab82f4fc19596564b0648de728ccac4e23fd94646b315fc4e178bd1a44a"
   ],
   "limitations": [
     "The review covers the light, default density, zh-CN, left-to-right, reduced-motion CheckTag checkpoint. It provides checkpoint evidence for the separate CI gate.",
@@ -125,7 +125,7 @@
   ],
   "blockers": [],
   "status": "accepted",
-  "classificationReceiptDigest": "5b00015344162ed3028c76cc6ecf543918d384235b636bc4d649fb1da7201318",
-  "candidateDigest": "d70fc1b1ff8bd92f396cb7ec3b6d08f623b9ad51edd14e56debe18ac8ab76f4b",
-  "receiptDigest": "f353c5de2373f3f33da298dc545dc5bb5ef118da8c0ce38d1ee25aa9362b0d6a"
+  "classificationReceiptDigest": "b28bef61cfefe49cd5bdecfe1e08e3c6fa1c82d7e9ad831d114dc8c816e00973",
+  "candidateDigest": "5694dd68ede01b9601cfaf7317a468bdc5aad20d09a1aeb73bbee6031be0e1b9",
+  "receiptDigest": "06b506f34ea3ce23764ee0d95e9c5e68b5635f6b596377851791700dcb90759b"
 }

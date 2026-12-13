@@ -245,6 +245,92 @@ export function escapeMarkdownHtml(input: string): string {
   })
 }
 
+function hasInlineDollarMath(source: string): boolean {
+  const len = source.length
+  let pos = 0
+  while (pos < len) {
+    const hit = source.indexOf('$', pos)
+    if (hit < 0) return false
+    let bs = 0
+    while (hit > bs && source.charCodeAt(hit - 1 - bs) === 92) bs += 1
+    if ((bs & 1) === 1) {
+      pos = hit + 1
+      continue
+    }
+    if (hit + 1 < len && source.charCodeAt(hit + 1) === 36) {
+      const close = source.indexOf('$$', hit + 2)
+      if (close > hit + 2 && source.slice(hit + 2, close).trim().length > 0) {
+        return true
+      }
+      pos = hit + 2
+      continue
+    }
+    if (hit + 1 >= len) return false
+    const next = source.charCodeAt(hit + 1)
+    if (next === 32 || next === 9 || next === 10 || next === 13) {
+      pos = hit + 1
+      continue
+    }
+    let cursor = hit + 1
+    while (cursor < len) {
+      const close = source.indexOf('$', cursor)
+      if (close < 0) return false
+      const span = source.slice(cursor, close)
+      if (span.includes('\n') || span.includes('\r')) break
+      if (span.includes('`')) {
+        let btPos = source.indexOf('`', cursor)
+        let hasCodeSpan = false
+        while (btPos >= 0 && btPos < close) {
+          let run = 1
+          while (btPos + run < len && source.charCodeAt(btPos + run) === 96) run += 1
+          let btBs = 0
+          while (btPos > btBs && source.charCodeAt(btPos - 1 - btBs) === 92) btBs += 1
+          if ((btBs & 1) === 0) {
+            let scan = btPos + run
+            while (scan < len) {
+              const btClose = source.indexOf('`', scan)
+              if (btClose < 0) break
+              let closeRun = 1
+              while (btClose + closeRun < len && source.charCodeAt(btClose + closeRun) === 96) {
+                closeRun += 1
+              }
+              if (closeRun === run) {
+                hasCodeSpan = true
+                break
+              }
+              scan = btClose + closeRun
+            }
+            if (hasCodeSpan) break
+          }
+          btPos = source.indexOf('`', btPos + run)
+        }
+        if (hasCodeSpan) break
+      }
+      let closeBs = 0
+      while (close > closeBs && source.charCodeAt(close - 1 - closeBs) === 92) {
+        closeBs += 1
+      }
+      if ((closeBs & 1) === 1) {
+        cursor = close + 1
+        continue
+      }
+      const prev = source.charCodeAt(close - 1)
+      const after = close + 1 < len ? source.charCodeAt(close + 1) : 0
+      const validClose =
+        close > hit + 1 &&
+        prev !== 32 &&
+        prev !== 9 &&
+        prev !== 10 &&
+        prev !== 13 &&
+        !(after >= 48 && after <= 57)
+      if (validClose) return true
+      break
+    }
+    pos = hit + 1
+  }
+  return false
+}
+
 export function detectMarkdownFeatures(
   source: string,
 ): MarkdownRenderFeature[] {
@@ -257,7 +343,8 @@ export function detectMarkdownFeatures(
   if (
     normalized.includes('$$') ||
     normalized.includes('\\(') ||
-    normalized.includes('\\[')
+    normalized.includes('\\[') ||
+    hasInlineDollarMath(normalized)
   ) {
     features.add('latex')
   }
@@ -312,7 +399,11 @@ export function detectMarkdownPlaceholders(
       return
     }
 
-    if (line.includes('\\(') || line.includes('\\[')) {
+    if (
+      line.includes('\\(') ||
+      line.includes('\\[') ||
+      hasInlineDollarMath(line)
+    ) {
       placeholders.push({
         kind: 'latex_inline',
         token: 'latex-inline',

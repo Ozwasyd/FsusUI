@@ -987,6 +987,18 @@ const createHeavyFeatureIdentityResolver = async (
     'chunks' in result && Array.isArray(result.chunks)
       ? (result.chunks as readonly MarkdownRenderChunk[])
       : []
+  const countLatexMarkers = (html: string): number => {
+    const marker = 'class="markdown-renderer__latex"'
+    let count = 0
+    let from = 0
+    while (from < html.length) {
+      const hit = html.indexOf(marker, from)
+      if (hit < 0) break
+      count += 1
+      from = hit + marker.length
+    }
+    return count
+  }
   const chunkCount = resultChunks.length
   const unitIndexByKey = new Map<string, number>()
   const prefixCode = new Int32Array(chunkCount)
@@ -1002,11 +1014,38 @@ const createHeavyFeatureIdentityResolver = async (
     prefixLatex[i] = latexCount
     prefixMermaid[i] = mermaidCount
     if (chunk.kind === 'code') codeCount += 1
-    else if (chunk.kind === 'latex') latexCount += 1
     else if (chunk.kind === 'mermaid') mermaidCount += 1
+    const chunkLatexCount = countLatexMarkers(String(chunk.html))
+    latexCount +=
+      chunkLatexCount > 0
+        ? chunkLatexCount
+        : chunk.kind === 'latex'
+          ? 1
+          : 0
   }
   const nodeIds = projection?.nodeIds
   heavyLifecycleProjectionNodeIds = nodeIds ?? {}
+  const latexUnitElementIndexes = new WeakMap<
+    HTMLElement,
+    Map<HTMLElement, number>
+  >()
+  const resolveLatexUnitLocalIndex = (
+    unitElement: HTMLElement,
+    target: HTMLElement,
+  ): number => {
+    let map = latexUnitElementIndexes.get(unitElement)
+    if (!map) {
+      map = new Map<HTMLElement, number>()
+      const elements = unitElement.querySelectorAll<HTMLElement>(
+        '.markdown-renderer__latex,[data-latex-placeholder],[data-latex-rendered]',
+      )
+      for (let i = 0; i < elements.length; i += 1) {
+        map.set(elements[i]!, i)
+      }
+      latexUnitElementIndexes.set(unitElement, map)
+    }
+    return map.get(target) ?? 0
+  }
   const cursors: Record<MarkdownHeavyFeatureKind, number> = {
     'code-highlight': 0,
     latex: 0,
@@ -1019,9 +1058,10 @@ const createHeavyFeatureIdentityResolver = async (
     readonly theme: 'dark' | 'light'
     readonly tokens: Readonly<MarkdownFeatureThemeTokens>
   }): MarkdownHeavyFeatureIdentity | null => {
-    const unitKey = input.element.closest<HTMLElement>(
+    const unitElement = input.element.closest<HTMLElement>(
       '[data-fsus-render-unit-key]',
-    )?.dataset.fsusRenderUnitKey
+    )
+    const unitKey = unitElement?.dataset.fsusRenderUnitKey
     const unitIndex = unitKey !== undefined ? (unitIndexByKey.get(unitKey) ?? -1) : -1
     let index: number
     if (unitIndex >= 0) {
@@ -1029,7 +1069,10 @@ const createHeavyFeatureIdentityResolver = async (
         input.kind === 'code-highlight'
           ? prefixCode[unitIndex]!
           : input.kind === 'latex'
-            ? prefixLatex[unitIndex]!
+            ? prefixLatex[unitIndex]! +
+              (unitElement
+                ? resolveLatexUnitLocalIndex(unitElement, input.element)
+                : 0)
             : prefixMermaid[unitIndex]!
     } else {
       index = cursors[input.kind]
